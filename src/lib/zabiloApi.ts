@@ -82,9 +82,16 @@ add_action('rest_api_init', function () {
   header("Access-Control-Allow-Headers: Authorization, Content-Type, X-Requested-With");
 });`;
 
+export interface CustomerProfile {
+  name: string;
+  phone: string;
+  email?: string;
+  avatar?: string;
+}
+
 // Session Bearer token lives strictly in memory (never written to localStorage/sessionStorage)
 let inMemorySessionToken = '';
-let inMemoryCustomer: { name: string; phone: string } | null = null;
+let inMemoryCustomer: CustomerProfile | null = null;
 
 export function isNativeCapacitorRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -137,7 +144,7 @@ function writeStorage(key: string, value: unknown): void {
 
 export async function getSessionStatus(): Promise<{
   authenticated: boolean;
-  customer?: { name?: string; phone?: string };
+  customer?: Partial<CustomerProfile>;
 }> {
   if (await hasBackendServer()) {
     try {
@@ -148,7 +155,7 @@ export async function getSessionStatus(): Promise<{
       if (res.ok) {
         return (await res.json()) as {
           authenticated: boolean;
-          customer?: { name?: string; phone?: string };
+          customer?: Partial<CustomerProfile>;
         };
       }
     } catch {
@@ -337,13 +344,15 @@ export async function sendOtpCode(
 
 export async function verifyOtpCode(
   phone: string,
-  code: string
+  code: string,
+  name?: string
 ): Promise<{
   ok: boolean;
   message?: string;
-  customer?: { name?: string; phone?: string };
+  customer?: Partial<CustomerProfile>;
 }> {
   const normalized = normalizeIranPhone(phone);
+  const cleanName = typeof name === 'string' ? name.trim() : '';
   if (await hasBackendServer()) {
     try {
       const res = await fetch('/api/auth/otp/verify', {
@@ -353,12 +362,12 @@ export async function verifyOtpCode(
           'X-Requested-With': 'XMLHttpRequest',
         },
         credentials: 'include',
-        body: JSON.stringify({ phone: normalized, code }),
+        body: JSON.stringify({ phone: normalized, code, name: cleanName }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         message?: string;
-        customer?: { name?: string; phone?: string };
+        customer?: Partial<CustomerProfile>;
       };
       return {
         ok: Boolean(res.ok && data.ok),
@@ -379,7 +388,7 @@ export async function verifyOtpCode(
     const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/otp/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: normalized, code }),
+      body: JSON.stringify({ phone: normalized, code, name: cleanName }),
       signal: controller.signal,
     });
     globalThis.clearTimeout(timeoutId);
@@ -395,15 +404,17 @@ export async function verifyOtpCode(
       ok?: boolean;
       message?: string;
       token?: string;
-      customer?: { name?: string; phone?: string };
+      customer?: Partial<CustomerProfile>;
     };
     if (res.ok && data.ok) {
       if (data.token) {
         inMemorySessionToken = data.token;
       }
       inMemoryCustomer = {
-        name: data.customer?.name || 'کاربر زبیلو',
+        name: data.customer?.name || cleanName || 'کاربر زبیلو',
         phone: data.customer?.phone || normalized,
+        email: data.customer?.email || '',
+        avatar: data.customer?.avatar || '',
       };
     }
     return {
@@ -417,6 +428,157 @@ export async function verifyOtpCode(
       message: 'ارتباط با سایت وردپرسی برای تایید کد برقرار نشد.',
     };
   }
+}
+
+export async function getUserProfile(): Promise<{
+  ok: boolean;
+  customer?: Partial<CustomerProfile>;
+}> {
+  if (await hasBackendServer()) {
+    try {
+      const sess = await getSessionStatus();
+      if (!sess.authenticated) {
+        return { ok: false };
+      }
+      const res = await fetch('/api/auth/profile', {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+      });
+      if (!res.ok) return { ok: false };
+      return (await res.json()) as {
+        ok: boolean;
+        customer?: Partial<CustomerProfile>;
+      };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  if (!inMemorySessionToken) {
+    return { ok: false };
+  }
+
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/profile`, {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${inMemorySessionToken}`,
+      },
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      customer?: Partial<CustomerProfile>;
+    };
+    if (data.ok && data.customer) {
+      inMemoryCustomer = {
+        name: data.customer.name || inMemoryCustomer?.name || 'کاربر زبیلو',
+        phone: data.customer.phone || inMemoryCustomer?.phone || '',
+        email: data.customer.email ?? inMemoryCustomer?.email ?? '',
+        avatar: data.customer.avatar ?? inMemoryCustomer?.avatar ?? '',
+      };
+      return { ok: true, customer: inMemoryCustomer };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function updateUserProfile(payload: {
+  name: string;
+  email?: string;
+  avatar?: string;
+}): Promise<{
+  ok: boolean;
+  message?: string;
+  customer?: Partial<CustomerProfile>;
+}> {
+  if (await hasBackendServer()) {
+    try {
+      const sess = await getSessionStatus();
+      if (!sess.authenticated) {
+        return {
+          ok: true,
+          customer: {
+            name: payload.name,
+            email: payload.email || '',
+            avatar: payload.avatar || '',
+          },
+        };
+      }
+      const res = await fetch('/api/auth/profile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        customer?: Partial<CustomerProfile>;
+      };
+      return {
+        ok: Boolean(res.ok && data.ok),
+        message: data.message,
+        customer: data.customer,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'خطا در ذخیره اطلاعات پروفایل.',
+      };
+    }
+  }
+
+  if (inMemorySessionToken) {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${inMemorySessionToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.status !== 404) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          message?: string;
+          customer?: Partial<CustomerProfile>;
+        };
+        if (res.ok && data.ok && data.customer) {
+          inMemoryCustomer = {
+            name: data.customer.name || payload.name,
+            phone: data.customer.phone || inMemoryCustomer?.phone || '',
+            email: data.customer.email ?? payload.email ?? '',
+            avatar: data.customer.avatar ?? payload.avatar ?? '',
+          };
+          return { ok: true, customer: inMemoryCustomer };
+        }
+        return {
+          ok: false,
+          message: data.message || 'ذخیره اطلاعات پروفایل در سایت ناموفق بود.',
+        };
+      }
+    } catch {
+      // Fallback to local update if temporarily offline
+    }
+  }
+
+  return {
+    ok: true,
+    customer: {
+      name: payload.name,
+      email: payload.email || '',
+      avatar: payload.avatar || '',
+    },
+  };
 }
 
 export async function testWpConnection(): Promise<{

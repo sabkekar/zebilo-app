@@ -236,6 +236,48 @@ export function formatIranPhoneDisplay(raw: string): string {
   return toPersianDigits(normalized);
 }
 
+export function extractOtpDigits(raw: string): string {
+  const normalized = toEnglishDigits(String(raw || ''));
+  const tokenMatch = normalized.match(/(?:^|\D)(\d{6})(?:\D|$)/);
+  if (tokenMatch?.[1]) {
+    return tokenMatch[1];
+  }
+  return normalized.replace(/\D/g, '').slice(0, 6);
+}
+
+export const AVATAR_PRESET_IDS = [
+  'preset:emerald',
+  'preset:basket',
+  'preset:farmer',
+  'preset:chef',
+  'preset:olive',
+  'preset:leaf',
+] as const;
+
+export type AvatarPresetId = (typeof AVATAR_PRESET_IDS)[number];
+
+export function sanitizeAvatarValue(raw?: string | null): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if ((AVATAR_PRESET_IDS as readonly string[]).includes(val)) {
+    return val;
+  }
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 180_000) {
+    return val;
+  }
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 export interface CartSummary {
   subtotal: number;
   itemCount: number;

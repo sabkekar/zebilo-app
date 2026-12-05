@@ -27,6 +27,7 @@ import {
 
 interface HomeViewProps {
   userName: string;
+  userAvatar?: string;
   products: AppProduct[];
   categories: AppCategory[];
   banners: AppPromoBanner[];
@@ -56,6 +57,7 @@ const FALLBACK_BANNER: AppPromoBanner = {
 
 export const HomeView: React.FC<HomeViewProps> = ({
   userName,
+  userAvatar,
   products,
   categories,
   banners,
@@ -107,7 +109,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Mobile & Compact Header */}
       <header className="flex items-center justify-between gap-3 pt-1">
         <div className="flex items-center gap-3 min-w-0">
-          <UserAvatarGraphic size="sm" />
+          <UserAvatarGraphic size="sm" avatar={userAvatar} />
           <div className="min-w-0">
             <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
               سلام {firstName}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
-import { toPersianDigits } from '../lib/storeLogic';
+import { sanitizeAvatarValue, toPersianDigits } from '../lib/storeLogic';
 
 export const ZabiloLogo: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   return (
@@ -126,21 +126,94 @@ export const ZabiloBasketBadgeIcon: React.FC<{
   );
 };
 
-export const UserAvatarGraphic: React.FC<{ size?: 'sm' | 'lg' }> = ({ size = 'sm' }) => {
-  const dim = size === 'lg' ? 'w-20 h-20' : 'w-11 h-11';
+export const UserAvatarGraphic: React.FC<{
+  size?: 'sm' | 'md' | 'lg';
+  avatar?: string;
+  alt?: string;
+}> = ({ size = 'sm', avatar, alt = 'تصویر پروفایل کاربر' }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const safeAvatar = sanitizeAvatarValue(avatar);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [safeAvatar]);
+
+  const dim =
+    size === 'lg' ? 'w-20 h-20' : size === 'md' ? 'w-14 h-14' : 'w-11 h-11';
+
+  const isCustomPhoto =
+    safeAvatar !== '' && !safeAvatar.startsWith('preset:') && !imgFailed;
+
+  if (isCustomPhoto) {
+    return (
+      <div
+        className={`${dim} rounded-full bg-[#E3F2E7] border-2 border-white shadow-sm overflow-hidden shrink-0`}
+      >
+        <img
+          src={safeAvatar}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  const preset = safeAvatar.startsWith('preset:') ? safeAvatar : 'preset:emerald';
+
   return (
     <div
-      className={`${dim} rounded-full bg-gradient-to-br from-[#DDF0E3] to-[#B7DFC3] border-2 border-white shadow-sm flex items-center justify-center overflow-hidden shrink-0`}
+      className={`${dim} rounded-full border-2 border-white shadow-sm flex items-center justify-center overflow-hidden shrink-0`}
     >
-      <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
-        <circle cx="32" cy="32" r="32" fill="#E3F2E7" />
-        <circle cx="32" cy="24" r="11" fill="#F2C6A0" />
-        <path
-          d="M21 22 C21 13, 43 13, 43 22 C41 17, 23 17, 21 22 Z"
-          fill="#2B2F2C"
-        />
-        <path d="M14 58 C15 43, 49 43, 50 58 Z" fill="#2A6D43" />
-      </svg>
+      {preset === 'preset:basket' ? (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#E8F5EC" />
+          <path d="M22 30 C22 18, 42 18, 42 30" fill="none" stroke="#0F7B33" strokeWidth="3.5" strokeLinecap="round" />
+          <path d="M16 30 H48 L44 48 C43.5 50 41.5 51 39 51 H25 C22.5 51 20.5 50 20 48 L16 30 Z" fill="#0F7B33" />
+          <path d="M25 38 C28 43, 36 43, 39 38" fill="none" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" />
+        </svg>
+      ) : preset === 'preset:farmer' ? (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#FEF3C7" />
+          <circle cx="32" cy="27" r="10.5" fill="#F2C6A0" />
+          <ellipse cx="32" cy="18" rx="17" ry="4" fill="#D97706" />
+          <path d="M22 17 C23 10, 41 10, 42 17 Z" fill="#F59E0B" />
+          <path d="M15 58 C17 44, 47 44, 49 58 Z" fill="#15803D" />
+        </svg>
+      ) : preset === 'preset:chef' ? (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#E0F2FE" />
+          <circle cx="32" cy="29" r="10" fill="#F5CBA7" />
+          <path d="M21 21 C18 15, 25 10, 32 12 C39 10, 46 15, 43 21 Z" fill="#FFFFFF" stroke="#0284C7" strokeWidth="1.5" />
+          <rect x="23" y="20" width="18" height="4" rx="2" fill="#FFFFFF" />
+          <path d="M15 58 C17 44, 47 44, 49 58 Z" fill="#0369A1" />
+        </svg>
+      ) : preset === 'preset:olive' ? (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#ECFDF5" />
+          <circle cx="32" cy="24" r="11" fill="#E6B89C" />
+          <path d="M20 23 C20 12, 44 12, 44 25 C41 19, 23 19, 20 23 Z" fill="#1E293B" />
+          <path d="M14 58 C15 43, 49 43, 50 58 Z" fill="#047857" />
+          <circle cx="32" cy="49" r="3" fill="#A7F3D0" />
+        </svg>
+      ) : preset === 'preset:leaf' ? (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#DCFCE7" />
+          <path d="M18 44 C18 24, 34 16, 48 16 C48 32, 40 46, 22 46 Z" fill="#16A34A" />
+          <path d="M20 46 C28 36, 36 28, 46 18" fill="none" stroke="#DCFCE7" strokeWidth="2.8" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 64 64" className="w-full h-full" aria-hidden="true">
+          <circle cx="32" cy="32" r="32" fill="#E3F2E7" />
+          <circle cx="32" cy="24" r="11" fill="#F2C6A0" />
+          <path
+            d="M21 22 C21 13, 43 13, 43 22 C41 17, 23 17, 21 22 Z"
+            fill="#2B2F2C"
+          />
+          <path d="M14 58 C15 43, 49 43, 50 58 Z" fill="#2A6D43" />
+        </svg>
+      )}
     </div>
   );
 };

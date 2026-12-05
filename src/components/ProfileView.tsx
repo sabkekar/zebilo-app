@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Bell,
   Box,
+  Camera,
+  Check,
   CheckCircle2,
   ChevronLeft,
   Clock,
@@ -11,17 +13,21 @@ import {
   Heart,
   Info,
   LogOut,
+  Mail,
   MapPin,
   Pencil,
   ShoppingBasket,
   Tag,
+  Trash2,
   Truck,
   User,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { isNativeCapacitorRuntime } from '../lib/zabiloApi';
 import {
+  AVATAR_PRESET_IDS,
   formatIranPhoneDisplay,
   toPersianDigits,
   type AppOrder,
@@ -33,6 +39,8 @@ import { UserAvatarGraphic, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 interface ProfileViewProps {
   userName: string;
   userPhone: string;
+  userEmail?: string;
+  userAvatar?: string;
   orders: AppOrder[];
   favoritesCount: number;
   addresses: DeliveryAddress[];
@@ -40,13 +48,57 @@ interface ProfileViewProps {
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
-  onUpdateUserName: (newName: string) => void;
+  onUpdateProfile: (payload: {
+    name: string;
+    email?: string;
+    avatar?: string;
+  }) => Promise<{ ok: boolean; message?: string }>;
   onLogout: () => void;
+}
+
+const PRESET_AVATAR_LABELS: Record<string, string> = {
+  'preset:emerald': 'پیش‌فرض',
+  'preset:basket': 'زنبیل زبیلو',
+  'preset:farmer': 'باغدار',
+  'preset:chef': 'سرآشپز',
+  'preset:olive': 'مدرن',
+  'preset:leaf': 'برگ تازه',
+};
+
+function resizeAvatarImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 192;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        const minDim = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - minDim) / 2);
+        const sy = Math.max(0, (img.height - minDim) / 2);
+        ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.84));
+      };
+      img.onerror = () => reject(new Error('Invalid image'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('File read error'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   userName,
   userPhone,
+  userEmail = '',
+  userAvatar = '',
   orders,
   favoritesCount,
   addresses,
@@ -54,28 +106,75 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenCart,
   onOpenOrdersWithFilter,
   onOpenNotifications,
-  onUpdateUserName,
+  onUpdateProfile,
   onLogout,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [editingName, setEditingName] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(userName);
+  const [emailDraft, setEmailDraft] = useState(userEmail);
+  const [avatarDraft, setAvatarDraft] = useState(userAvatar);
+  const [profileError, setProfileError] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [infoModal, setInfoModal] = useState<{ title: string; body: string } | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const processingCount = orders.filter((o) => o.status === 'processing').length;
-  const shippingCount = orders.filter((o) => o.status === 'shipping').length;
-  const completedCount = orders.filter((o) => o.status === 'completed').length;
-  const cancelledOrPending = orders.filter((o) => o.status === 'cancelled').length;
+  const openEditProfileModal = () => {
+    setNameDraft(userName);
+    setEmailDraft(userEmail);
+    setAvatarDraft(userAvatar);
+    setProfileError('');
+    setEditProfileOpen(true);
+  };
 
-  const firstName = userName.split(' ')[0] || 'کاربر';
-
-  const handleSaveName = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (nameDraft.trim()) {
-      onUpdateUserName(nameDraft.trim());
+  const handleAvatarFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setProfileError('لطفاً یک فایل تصویر معتبر (JPG یا PNG) انتخاب کنید.');
+      return;
     }
-    setEditingName(false);
+    try {
+      const dataUrl = await resizeAvatarImageFile(file);
+      setAvatarDraft(dataUrl);
+      setProfileError('');
+    } catch {
+      setProfileError('امکان پردازش تصویر انتخاب‌شده وجود نداشت.');
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = nameDraft.trim();
+    const cleanEmail = emailDraft.trim();
+    if (cleanName.length < 2) {
+      setProfileError('نام و نام خانوادگی باید حداقل ۲ حرف داشته باشد.');
+      return;
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setProfileError('فرمت ایمیل واردشده صحیح نیست.');
+      return;
+    }
+    setIsSavingProfile(true);
+    setProfileError('');
+    try {
+      const res = await onUpdateProfile({
+        name: cleanName,
+        email: cleanEmail,
+        avatar: avatarDraft,
+      });
+      if (!res.ok) {
+        setProfileError(res.message || 'ذخیره اطلاعات پروفایل ناموفق بود.');
+        return;
+      }
+      setEditProfileOpen(false);
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   const handleInvite = async () => {
@@ -92,6 +191,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       // Ignore cancel
     }
   };
+
+  const firstName = userName.trim().split(/\s+/)[0] || 'کاربر زبیلو';
+  const processingCount = orders.filter((o) => o.status === 'processing').length;
+  const shippingCount = orders.filter((o) => o.status === 'shipping').length;
+  const completedCount = orders.filter((o) => o.status === 'completed').length;
+  const cancelledOrPending = orders.filter((o) => o.status === 'cancelled').length;
 
   return (
     <div className="space-y-4 pb-6">
@@ -112,47 +217,49 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </header>
 
       {/* Profile Hero Card */}
-      <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-5">
+      <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-5 overflow-hidden">
         <div className="flex items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            {editingName ? (
-              <form onSubmit={handleSaveName} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  className="h-9 rounded-xl border border-[#0F7B33] px-2.5 text-sm font-bold"
-                />
-                <button
-                  type="submit"
-                  className="px-3 h-9 rounded-xl bg-[#0F7B33] text-white text-xs font-bold"
-                >
-                  ذخیره
-                </button>
-              </form>
-            ) : (
-              <h1 className="text-xl font-extrabold text-slate-900">
-                سلام {firstName}
-              </h1>
-            )}
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <h1 className="text-xl font-extrabold text-slate-900 truncate">
+              سلام {firstName}
+            </h1>
             <p className="text-xs text-slate-500">خوش اومدی به زبیلو</p>
-            {userPhone && (
-              <span
-                dir="ltr"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#F4F9F5] text-xs font-bold text-slate-700 tabular-nums"
-              >
-                {formatIranPhoneDisplay(userPhone)}
-              </span>
-            )}
-          </div>
-
-          <div className="relative">
-            <UserAvatarGraphic size="lg" />
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {userPhone && (
+                <span
+                  dir="ltr"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#F4F9F5] text-xs font-bold text-slate-700 tabular-nums"
+                >
+                  {formatIranPhoneDisplay(userPhone)}
+                </span>
+              )}
+              {userEmail && (
+                <span
+                  dir="ltr"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 text-[11px] font-medium text-slate-600 max-w-full truncate"
+                >
+                  <Mail className="w-3 h-3 text-[#0F7B33] shrink-0" />
+                  <span className="truncate">{userEmail}</span>
+                </span>
+              )}
+            </div>
             <button
               type="button"
-              onClick={() => setEditingName((v) => !v)}
-              aria-label="ویرایش نام پروفایل"
-              className="absolute bottom-0 left-0 w-7 h-7 rounded-full bg-[#0F7B33] text-white border-2 border-white flex items-center justify-center"
+              onClick={openEditProfileModal}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F7B33] hover:text-[#0A5F26] pt-1"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>ویرایش اطلاعات و تصویر پروفایل</span>
+            </button>
+          </div>
+
+          <div className="relative shrink-0">
+            <UserAvatarGraphic size="lg" avatar={userAvatar} alt={userName} />
+            <button
+              type="button"
+              onClick={openEditProfileModal}
+              aria-label="ویرایش پروفایل و تصویر"
+              className="absolute bottom-0 left-0 w-7 h-7 rounded-full bg-[#0F7B33] text-white border-2 border-white flex items-center justify-center shadow-sm hover:bg-[#0A5F26] transition"
             >
               <Pencil className="w-3.5 h-3.5" />
             </button>
@@ -336,9 +443,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
         {[
           {
-            label: 'اطلاعات حساب کاربری',
+            label: 'اطلاعات حساب کاربری و تصویر پروفایل',
             Icon: User,
-            action: () => setEditingName(true),
+            action: openEditProfileModal,
           },
           {
             label: 'آدرس‌های من',
@@ -465,6 +572,176 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               بستن
             </button>
           </div>
+        </div>
+      )}
+
+      {editProfileOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ویرایش پروفایل"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <form
+            onSubmit={handleSaveProfile}
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-extrabold text-slate-900">
+                ویرایش پروفایل کاربری
+              </h2>
+              <button
+                type="button"
+                aria-label="بستن پنجره ویرایش پروفایل"
+                onClick={() => setEditProfileOpen(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Avatar Preview + Upload */}
+            <div className="flex flex-col items-center gap-3 py-1">
+              <UserAvatarGraphic
+                size="lg"
+                avatar={avatarDraft}
+                alt={nameDraft || userName}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleAvatarFileSelected}
+                className="hidden"
+              />
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EBF7EE] text-[#0F7B33] text-xs font-bold hover:bg-[#DCEFE2] transition"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>انتخاب عکس از گوشی / گالری</span>
+                </button>
+                {avatarDraft && (
+                  <button
+                    type="button"
+                    onClick={() => setAvatarDraft('')}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 text-slate-600 text-xs font-semibold hover:bg-rose-50 hover:text-rose-600 transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف عکس</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Curated Preset Avatars */}
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-700">
+                یا انتخاب از آواتارهای آماده:
+              </p>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {AVATAR_PRESET_IDS.map((presetId) => {
+                  const selected =
+                    avatarDraft === presetId ||
+                    (!avatarDraft && presetId === 'preset:emerald');
+                  return (
+                    <button
+                      key={presetId}
+                      type="button"
+                      onClick={() => setAvatarDraft(presetId)}
+                      aria-label={PRESET_AVATAR_LABELS[presetId] || presetId}
+                      className={`relative flex flex-col items-center gap-1 p-1.5 rounded-2xl border transition ${
+                        selected
+                          ? 'border-[#0F7B33] bg-[#EFF7F1]'
+                          : 'border-slate-200 hover:border-[#0F7B33]/40'
+                      }`}
+                    >
+                      <UserAvatarGraphic size="md" avatar={presetId} />
+                      <span className="text-[10px] font-medium text-slate-600 truncate w-full text-center">
+                        {PRESET_AVATAR_LABELS[presetId]}
+                      </span>
+                      {selected && (
+                        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Name Field */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="profile-edit-name"
+                className="block text-xs font-bold text-slate-700"
+              >
+                نام و نام خانوادگی
+              </label>
+              <input
+                id="profile-edit-name"
+                type="text"
+                value={nameDraft}
+                onChange={(e) => {
+                  setNameDraft(e.target.value);
+                  setProfileError('');
+                }}
+                placeholder="مثلاً علی رضایی"
+                className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-sm font-medium text-slate-900 focus:outline-none focus:border-[#0F7B33]"
+              />
+            </div>
+
+            {/* Email Field */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="profile-edit-email"
+                className="block text-xs font-bold text-slate-700"
+              >
+                ایمیل (اختیاری — همگام با حساب سایت)
+              </label>
+              <input
+                id="profile-edit-email"
+                type="email"
+                dir="ltr"
+                value={emailDraft}
+                onChange={(e) => {
+                  setEmailDraft(e.target.value);
+                  setProfileError('');
+                }}
+                placeholder="name@example.com"
+                className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-sm text-left font-medium text-slate-900 focus:outline-none focus:border-[#0F7B33]"
+              />
+            </div>
+
+            {profileError && (
+              <p
+                role="alert"
+                className="text-xs text-red-600 bg-rose-50 rounded-xl px-3 py-2"
+              >
+                {profileError}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={isSavingProfile}
+                className="flex-1 h-11 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] disabled:opacity-60 transition"
+              >
+                {isSavingProfile ? 'در حال ذخیره...' : 'ذخیره اطلاعات پروفایل'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="px-4 h-11 rounded-2xl bg-slate-100 text-slate-700 text-sm font-semibold hover:bg-slate-200 transition"
+              >
+                انصراف
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Delete,
@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {
+  extractOtpDigits,
   formatIranPhoneDisplay,
   isValidIranPhone,
   normalizeIranPhone,
@@ -15,11 +16,11 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from '../lib/storeLogic';
-import { sendOtpCode, verifyOtpCode } from '../lib/zabiloApi';
+import { sendOtpCode, verifyOtpCode, type CustomerProfile } from '../lib/zabiloApi';
 import { ZabiloLogo } from './ZabiloVisuals';
 
 interface OnboardingAuthScreenProps {
-  onAuthenticated: (user: { name: string; phone: string }) => void;
+  onAuthenticated: (user: CustomerProfile) => void;
 }
 
 export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
@@ -38,6 +39,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const [secondsLeft, setSecondsLeft] = useState(120);
   const [helpOpen, setHelpOpen] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const verifyingLockRef = useRef(false);
 
   useEffect(() => {
     if (phase !== 'splash') return;
@@ -92,38 +94,111 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     await dispatchOtp();
   };
 
-  const handleVerifyOtp = async () => {
-    const code = otpDigits.join('');
-    if (code.length < 6) {
-      setOtpError('لطفاً هر ۶ رقم کد پیامک‌شده را وارد کنید.');
-      return;
-    }
-    setOtpError('');
-    setIsVerifyingOtp(true);
-    try {
-      const res = await verifyOtpCode(phoneInput, code);
-      if (!res.ok) {
-        setOtpError(res.message || 'کد تایید واردشده صحیح یا معتبر نیست.');
+  const handleVerifyOtp = useCallback(
+    async (overrideCode?: string) => {
+      const code = overrideCode ?? otpDigits.join('');
+      if (code.length < 6) {
+        setOtpError('لطفاً هر ۶ رقم کد پیامک‌شده را وارد کنید.');
         return;
       }
-      const resolvedName =
-        res.customer?.name?.trim() || fullName.trim() || 'کاربر زبیلو';
-      onAuthenticated({
-        name: resolvedName,
-        phone: res.customer?.phone || normalizeIranPhone(phoneInput),
-      });
-    } catch {
-      setOtpError('ارتباط با سرور برای تایید کد برقرار نشد.');
-    } finally {
-      setIsVerifyingOtp(false);
+      if (verifyingLockRef.current) return;
+      verifyingLockRef.current = true;
+      setOtpError('');
+      setIsVerifyingOtp(true);
+      try {
+        const res = await verifyOtpCode(
+          phoneInput,
+          code,
+          authTab === 'register' ? fullName.trim() : undefined
+        );
+        if (!res.ok) {
+          setOtpError(res.message || 'کد تایید واردشده صحیح یا معتبر نیست.');
+          return;
+        }
+        const resolvedName =
+          res.customer?.name?.trim() || fullName.trim() || 'کاربر زبیلو';
+        onAuthenticated({
+          name: resolvedName,
+          phone: res.customer?.phone || normalizeIranPhone(phoneInput),
+          email: res.customer?.email || '',
+          avatar: res.customer?.avatar || '',
+        });
+      } catch {
+        setOtpError('ارتباط با سرور برای تایید کد برقرار نشد.');
+      } finally {
+        verifyingLockRef.current = false;
+        setIsVerifyingOtp(false);
+      }
+    },
+    [authTab, fullName, onAuthenticated, otpDigits, phoneInput]
+  );
+
+  const applyAutofilledOtp = useCallback(
+    (rawCode: string) => {
+      const extracted = extractOtpDigits(rawCode);
+      if (extracted.length !== 6) return;
+      setOtpError('');
+      setOtpDigits(extracted.split(''));
+      void handleVerifyOtp(extracted);
+    },
+    [handleVerifyOtp]
+  );
+
+  useEffect(() => {
+    if (phase !== 'otp') return;
+    let active = true;
+    const abortController = new AbortController();
+
+    const handleNativeOtpEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ code?: string } | string>;
+      const raw =
+        typeof customEv.detail === 'string'
+          ? customEv.detail
+          : customEv.detail?.code || '';
+      if (active && raw) {
+        applyAutofilledOtp(raw);
+      }
+    };
+    window.addEventListener('zabilo-sms-otp', handleNativeOtpEvent);
+
+    if (
+      typeof window !== 'undefined' &&
+      'OTPCredential' in window &&
+      navigator.credentials?.get
+    ) {
+      const credOptions = {
+        otp: { transport: ['sms'] },
+        signal: abortController.signal,
+      } as CredentialRequestOptions & {
+        otp?: { transport: string[] };
+      };
+      navigator.credentials
+        .get(credOptions)
+        .then((cred) => {
+          if (!active || !cred) return;
+          const otpCred = cred as Credential & { code?: string };
+          if (otpCred.code) {
+            applyAutofilledOtp(otpCred.code);
+          }
+        })
+        .catch(() => {
+          // Ignore AbortError / unsupported WebOTP browser
+        });
     }
-  };
+
+    return () => {
+      active = false;
+      abortController.abort();
+      window.removeEventListener('zabilo-sms-otp', handleNativeOtpEvent);
+    };
+  }, [phase, applyAutofilledOtp]);
 
   const handleOtpInputChange = (idx: number, rawVal: string) => {
     const clean = toEnglishDigits(rawVal).replace(/\D/g, '');
     setOtpError('');
     if (clean.length > 1) {
-      const chars = clean.slice(0, 6).split('');
+      const extracted = extractOtpDigits(rawVal);
+      const chars = extracted.split('');
       const next = ['', '', '', '', '', ''];
       chars.forEach((ch, i) => {
         next[i] = ch;
@@ -131,6 +206,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       setOtpDigits(next);
       const focusIdx = Math.min(chars.length, 5);
       otpRefs.current[focusIdx]?.focus();
+      if (extracted.length === 6) {
+        void handleVerifyOtp(extracted);
+      }
       return;
     }
     const val = clean.slice(-1);
@@ -139,6 +217,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     setOtpDigits(next);
     if (val && idx < 5) {
       otpRefs.current[idx + 1]?.focus();
+    }
+    if (next.every((d) => d !== '')) {
+      void handleVerifyOtp(next.join(''));
     }
   };
 
@@ -149,6 +230,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     const copy = [...otpDigits];
     copy[nextIdx] = digit;
     setOtpDigits(copy);
+    if (copy.every((d) => d !== '')) {
+      void handleVerifyOtp(copy.join(''));
+    }
   };
 
   const handleKeypadBackspace = () => {
@@ -385,10 +469,19 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                     }}
                     type="text"
                     inputMode="numeric"
+                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
                     maxLength={6}
                     aria-label={`رقم ${toPersianDigits(idx + 1)} کد تایید`}
                     value={digit}
                     onChange={(e) => handleOtpInputChange(idx, e.target.value)}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text') || '';
+                      const extracted = extractOtpDigits(pasted);
+                      if (extracted.length > 1) {
+                        e.preventDefault();
+                        applyAutofilledOtp(extracted);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Backspace' && !digit && idx > 0) {
                         otpRefs.current[idx - 1]?.focus();
@@ -441,6 +534,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                   <div className="text-xs leading-5">
                     <p className="font-bold text-[#0F7B33]">پیامک تایید ارسال شد</p>
                     <p className="text-slate-600">{otpNotice}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      در صورت پشتیبانی گوشی، کد پیامکی به‌صورت خودکار خوانده می‌شود.
+                    </p>
                   </div>
                   <ShieldCheck className="w-7 h-7 text-[#0F7B33] shrink-0" />
                 </div>

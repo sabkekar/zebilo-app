@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  AVATAR_PRESET_IDS,
   buildWooOrderPayload,
   calculateCartSummary,
   computeAvailableDeliverySlots,
+  extractOtpDigits,
   formatToman,
   inferCategoryVisualKey,
   isValidIranPhone,
@@ -14,6 +16,7 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
   toPersianDigits,
   type AppProduct,
@@ -207,11 +210,11 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   assert.ok(Array.isArray(catalog.products));
   assert.ok(Array.isArray(catalog.categories));
 
-  const otpSendRes = await sendOtpCode('09123456789');
+  const otpSendRes = await sendOtpCode('12345');
   assert.equal(otpSendRes.ok, false);
   assert.ok(otpSendRes.message.length > 0);
 
-  const otpVerifyRes = await verifyOtpCode('09123456789', '123456');
+  const otpVerifyRes = await verifyOtpCode('09123456789', '000000');
   assert.equal(otpVerifyRes.ok, false);
 
   const couponRes = await validateCoupon('INVALID_CODE');
@@ -262,6 +265,11 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   assert.ok(phpPluginSource.includes("'attributes'"));
   assert.ok(phpPluginSource.includes("'line_number'"));
   assert.ok(phpPluginSource.includes("'number_format' => 'english'"));
+  assert.ok(phpPluginSource.includes('zabilo_find_or_create_customer_by_phone'));
+  assert.ok(phpPluginSource.includes('wp_insert_user'));
+  assert.ok(phpPluginSource.includes("'/profile'"));
+  assert.ok(phpPluginSource.includes('set_customer_id'));
+  assert.ok(phpPluginSource.includes('zabilo_sanitize_avatar_value'));
   assert.equal(phpPluginSource.includes('api2.ippanel.com'), false);
 });
 
@@ -375,4 +383,24 @@ test('computeAvailableDeliverySlots adapts shipping methods and time slots to ca
   assert.equal(lateEval.slots.find((s) => s.id === 'today-eve')?.available, false);
   assert.equal(lateEval.slots.find((s) => s.id === 'tomorrow-am')?.available, true);
 });
+
+test('extractOtpDigits parses WebOTP SMS strings with Persian/Arabic numerals cleanly', () => {
+  assert.equal(extractOtpDigits('کد تایید شما: ۴۸۲۹۱۰\n@zebilo.ir #482910'), '482910');
+  assert.equal(extractOtpDigits('کد ورود زبیلو: ٤٨٢٩١٠'), '482910');
+  assert.equal(extractOtpDigits('123456'), '123456');
+  assert.equal(extractOtpDigits('متن بدون کد'), '');
+});
+
+test('sanitizeAvatarValue accepts presets, HTTPS URLs, and safe raster data URIs while blocking unsafe strings', () => {
+  assert.ok(AVATAR_PRESET_IDS.includes('preset:basket'));
+  assert.equal(sanitizeAvatarValue('preset:basket'), 'preset:basket');
+  assert.equal(sanitizeAvatarValue('https://zebilo.ir/avatar.jpg'), 'https://zebilo.ir/avatar.jpg');
+  assert.equal(
+    sanitizeAvatarValue('data:image/jpeg;base64,abc123=='),
+    'data:image/jpeg;base64,abc123=='
+  );
+  assert.equal(sanitizeAvatarValue('javascript:alert(1)'), '');
+  assert.equal(sanitizeAvatarValue('data:image/svg+xml;base64,PHN2Zz4='), '');
+});
+
 

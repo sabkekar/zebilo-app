@@ -52,9 +52,13 @@ interface ProductRequestEntry {
 interface SessionRecord {
   phone: string;
   name: string;
+  email?: string;
+  avatar?: string;
   wpToken?: string;
   exp: number;
 }
+
+const profileAvatarCache = new Map<string, string>();
 
 const DATA_DIR = path.resolve(process.cwd(), '.zabilo-data');
 const CONFIG_FILE = path.join(DATA_DIR, 'wp-config.json');
@@ -194,8 +198,25 @@ function readVerifiedSession(req: Request): SessionRecord | null {
   }
 }
 
+function buildCompactSessionRecord(record: SessionRecord): SessionRecord {
+  const cleanAvatar = record.avatar || '';
+  if (cleanAvatar.length > 256) {
+    profileAvatarCache.set(record.phone, cleanAvatar);
+    return { ...record, avatar: '' };
+  }
+  if (cleanAvatar) {
+    profileAvatarCache.set(record.phone, cleanAvatar);
+  }
+  return record;
+}
+
+function resolveSessionAvatar(session: SessionRecord): string {
+  return session.avatar || profileAvatarCache.get(session.phone) || '';
+}
+
 function writeSessionCookie(res: Response, record: SessionRecord) {
-  const signed = signSession(record);
+  const compact = buildCompactSessionRecord(record);
+  const signed = signSession(compact);
   const maxAge = 30 * 24 * 60 * 60;
   res.setHeader(
     'Set-Cookie',
@@ -351,25 +372,232 @@ async function startServer() {
     });
   });
 
-  app.get('/api/auth/session', (req, res) => {
+  app.get('/api/auth/session', async (req, res) => {
     const session = readVerifiedSession(req);
     if (!session) {
       res.json({ authenticated: false });
       return;
     }
+
+    let customer = {
+      name: session.name,
+      phone: session.phone,
+      email: session.email || '',
+      avatar: resolveSessionAvatar(session),
+    };
+
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(
+          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/profile`,
+          {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${session.wpToken}`,
+            },
+            signal: AbortSignal.timeout(4500),
+          }
+        );
+        if (remote.ok) {
+          const data = (await remote.json()) as {
+            ok?: boolean;
+            customer?: {
+              name?: string;
+              phone?: string;
+              email?: string;
+              avatar?: string;
+            };
+          };
+          if (data.ok && data.customer) {
+            customer = {
+              name: data.customer.name || customer.name,
+              phone: data.customer.phone || customer.phone,
+              email: data.customer.email ?? customer.email,
+              avatar: data.customer.avatar ?? customer.avatar,
+            };
+            if (customer.avatar) {
+              profileAvatarCache.set(customer.phone, customer.avatar);
+            }
+          }
+        }
+      } catch {
+        // Fallback to cached session values
+      }
+    }
+
     res.json({
       authenticated: true,
-      customer: {
-        name: session.name,
-        phone: session.phone,
-      },
+      customer,
     });
+  });
+
+  app.get('/api/auth/profile', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+
+    let customer = {
+      name: session.name,
+      phone: session.phone,
+      email: session.email || '',
+      avatar: resolveSessionAvatar(session),
+    };
+
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(
+          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/profile`,
+          {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${session.wpToken}`,
+            },
+            signal: AbortSignal.timeout(6000),
+          }
+        );
+        if (remote.ok) {
+          const data = (await remote.json()) as {
+            ok?: boolean;
+            customer?: {
+              name?: string;
+              phone?: string;
+              email?: string;
+              avatar?: string;
+            };
+          };
+          if (data.ok && data.customer) {
+            customer = {
+              name: data.customer.name || customer.name,
+              phone: data.customer.phone || customer.phone,
+              email: data.customer.email ?? customer.email,
+              avatar: data.customer.avatar ?? customer.avatar,
+            };
+            if (customer.avatar) {
+              profileAvatarCache.set(customer.phone, customer.avatar);
+            }
+          }
+        }
+      } catch {
+        // Return cached session profile
+      }
+    }
+
+    res.json({ ok: true, customer });
+  });
+
+  app.post('/api/auth/profile', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      email?: string;
+      avatar?: string;
+    };
+    const nextName = typeof body.name === 'string' ? body.name.trim() : session.name;
+    const nextEmail = typeof body.email === 'string' ? body.email.trim() : (session.email || '');
+    const nextAvatar = typeof body.avatar === 'string' ? body.avatar.trim() : resolveSessionAvatar(session);
+
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(
+          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/profile`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${session.wpToken}`,
+            },
+            body: JSON.stringify({
+              name: nextName,
+              email: nextEmail,
+              avatar: nextAvatar,
+            }),
+            signal: AbortSignal.timeout(9000),
+          }
+        );
+
+        if (remote.status !== 404) {
+          const data = (await remote.json()) as {
+            ok?: boolean;
+            message?: string;
+            customer?: {
+              name?: string;
+              phone?: string;
+              email?: string;
+              avatar?: string;
+            };
+          };
+          if (!remote.ok || !data.ok || !data.customer) {
+            res.status(remote.status >= 400 ? remote.status : 400).json({
+              ok: false,
+              message: data.message || 'ذخیره اطلاعات در سایت ناموفق بود.',
+            });
+            return;
+          }
+
+          const syncedCustomer = {
+            name: data.customer.name || nextName || 'کاربر زبیلو',
+            phone: data.customer.phone || session.phone,
+            email: data.customer.email ?? nextEmail,
+            avatar: data.customer.avatar ?? nextAvatar,
+          };
+
+          writeSessionCookie(res, {
+            ...session,
+            name: syncedCustomer.name,
+            email: syncedCustomer.email,
+            avatar: syncedCustomer.avatar,
+          });
+          res.json({ ok: true, customer: syncedCustomer });
+          return;
+        }
+      } catch {
+        // Fall through to local session update if WP is temporarily unreachable
+      }
+    }
+
+    const updatedCustomer = {
+      name: nextName || session.name || 'کاربر زبیلو',
+      phone: session.phone,
+      email: nextEmail,
+      avatar: nextAvatar,
+    };
+
+    if (nextAvatar === '') {
+      profileAvatarCache.delete(session.phone);
+    } else {
+      profileAvatarCache.set(session.phone, nextAvatar);
+    }
+
+    writeSessionCookie(res, {
+      ...session,
+      name: updatedCustomer.name,
+      email: updatedCustomer.email,
+      avatar: updatedCustomer.avatar,
+    });
+    res.json({ ok: true, customer: updatedCustomer });
   });
 
   app.post('/api/auth/logout', (req, res) => {
     if (!verifySameOriginOrHeader(req)) {
       res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
       return;
+    }
+    const session = readVerifiedSession(req);
+    if (session?.phone) {
+      profileAvatarCache.delete(session.phone);
     }
     clearSessionCookie(res);
     res.json({ ok: true });
@@ -1095,9 +1323,10 @@ async function startServer() {
   });
 
   app.post('/api/auth/otp/verify', async (req, res) => {
-    const body = req.body as { phone?: string; code?: string };
+    const body = req.body as { phone?: string; code?: string; name?: string };
     const phone = normalizeIranPhone(String(body.phone || ''));
     const code = String(body.code || '').replace(/\D/g, '');
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!/^09\d{9}$/.test(phone) || code.length !== 6) {
       res.status(400).json({ ok: false, message: 'شماره موبایل یا کد ۶ رقمی معتبر نیست.' });
       return;
@@ -1108,7 +1337,7 @@ async function startServer() {
       const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, code }),
+        body: JSON.stringify({ phone, code, name }),
         signal: AbortSignal.timeout(12000),
       });
       if (remote.status === 404) {
@@ -1123,12 +1352,14 @@ async function startServer() {
         ok?: boolean;
         message?: string;
         token?: string;
-        customer?: { name?: string; phone?: string };
+        customer?: { name?: string; phone?: string; email?: string; avatar?: string };
       };
       if (remote.ok && data.ok) {
         writeSessionCookie(res, {
           phone: data.customer?.phone || phone,
-          name: data.customer?.name || 'کاربر زبیلو',
+          name: data.customer?.name || name || 'کاربر زبیلو',
+          email: data.customer?.email || '',
+          avatar: data.customer?.avatar || '',
           wpToken: data.token,
           exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
         });

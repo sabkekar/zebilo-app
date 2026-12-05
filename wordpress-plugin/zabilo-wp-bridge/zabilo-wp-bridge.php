@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.2.1
+ * Version: 1.3.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -180,6 +180,178 @@ function zabilo_normalize_iran_phone($raw) {
     return '0' . $digits;
   }
   return $digits;
+}
+
+function zabilo_split_full_name($full_name) {
+  $clean = trim(preg_replace('/\s+/', ' ', sanitize_text_field((string) $full_name)));
+  if ($clean === '') {
+    return array('کاربر', 'زبیلو');
+  }
+  $parts = explode(' ', $clean);
+  $first = $parts[0];
+  $last = count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : '';
+  return array($first, $last);
+}
+
+function zabilo_sanitize_avatar_value($raw) {
+  $val = trim((string) $raw);
+  if ($val === '') {
+    return '';
+  }
+  $allowed_presets = array(
+    'preset:emerald',
+    'preset:basket',
+    'preset:farmer',
+    'preset:chef',
+    'preset:olive',
+    'preset:leaf',
+  );
+  if (in_array($val, $allowed_presets, true)) {
+    return $val;
+  }
+  if (strlen($val) <= 180000 && preg_match('#^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$#i', $val)) {
+    return $val;
+  }
+  if (preg_match('#^https?://#i', $val)) {
+    return esc_url_raw($val, array('http', 'https'));
+  }
+  return '';
+}
+
+function zabilo_find_user_by_phone($phone) {
+  $normalized = zabilo_normalize_iran_phone($phone);
+  if (!preg_match('/^09\d{9}$/', $normalized)) {
+    return null;
+  }
+  $alt_plus98 = '+98' . substr($normalized, 1);
+  $no_zero = substr($normalized, 1);
+  $candidates = array($normalized, $alt_plus98, $no_zero);
+
+  $users = get_users(array(
+    'number'     => 1,
+    'meta_query' => array(
+      'relation' => 'OR',
+      array(
+        'key'     => 'billing_phone',
+        'value'   => $candidates,
+        'compare' => 'IN',
+      ),
+      array(
+        'key'     => 'digits_phone',
+        'value'   => $candidates,
+        'compare' => 'IN',
+      ),
+    ),
+  ));
+  if (!empty($users[0]) && $users[0] instanceof WP_User) {
+    return $users[0];
+  }
+
+  foreach (array($normalized, 'zabilo_' . $normalized) as $login) {
+    $by_login = get_user_by('login', $login);
+    if ($by_login instanceof WP_User) {
+      return $by_login;
+    }
+  }
+  return null;
+}
+
+function zabilo_find_or_create_customer_by_phone($phone, $requested_name = '') {
+  $normalized = zabilo_normalize_iran_phone($phone);
+  if (!preg_match('/^09\d{9}$/', $normalized)) {
+    return null;
+  }
+
+  $clean_requested_name = trim(sanitize_text_field((string) $requested_name));
+  $existing = zabilo_find_user_by_phone($normalized);
+  if ($existing instanceof WP_User) {
+    if ($clean_requested_name !== '') {
+      $current_name = trim($existing->first_name . ' ' . $existing->last_name);
+      if ($current_name === '' || $current_name === 'کاربر زبیلو' || $existing->display_name === $normalized) {
+        list($first_name, $last_name) = zabilo_split_full_name($clean_requested_name);
+        wp_update_user(array(
+          'ID'           => $existing->ID,
+          'first_name'   => $first_name,
+          'last_name'    => $last_name,
+          'display_name' => $clean_requested_name,
+        ));
+        update_user_meta($existing->ID, 'billing_first_name', $first_name);
+        update_user_meta($existing->ID, 'billing_last_name', $last_name);
+        $existing = get_userdata($existing->ID);
+      }
+    }
+    if (!get_user_meta($existing->ID, 'billing_phone', true)) {
+      update_user_meta($existing->ID, 'billing_phone', $normalized);
+    }
+    return $existing;
+  }
+
+  $username = $normalized;
+  if (username_exists($username)) {
+    $username = 'zabilo_' . $normalized;
+  }
+  if (username_exists($username)) {
+    $username = 'zabilo_' . $normalized . '_' . wp_rand(10, 99);
+  }
+
+  $site_host = wp_parse_url(home_url(), PHP_URL_HOST);
+  $email_domain = $site_host ? preg_replace('/^www\./i', '', $site_host) : 'zebilo.ir';
+  $placeholder_email = $normalized . '@customer.' . $email_domain;
+  if (email_exists($placeholder_email)) {
+    $placeholder_email = $normalized . '.' . wp_rand(100, 999) . '@customer.' . $email_domain;
+  }
+
+  list($first_name, $last_name) = zabilo_split_full_name($clean_requested_name !== '' ? $clean_requested_name : 'کاربر زبیلو');
+  $display_name = $clean_requested_name !== '' ? $clean_requested_name : 'کاربر زبیلو';
+  $role = get_role('customer') ? 'customer' : get_option('default_role', 'subscriber');
+
+  $user_id = wp_insert_user(array(
+    'user_login'   => $username,
+    'user_pass'    => wp_generate_password(24, true, true),
+    'user_email'   => $placeholder_email,
+    'display_name' => $display_name,
+    'first_name'   => $first_name,
+    'last_name'    => $last_name,
+    'role'         => $role,
+  ));
+
+  if (is_wp_error($user_id)) {
+    return null;
+  }
+
+  update_user_meta($user_id, 'billing_phone', $normalized);
+  update_user_meta($user_id, 'billing_first_name', $first_name);
+  update_user_meta($user_id, 'billing_last_name', $last_name);
+  update_user_meta($user_id, 'show_admin_bar_front', 'false');
+  update_user_meta($user_id, '_zabilo_placeholder_email', '1');
+  update_user_meta($user_id, '_zabilo_source', 'mobile_app');
+
+  return get_userdata($user_id);
+}
+
+function zabilo_format_customer_profile(WP_User $user, $fallback_phone = '') {
+  $full_name = trim($user->first_name . ' ' . $user->last_name);
+  if ($full_name === '') {
+    $full_name = trim((string) $user->display_name);
+  }
+  if ($full_name === '' || preg_match('/^09\d{9}$/', $full_name)) {
+    $full_name = 'کاربر زبیلو';
+  }
+  $phone = zabilo_normalize_iran_phone(get_user_meta($user->ID, 'billing_phone', true) ?: $fallback_phone);
+  $is_placeholder_email = get_user_meta($user->ID, '_zabilo_placeholder_email', true) === '1';
+  $raw_email = (string) $user->user_email;
+  if ($is_placeholder_email || strpos($raw_email, '@customer.') !== false) {
+    $raw_email = '';
+  }
+  $avatar = zabilo_sanitize_avatar_value(get_user_meta($user->ID, '_zabilo_avatar', true));
+
+  return array(
+    'id'     => (int) $user->ID,
+    'name'   => $full_name,
+    'phone'  => $phone,
+    'email'  => $raw_email,
+    'avatar' => $avatar,
+  );
 }
 
 function zabilo_is_allowed_origin($origin) {
@@ -563,29 +735,104 @@ add_action('rest_api_init', function () {
       delete_transient('zabilo_otp_' . md5($phone));
       delete_transient($att_key);
 
-      $customer_name = '';
-      $users = get_users(array(
-        'meta_key'   => 'billing_phone',
-        'meta_value' => $phone,
-        'number'     => 1,
-      ));
-      if (!empty($users[0])) {
-        $u = $users[0];
-        $customer_name = trim($u->first_name . ' ' . $u->last_name);
-        if (!$customer_name) {
-          $customer_name = $u->display_name;
-        }
-      }
+      $requested_name = sanitize_text_field((string) ($req->get_param('name') ?: ''));
+      $wp_user = zabilo_find_or_create_customer_by_phone($phone, $requested_name);
+      $profile = $wp_user instanceof WP_User
+        ? zabilo_format_customer_profile($wp_user, $phone)
+        : array(
+            'name'   => $requested_name !== '' ? $requested_name : 'کاربر زبیلو',
+            'phone'  => $phone,
+            'email'  => '',
+            'avatar' => '',
+          );
 
       $token = zabilo_issue_customer_token($phone);
 
       return rest_ensure_response(array(
         'ok'       => true,
         'token'    => $token,
-        'customer' => array(
-          'name'  => $customer_name,
-          'phone' => $phone,
-        ),
+        'customer' => $profile,
+      ));
+    },
+  ));
+
+  // Fetch authenticated customer profile synced with WordPress user
+  register_rest_route('zabilo/v1', '/profile', array(
+    'methods'             => 'GET',
+    'permission_callback' => function (WP_REST_Request $req) {
+      return zabilo_verify_customer_token_from_request($req) !== null;
+    },
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      if (!($wp_user instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری یافت نشد.'), 404);
+      }
+      return rest_ensure_response(array(
+        'ok'       => true,
+        'customer' => zabilo_format_customer_profile($wp_user, $verified_phone),
+      ));
+    },
+  ));
+
+  // Update authenticated customer profile (name, email, avatar) in WordPress
+  register_rest_route('zabilo/v1', '/profile', array(
+    'methods'             => 'POST',
+    'permission_callback' => function (WP_REST_Request $req) {
+      return zabilo_verify_customer_token_from_request($req) !== null;
+    },
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      if (!($wp_user instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری یافت نشد.'), 404);
+      }
+
+      $name = trim(sanitize_text_field((string) ($req->get_param('name') ?: '')));
+      $email = trim(sanitize_email((string) ($req->get_param('email') ?: '')));
+      $avatar_raw = $req->get_param('avatar');
+
+      $update_args = array('ID' => $wp_user->ID);
+      if ($name !== '') {
+        list($first_name, $last_name) = zabilo_split_full_name($name);
+        $update_args['first_name'] = $first_name;
+        $update_args['last_name'] = $last_name;
+        $update_args['display_name'] = $name;
+        update_user_meta($wp_user->ID, 'billing_first_name', $first_name);
+        update_user_meta($wp_user->ID, 'billing_last_name', $last_name);
+      }
+
+      if ($email !== '') {
+        if (!is_email($email)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'فرمت ایمیل واردشده معتبر نیست.'), 400);
+        }
+        $existing_owner = email_exists($email);
+        if ($existing_owner && (int) $existing_owner !== (int) $wp_user->ID) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'این ایمیل قبلاً برای کاربر دیگری ثبت شده است.'), 409);
+        }
+        $update_args['user_email'] = $email;
+        update_user_meta($wp_user->ID, 'billing_email', $email);
+        delete_user_meta($wp_user->ID, '_zabilo_placeholder_email');
+      }
+
+      if ($avatar_raw !== null) {
+        $clean_avatar = zabilo_sanitize_avatar_value((string) $avatar_raw);
+        if ($clean_avatar !== '') {
+          update_user_meta($wp_user->ID, '_zabilo_avatar', $clean_avatar);
+        } else {
+          delete_user_meta($wp_user->ID, '_zabilo_avatar');
+        }
+      }
+
+      $res = wp_update_user($update_args);
+      if (is_wp_error($res)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در بروزرسانی پروفایل کاربری.'), 500);
+      }
+
+      $fresh_user = get_userdata($wp_user->ID);
+      return rest_ensure_response(array(
+        'ok'       => true,
+        'customer' => zabilo_format_customer_profile($fresh_user, $verified_phone),
       ));
     },
   ));
@@ -678,6 +925,11 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در ایجاد سفارش ووکامرس.'), 500);
       }
 
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone, $customer_name);
+      if ($wp_user instanceof WP_User) {
+        $order->set_customer_id((int) $wp_user->ID);
+      }
+
       $added_count = 0;
       $subtotal = 0;
       foreach ($items_input as $entry) {
@@ -702,10 +954,15 @@ add_action('rest_api_init', function () {
       $first_name = !empty($name_parts[0]) ? $name_parts[0] : 'کاربر';
       $last_name = count($name_parts) > 1 ? implode(' ', array_slice($name_parts, 1)) : 'زبیلو';
 
+      $billing_email = ($wp_user instanceof WP_User && get_user_meta($wp_user->ID, '_zabilo_placeholder_email', true) !== '1' && is_email($wp_user->user_email))
+        ? $wp_user->user_email
+        : '';
+
       $order->set_address(array(
         'first_name' => $first_name,
         'last_name'  => $last_name,
         'phone'      => $verified_phone,
+        'email'      => $billing_email,
         'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
         'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
         'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
@@ -932,8 +1189,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۲.۱):</strong>
-      کاربران موبایل بدون نیاز به وارد کردن کلید ووکامرس (Consumer Key/Secret) به صورت پیش‌فرض به فروشگاه متصل هستند. سفارش‌ها پس از احراز هویت پیامکی با توکن امضاشده و قیمت‌گذاری سمت سرور ثبت می‌شوند.
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۳.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، سفارش‌ها و کدهای پیامکی فراز اس‌ام‌اس).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -971,7 +1228,10 @@ function zabilo_render_admin_page() {
           </tr>
           <tr>
             <th>نام متغیر کد در پترن</th>
-            <td><input type="text" dir="ltr" class="regular-text" name="faraz_pattern_var" value="<?php echo esc_attr($s['faraz_pattern_var']); ?>" placeholder="code" /></td>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="faraz_pattern_var" value="<?php echo esc_attr($s['faraz_pattern_var']); ?>" placeholder="code" />
+              <p class="description">نکته برای خواندن خودکار پیامک در گوشی: در انتهای متن پترن خود یک خط جدید با فرمت <code dir="ltr">@zebilo.ir #%code%</code> اضافه کنید تا کروم و صفحه کلید موبایل کد را خودکار پر کنند.</p>
+            </td>
           </tr>
         </table>
       </div>
