@@ -106,77 +106,79 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="space-y-5 pb-6">
-      {/* Mobile & Compact Header */}
-      <header className="flex items-center justify-between gap-3 pt-1">
-        <div className="flex items-center gap-3 min-w-0">
-          <UserAvatarGraphic size="sm" avatar={userAvatar} />
-          <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
-              سلام {firstName}
-            </h1>
-            <p className="text-xs text-slate-500">امروز چی لازم داری؟</p>
+      {/* Sticky Top Bar + Search Box with Status Bar Safe Area */}
+      <div className="sticky top-0 md:top-16 z-30 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-[calc(var(--zabilo-safe-top)+8px)] pb-2.5 bg-[#F6FAF7]/95 backdrop-blur-md border-b border-[#E3EDE6]/80 space-y-2.5">
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <UserAvatarGraphic size="sm" avatar={userAvatar} />
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                سلام {firstName}
+              </h1>
+              <p className="text-xs text-slate-500">امروز چی لازم داری؟</p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onSyncCatalog}
+              aria-label="بروزرسانی محصولات فروشگاه"
+              title="بروزرسانی محصولات"
+              className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-600 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-[#0F7B33]' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              aria-label="اعلان‌ها"
+              className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
+            >
+              <Bell className="w-5 h-5" />
+            </button>
+
+            <div className="md:hidden">
+              <ZabiloBasketBadgeIcon
+                count={totalCartUnits}
+                onClick={onOpenCart}
+                ariaLabel="مشاهده زنبیل خرید"
+              />
+            </div>
+          </div>
+        </header>
+
+        {/* Search Bar */}
+        <form onSubmit={handleSearchSubmit} className="relative">
+          <label htmlFor="home-search-input" className="sr-only">
+            جستجوی محصول
+          </label>
+          <input
+            id="home-search-input"
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="دنبال چه محصولی هستید؟"
+            className="w-full h-11 rounded-2xl bg-white border border-slate-200/90 shadow-xs pr-12 pl-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33]"
+          />
+          <button
+            type="submit"
+            aria-label="جستجو"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
+          >
+            <Search className="w-5 h-5" />
+          </button>
           <button
             type="button"
-            onClick={onSyncCatalog}
-            aria-label="بروزرسانی محصولات از سرور"
-            title="بروزرسانی محصولات"
-            className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-600 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
+            onClick={() => onOpenSearch(searchInput.trim())}
+            aria-label="باز کردن صفحه جستجو"
+            className="absolute left-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
           >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-[#0F7B33]' : ''}`} />
+            <Mic className="w-5 h-5" />
           </button>
-
-          <button
-            type="button"
-            onClick={onOpenNotifications}
-            aria-label="اعلان‌ها"
-            className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
-          >
-            <Bell className="w-5 h-5" />
-          </button>
-
-          <div className="md:hidden">
-            <ZabiloBasketBadgeIcon
-              count={totalCartUnits}
-              onClick={onOpenCart}
-              ariaLabel="مشاهده زنبیل خرید"
-            />
-          </div>
-        </div>
-      </header>
-
-      {/* Search Bar */}
-      <form onSubmit={handleSearchSubmit} className="relative">
-        <label htmlFor="home-search-input" className="sr-only">
-          جستجوی محصول
-        </label>
-        <input
-          id="home-search-input"
-          type="text"
-          value={searchInput}
-          onChange={(e) => setSearchInput(e.target.value)}
-          placeholder="دنبال چه محصولی هستید؟"
-          className="w-full h-12 rounded-2xl bg-white border border-slate-200/90 shadow-xs pr-12 pl-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33]"
-        />
-        <button
-          type="submit"
-          aria-label="جستجو"
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
-        >
-          <Search className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenSearch(searchInput.trim())}
-          aria-label="باز کردن صفحه جستجو"
-          className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
-        >
-          <Mic className="w-5 h-5" />
-        </button>
-      </form>
+        </form>
+      </div>
 
       {/* Horizontal Category Strip */}
       <section aria-label="دسته‌بندی‌های سریع">
@@ -320,10 +322,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
             <p className="text-sm font-bold text-slate-800">
               {isSyncing
-                ? 'در حال دریافت محصولات از فروشگاه وردپرس...'
+                ? 'در حال دریافت محصولات فروشگاه زبیلو...'
                 : catalogSource === 'wordpress'
                   ? 'محصولی در این دسته‌بندی یافت نشد.'
-                  : 'محصولات فروشگاه بارگذاری نشدند.'}
+                  : 'امکان دریافت محصولات وجود نداشت. لطفاً اینترنت خود را بررسی کنید.'}
             </p>
             {!isSyncing && catalogSource !== 'wordpress' && (
               <div className="flex items-center justify-center gap-2 pt-1">

@@ -6,6 +6,7 @@ import {
   CreditCard,
   Headphones,
   Hourglass,
+  MapPin,
   RefreshCw,
   Search,
   Truck,
@@ -171,7 +172,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             سفارشی در این بخش وجود ندارد.
           </p>
           <p className="text-xs text-slate-500">
-            سفارش‌های جدید بلافاصله پس از ثبت در اینجا و پنل وردپرس نمایش داده می‌شوند.
+            سفارش‌های جدید بلافاصله پس از ثبت در این بخش نمایش داده می‌شوند.
           </p>
         </div>
       ) : (
@@ -275,12 +276,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </div>
                 )}
 
-                {/* WordPress sync strip */}
+                {/* Zabilo Order Sync Strip */}
                 <div className="flex items-center justify-between text-[11px] bg-[#F7FAF8] rounded-xl px-3 py-1.5">
                   <span className="text-slate-600">
                     {order.wpSynced
-                      ? `ثبت‌شده در وردپرس (شناسه #${toPersianDigits(order.wpOrderId ?? order.orderNumber)})`
-                      : 'ذخیره محلی (آماده ارسال به وردپرس)'}
+                      ? `ثبت‌شده در زبیلو (شناسه #${toPersianDigits(order.wpOrderId ?? order.orderNumber)})`
+                      : 'ثبت موقت (در انتظار همگام‌سازی با زبیلو)'}
                   </span>
                   {!order.wpSynced && (
                     <button
@@ -289,7 +290,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       disabled={syncingId === order.id}
                       className="font-bold text-[#0F7B33] hover:underline"
                     >
-                      {syncingId === order.id ? 'در حال ارسال...' : 'ارسال به وردپرس'}
+                      {syncingId === order.id ? 'در حال ثبت...' : 'تکمیل ثبت سفارش'}
                     </button>
                   )}
                 </div>
@@ -354,6 +355,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   {selectedOrder.addressLine}
                 </span>
               </div>
+              {selectedOrder.deliveryMapUrl && (
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500">موقعیت روی نقشه</span>
+                  <a
+                    href={selectedOrder.deliveryMapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-bold text-[#0F7B33] hover:underline"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>مشاهده لوکیشن تحویل</span>
+                  </a>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500">روش پرداخت</span>
                 <span className="font-bold text-slate-800">

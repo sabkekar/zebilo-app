@@ -34,6 +34,7 @@ import {
   type ZabiloRemoteConfig,
 } from '../lib/storeLogic';
 import { createStoreOrder, validateCoupon } from '../lib/zabiloApi';
+import { AddressMapPicker } from './AddressMapPicker';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface CartCheckoutViewProps {
@@ -135,6 +136,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [newAddrLabel, setNewAddrLabel] = useState('');
   const [newAddrCity, setNewAddrCity] = useState('');
   const [newAddrLine, setNewAddrLine] = useState('');
+  const [newAddrCoords, setNewAddrCoords] = useState<{ lat: number; lng: number } | null>(
+    null
+  );
+  const [newAddrError, setNewAddrError] = useState('');
 
   const activeSlot =
     deliveryEval.slots.find((s) => s.id === selectedSlotId && s.available) ||
@@ -175,19 +180,27 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const handleSaveAddress = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAddrLabel.trim() || !newAddrLine.trim()) return;
+    if (!newAddrLine.trim()) {
+      setNewAddrError('لطفاً نشانی پستی یا آدرس دقیق تحویل را وارد کنید.');
+      return;
+    }
     const addr: DeliveryAddress = {
       id: `addr-${Date.now()}`,
-      label: newAddrLabel.trim(),
+      label: newAddrLabel.trim() || 'آدرس من',
       addressLine: newAddrLine.trim(),
       city: newAddrCity.trim() || 'ایران',
       isDefault: addresses.length === 0,
+      ...(newAddrCoords
+        ? { lat: newAddrCoords.lat, lng: newAddrCoords.lng }
+        : {}),
     };
     onAddAddress(addr);
     setSelectedAddressId(addr.id);
     setNewAddrLabel('');
     setNewAddrCity('');
     setNewAddrLine('');
+    setNewAddrCoords(null);
+    setNewAddrError('');
     setNewAddressOpen(false);
   };
 
@@ -228,7 +241,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       onClearCart();
       setStep('confirmed');
     } catch {
-      setSubmitError('ارتباط با سرور برقرار نشد. لطفاً دوباره تلاش کنید.');
+      setSubmitError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت خود را بررسی و دوباره تلاش کنید.');
     } finally {
       setIsSubmitting(false);
     }
@@ -261,15 +274,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           >
             {createdOrder.wpSynced ? (
               <p>
-                سفارش با شناسه ووکامرس{' '}
+                سفارش با کد پیگیری{' '}
                 <strong className="tabular-nums">
-                  #{toPersianDigits(createdOrder.wpOrderId ?? '')}
+                  #{toPersianDigits(createdOrder.wpOrderId ?? createdOrder.orderNumber)}
                 </strong>{' '}
-                مستقیماً در پنل وردپرس شما ثبت شد.
+                با موفقیت در زبیلو ثبت شد و در حال آماده‌سازی است.
               </p>
             ) : (
               <p>
-                سفارش در حافظه برنامه ثبت شد. برای ارسال خودکار به ووکامرس، اتصال وردپرس را در پروفایل بررسی کنید.
+                سفارش به‌صورت موقت ثبت شد و بلافاصله پس از اتصال به زبیلو نهایی می‌شود.
               </p>
             )}
           </div>
@@ -279,6 +292,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               <span className="text-slate-500">تحویل در آدرس</span>
               <span className="font-bold text-slate-800">{createdOrder.addressLabel}</span>
             </div>
+            {createdOrder.deliveryMapUrl && (
+              <div className="flex justify-between">
+                <span className="text-slate-500">موقعیت نقشه</span>
+                <span className="font-bold text-[#0F7B33]">ثبت شده برای پیک</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-slate-500">بازه زمانی ارسال</span>
               <span className="font-bold text-slate-800">
@@ -675,7 +694,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       }`}
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-bold text-slate-900">
                             {addr.label}
                           </span>
@@ -684,6 +703,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                               (پیش‌فرض)
                             </span>
                           )}
+                          {typeof addr.lat === 'number' &&
+                            typeof addr.lng === 'number' && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F7B33]">
+                                <MapPin className="w-3 h-3" />
+                                <span>دارای موقعیت نقشه</span>
+                              </span>
+                            )}
                         </div>
                         <p className="text-xs text-slate-600 leading-5">
                           {addr.city ? `${addr.city}، ` : ''}{addr.addressLine}
@@ -706,7 +732,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setNewAddressOpen(true)}
+                onClick={() => {
+                  setNewAddrError('');
+                  setNewAddressOpen(true);
+                }}
                 className="w-full h-11 rounded-2xl border-2 border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-xs font-bold text-[#0F7B33]"
               >
                 + افزودن آدرس جدید
@@ -962,47 +991,92 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         </div>
       )}
 
-      {/* Add Address Modal */}
+      {/* Add Address Modal with Interactive Map */}
       {newAddressOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-slate-900">افزودن آدرس جدید</h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="افزودن آدرس جدید"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3.5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h3 className="text-base font-extrabold text-slate-900">
+                افزودن آدرس جدید و موقعیت نقشه
+              </h3>
               <button
                 type="button"
+                aria-label="بستن پنجره افزودن آدرس"
                 onClick={() => setNewAddressOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:text-slate-700"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
+
             <form onSubmit={handleSaveAddress} className="space-y-3">
-              <input
-                type="text"
-                value={newAddrLabel}
-                onChange={(e) => setNewAddrLabel(e.target.value)}
-                placeholder="عنوان آدرس (مثلاً منزل یا محل کار)"
-                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm"
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={newAddrLabel}
+                  onChange={(e) => {
+                    setNewAddrLabel(e.target.value);
+                    setNewAddrError('');
+                  }}
+                  placeholder="عنوان (مثلاً منزل)"
+                  className="w-full h-10 rounded-xl border border-slate-200 px-3 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
+                />
+                <input
+                  type="text"
+                  value={newAddrCity}
+                  onChange={(e) => {
+                    setNewAddrCity(e.target.value);
+                    setNewAddrError('');
+                  }}
+                  placeholder="نام شهر"
+                  className="w-full h-10 rounded-xl border border-slate-200 px-3 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
+                />
+              </div>
+
+              <AddressMapPicker
+                lat={newAddrCoords?.lat}
+                lng={newAddrCoords?.lng}
+                onChangeLocation={(coords) => {
+                  setNewAddrCoords(coords);
+                  setNewAddrError('');
+                }}
+                onAddressSuggested={({ city, addressLine }) => {
+                  if (city && !newAddrCity.trim()) {
+                    setNewAddrCity(city);
+                  }
+                  if (addressLine && !newAddrLine.trim()) {
+                    setNewAddrLine(addressLine);
+                  }
+                }}
               />
-              <input
-                type="text"
-                value={newAddrCity}
-                onChange={(e) => setNewAddrCity(e.target.value)}
-                placeholder="نام شهر"
-                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm"
-              />
+
               <textarea
-                rows={3}
+                rows={2}
                 value={newAddrLine}
-                onChange={(e) => setNewAddrLine(e.target.value)}
-                placeholder="آدرس کامل پستی، پلاک و واحد..."
-                className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+                onChange={(e) => {
+                  setNewAddrLine(e.target.value);
+                  setNewAddrError('');
+                }}
+                placeholder="آدرس کامل پستی، پلاک، طبقه و واحد..."
+                className="w-full rounded-xl border border-slate-200 p-3 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
               />
+
+              {newAddrError && (
+                <p role="alert" className="text-xs text-rose-600 font-semibold">
+                  {newAddrError}
+                </p>
+              )}
+
               <button
                 type="submit"
-                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold"
+                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] transition"
               >
-                ذخیره آدرس
+                ذخیره آدرس و موقعیت
               </button>
             </form>
           </div>

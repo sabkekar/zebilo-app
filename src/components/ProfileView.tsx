@@ -327,7 +327,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             onClick={() =>
               setInfoModal({
                 title: 'کدهای تخفیف',
-                body: 'کدهای تخفیف فعال از پنل ووکامرس مدیریت می‌شوند و در سبد خرید قابل اعمال هستند.',
+                body: 'کدهای تخفیف فعال از طرف زبیلو ارائه می‌شوند و در صفحه سبد خرید قابل اعمال هستند.',
               })
             }
             className="space-y-1 hover:opacity-80"
@@ -433,7 +433,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   نصب نسخه موبایل اندروید (PWA)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  اجرای تمام‌صفحه و آفلاین روی گوشی اندروید
+                  اجرای تمام‌صفحه روی گوشی بدون نیاز به مرورگر
                 </p>
               </div>
             </div>
@@ -497,7 +497,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'درباره زبیلو',
-                body: 'اپلیکیشن فروشگاهی زبیلو برای خرید آسان و مستقیم با اتصال زنده به فروشگاه وردپرس و ووکامرس طراحی شده است.',
+                body: 'اپلیکیشن فروشگاهی زبیلو برای خرید آسان و مستقیم محصولات تازه با تحویل سریع طراحی شده است.',
               }),
           },
         ].map((row) => (
@@ -700,7 +700,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 htmlFor="profile-edit-email"
                 className="block text-xs font-bold text-slate-700"
               >
-                ایمیل (اختیاری — همگام با حساب سایت)
+                ایمیل (اختیاری)
               </label>
               <input
                 id="profile-edit-email"

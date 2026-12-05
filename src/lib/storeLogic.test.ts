@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   AVATAR_PRESET_IDS,
+  buildCourierMapUrl,
   buildWooOrderPayload,
   calculateCartSummary,
   computeAvailableDeliverySlots,
   extractOtpDigits,
   formatToman,
   inferCategoryVisualKey,
+  isValidCoordinatePair,
   isValidIranPhone,
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
@@ -270,6 +272,10 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   assert.ok(phpPluginSource.includes("'/profile'"));
   assert.ok(phpPluginSource.includes('set_customer_id'));
   assert.ok(phpPluginSource.includes('zabilo_sanitize_avatar_value'));
+  assert.ok(phpPluginSource.includes('_zabilo_delivery_lat'));
+  assert.ok(phpPluginSource.includes('_zabilo_delivery_lng'));
+  assert.ok(phpPluginSource.includes('_zabilo_map_url'));
+  assert.ok(phpPluginSource.includes('neshan.org'));
   assert.equal(phpPluginSource.includes('api2.ippanel.com'), false);
 });
 
@@ -401,6 +407,56 @@ test('sanitizeAvatarValue accepts presets, HTTPS URLs, and safe raster data URIs
   );
   assert.equal(sanitizeAvatarValue('javascript:alert(1)'), '');
   assert.equal(sanitizeAvatarValue('data:image/svg+xml;base64,PHN2Zz4='), '');
+});
+
+test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delivery map coordinates safely', () => {
+  assert.equal(isValidCoordinatePair(35.6892, 51.389), true);
+  assert.equal(isValidCoordinatePair(95, 51.389), false);
+  assert.equal(isValidCoordinatePair(35.6892, 185), false);
+  assert.equal(isValidCoordinatePair(undefined, 51.389), false);
+
+  const mapUrl = buildCourierMapUrl(35.68921234, 51.38901234);
+  assert.equal(mapUrl, 'https://maps.google.com/?q=35.689212,51.389012');
+
+  const payload = buildWooOrderPayload({
+    customerName: 'مریم اکبری',
+    customerPhone: '09123456789',
+    address: {
+      id: 'map-1',
+      label: 'منزل',
+      addressLine: 'تهران، خیابان ولیعصر',
+      city: 'تهران',
+      lat: 35.6892,
+      lng: 51.389,
+    },
+    deliverySlot: {
+      id: 'today-eve',
+      dayLabel: 'امروز',
+      timeLabel: '۱۸:۰۰ - ۲۰:۰۰',
+    },
+    paymentMethod: 'online',
+    items: [{ product: milk, quantity: 1 }],
+    shippingFee: 0,
+    discountAmount: 0,
+  });
+
+  const latMeta = payload.meta_data.find((m) => m.key === '_zabilo_delivery_lat');
+  const lngMeta = payload.meta_data.find((m) => m.key === '_zabilo_delivery_lng');
+  const urlMeta = payload.meta_data.find((m) => m.key === '_zabilo_map_url');
+  assert.equal(latMeta?.value, '35.689200');
+  assert.equal(lngMeta?.value, '51.389000');
+  assert.equal(urlMeta?.value, 'https://maps.google.com/?q=35.689200,51.389000');
+
+  const mappedOrder = mapWooOrderToAppOrder({
+    id: 4001,
+    status: 'processing',
+    total: '24000',
+    meta_data: payload.meta_data,
+    line_items: [{ product_id: 501, name: 'شیر تازه میهن', quantity: 1, total: '24000' }],
+  });
+  assert.equal(mappedOrder.deliveryLat, 35.6892);
+  assert.equal(mappedOrder.deliveryLng, 51.389);
+  assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
 

@@ -7,6 +7,10 @@ const isNativeCapacitor = Boolean(
     .Capacitor?.isNativePlatform?.()
 );
 
+if (isNativeCapacitor && typeof document !== 'undefined') {
+  document.documentElement.dataset.native = 'true';
+}
+
 if ('serviceWorker' in navigator && import.meta.env.PROD && !isNativeCapacitor) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => undefined);

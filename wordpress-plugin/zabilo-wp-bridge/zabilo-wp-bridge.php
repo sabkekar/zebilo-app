@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.3.0
+ * Version: 1.4.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -400,11 +400,22 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   $meta_data = array();
   $window = $order->get_meta('_zabilo_delivery_window');
   $ship_method = $order->get_meta('_zabilo_shipping_method');
+  $lat = $order->get_meta('_zabilo_delivery_lat');
+  $lng = $order->get_meta('_zabilo_delivery_lng');
+  $map_url = $order->get_meta('_zabilo_map_url');
   if ($window) {
     $meta_data[] = array('key' => '_zabilo_delivery_window', 'value' => (string) $window);
   }
   if ($ship_method) {
     $meta_data[] = array('key' => '_zabilo_shipping_method', 'value' => (string) $ship_method);
+  }
+  if ($lat !== '' && $lng !== '') {
+    $meta_data[] = array('key' => '_zabilo_delivery_lat', 'value' => (string) $lat);
+    $meta_data[] = array('key' => '_zabilo_delivery_lng', 'value' => (string) $lng);
+    $meta_data[] = array(
+      'key'   => '_zabilo_map_url',
+      'value' => $map_url ? (string) $map_url : ('https://maps.google.com/?q=' . $lat . ',' . $lng),
+    );
   }
 
   $created = $order->get_date_created();
@@ -1030,6 +1041,18 @@ add_action('rest_api_init', function () {
       $order->update_meta_data('_zabilo_delivery_window', $delivery_window_label);
       $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
 
+      if (isset($address_input['lat'], $address_input['lng']) && is_numeric($address_input['lat']) && is_numeric($address_input['lng'])) {
+        $lat_num = (float) $address_input['lat'];
+        $lng_num = (float) $address_input['lng'];
+        if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
+          $lat_str = number_format($lat_num, 6, '.', '');
+          $lng_str = number_format($lng_num, 6, '.', '');
+          $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
+          $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
+          $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
+        }
+      }
+
       $order->calculate_totals();
       $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
       $order->save();
@@ -1073,23 +1096,41 @@ add_action('rest_api_init', function () {
       update_option(ZABILO_REQUESTS_OPTION, array_slice($list, 0, 50));
       return rest_ensure_response(array(
         'ok'      => true,
-        'message' => 'درخواست «' . $query . '» در پیشخوان وردپرس ثبت شد.',
+        'message' => 'درخواست «' . $query . '» با موفقیت در زبیلو ثبت شد.',
       ));
     },
   ));
 });
 
-// 3. Show Zabilo Delivery Slot & Shipping Method inside WooCommerce Admin Orders
+// 3. Show Zabilo Delivery Slot, Shipping Method & Courier Map Coordinates inside WooCommerce Admin Orders
 add_action('woocommerce_admin_order_data_after_shipping_address', function ($order) {
   $window = $order->get_meta('_zabilo_delivery_window');
   $method = $order->get_meta('_zabilo_shipping_method');
-  if ($window || $method) {
-    echo '<div style="margin-top:10px;padding:8px 10px;background:#eef8f0;border:1px solid #cce7d2;border-radius:6px;">';
+  $lat = $order->get_meta('_zabilo_delivery_lat');
+  $lng = $order->get_meta('_zabilo_delivery_lng');
+  $map_url = $order->get_meta('_zabilo_map_url');
+  if ($lat !== '' && $lng !== '' && !$map_url) {
+    $map_url = 'https://maps.google.com/?q=' . $lat . ',' . $lng;
+  }
+
+  if ($window || $method || ($lat !== '' && $lng !== '')) {
+    echo '<div style="margin-top:10px;padding:10px 12px;background:#eef8f0;border:1px solid #cce7d2;border-radius:8px;">';
     if ($method) {
       echo '<p style="margin:0 0 4px;"><strong>روش ارسال زبیلو:</strong> ' . esc_html($method) . '</p>';
     }
     if ($window) {
-      echo '<p style="margin:0;"><strong>بازه زمانی تحویل:</strong> ' . esc_html($window) . '</p>';
+      echo '<p style="margin:0 0 6px;"><strong>بازه زمانی تحویل:</strong> ' . esc_html($window) . '</p>';
+    }
+    if ($lat !== '' && $lng !== '' && $map_url) {
+      $neshan_url = 'https://neshan.org/maps/places/' . rawurlencode($lat . ',' . $lng) . '#c' . rawurlencode($lat . '-' . $lng . '-17z');
+      echo '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #b7dfc0;">';
+      echo '<p style="margin:0 0 6px;"><strong>موقعیت مکانی پیک (لوکیشن):</strong> <code dir="ltr">' . esc_html($lat . ', ' . $lng) . '</code></p>';
+      echo '<p style="margin:0 0 6px;display:flex;gap:6px;flex-wrap:wrap;">';
+      echo '<a class="button button-primary" target="_blank" rel="noopener noreferrer" href="' . esc_url($map_url) . '">باز کردن در گوگل‌مپ (ارسال به پیک)</a>';
+      echo '<a class="button" target="_blank" rel="noopener noreferrer" href="' . esc_url($neshan_url) . '">مشاهده در نقشه نشان</a>';
+      echo '</p>';
+      echo '<input type="text" readonly dir="ltr" onclick="this.select();" value="' . esc_attr($map_url) . '" style="width:100%;font-size:11px;background:#fff;" />';
+      echo '</div>';
     }
     echo '</div>';
   }
@@ -1189,8 +1230,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۳.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، سفارش‌ها و کدهای پیامکی فراز اس‌ام‌اس).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۴.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، موقعیت مکانی پیک روی نقشه، سفارش‌ها و کدهای پیامکی فراز اس‌ام‌اس).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>

@@ -6,6 +6,13 @@
     --zabilo-green-dark: #0A5F26;
     --zabilo-mint: #EFF7F1;
     --zabilo-mint-soft: #F6FAF7;
+    --zabilo-safe-top: env(safe-area-inset-top, 0px);
+    --zabilo-safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  html[data-native='true'] {
+    --zabilo-safe-top: max(env(safe-area-inset-top, 0px), 30px);
+    --zabilo-safe-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
   }
 
   html,

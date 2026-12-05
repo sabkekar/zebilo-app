@@ -77,6 +77,8 @@ export interface DeliveryAddress {
   city: string;
   postalCode?: string;
   isDefault?: boolean;
+  lat?: number;
+  lng?: number;
 }
 
 export type ShippingMethodId = 'express' | 'standard' | 'cold_chain';
@@ -152,6 +154,9 @@ export interface AppOrder {
   paymentMethodTitle: string;
   addressLabel: string;
   addressLine: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  deliveryMapUrl?: string;
   customerName: string;
   customerPhone: string;
   customerNote?: string;
@@ -276,6 +281,16 @@ export function sanitizeAvatarValue(raw?: string | null): string {
     }
   }
   return '';
+}
+
+export function isValidCoordinatePair(lat?: unknown, lng?: unknown): boolean {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+export function buildCourierMapUrl(lat: number, lng: number): string {
+  return `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
 
 export interface CartSummary {
@@ -824,6 +839,25 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
         value: input.shippingMethod || 'standard',
       },
       { key: '_zabilo_payment_channel', value: input.paymentMethod },
+      ...(isValidCoordinatePair(input.address.lat, input.address.lng)
+        ? [
+            {
+              key: '_zabilo_delivery_lat',
+              value: Number(input.address.lat).toFixed(6),
+            },
+            {
+              key: '_zabilo_delivery_lng',
+              value: Number(input.address.lng).toFixed(6),
+            },
+            {
+              key: '_zabilo_map_url',
+              value: buildCourierMapUrl(
+                Number(input.address.lat),
+                Number(input.address.lng)
+              ),
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -882,6 +916,10 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
     | PaymentMethodId
     | undefined;
+  const latMeta = Number(wc.meta_data?.find((m) => m.key === '_zabilo_delivery_lat')?.value);
+  const lngMeta = Number(wc.meta_data?.find((m) => m.key === '_zabilo_delivery_lng')?.value);
+  const mapUrlMeta = wc.meta_data?.find((m) => m.key === '_zabilo_map_url')?.value;
+  const hasCoords = isValidCoordinatePair(latMeta, lngMeta);
 
   const dateObj = wc.date_created ? new Date(wc.date_created) : new Date();
   let createdAtLabel = 'امروز';
@@ -910,6 +948,11 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     paymentMethodTitle: wc.payment_method_title || 'پرداخت آنلاین',
     addressLabel: 'آدرس ثبت‌شده',
     addressLine: [wc.billing?.city, wc.billing?.address_1].filter(Boolean).join('، ') || 'نامشخص',
+    deliveryLat: hasCoords ? latMeta : undefined,
+    deliveryLng: hasCoords ? lngMeta : undefined,
+    deliveryMapUrl: sanitizeSafeAssetUrl(
+      mapUrlMeta || (hasCoords ? buildCourierMapUrl(latMeta, lngMeta) : undefined)
+    ),
     customerName:
       [wc.billing?.first_name, wc.billing?.last_name].filter(Boolean).join(' ') || 'کاربر زبیلو',
     customerPhone: wc.billing?.phone || '',

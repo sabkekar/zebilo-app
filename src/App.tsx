@@ -19,7 +19,7 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { ProfileView } from './components/ProfileView';
 import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
-import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
+import { ZabiloBasketBadgeIcon, ZabiloLogo } from './components/ZabiloVisuals';
 import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -59,13 +59,12 @@ type ActiveRoute =
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') return true;
-    }
-    return false;
-  });
+  const isAutostart =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('autostart') === '1';
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(isAutostart);
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(!isAutostart);
 
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -219,27 +218,41 @@ export default function App() {
     let active = true;
     const syncProfile = async () => {
       if (!isAuthenticated) {
-        const sess = await getSessionStatus().catch(() => ({ authenticated: false as const }));
-        if (!active || !sess.authenticated) return;
-        if (sess.customer?.name) {
-          setUserName(sess.customer.name);
-          window.localStorage.setItem('zabilo_user_name', sess.customer.name);
+        try {
+          const sess = await getSessionStatus().catch(() => ({
+            authenticated: false as const,
+          }));
+          if (!active) return;
+          if (!sess.authenticated) {
+            setIsCheckingSession(false);
+            return;
+          }
+          if (sess.customer?.name) {
+            setUserName(sess.customer.name);
+            window.localStorage.setItem('zabilo_user_name', sess.customer.name);
+          }
+          if (sess.customer?.phone) {
+            setUserPhone(sess.customer.phone);
+            window.localStorage.setItem('zabilo_user_phone', sess.customer.phone);
+          }
+          if (typeof sess.customer?.email === 'string') {
+            setUserEmail(sess.customer.email);
+            window.localStorage.setItem('zabilo_user_email', sess.customer.email);
+          }
+          if (typeof sess.customer?.avatar === 'string') {
+            setUserAvatar(sess.customer.avatar);
+            window.localStorage.setItem('zabilo_user_avatar', sess.customer.avatar);
+          }
+          setIsAuthenticated(true);
+        } finally {
+          if (active) {
+            setIsCheckingSession(false);
+          }
         }
-        if (sess.customer?.phone) {
-          setUserPhone(sess.customer.phone);
-          window.localStorage.setItem('zabilo_user_phone', sess.customer.phone);
-        }
-        if (typeof sess.customer?.email === 'string') {
-          setUserEmail(sess.customer.email);
-          window.localStorage.setItem('zabilo_user_email', sess.customer.email);
-        }
-        if (typeof sess.customer?.avatar === 'string') {
-          setUserAvatar(sess.customer.avatar);
-          window.localStorage.setItem('zabilo_user_avatar', sess.customer.avatar);
-        }
-        setIsAuthenticated(true);
         return;
       }
+
+      setIsCheckingSession(false);
 
       const prof = await getUserProfile().catch(() => ({ ok: false as const }));
       if (!active || !prof.ok || !prof.customer) return;
@@ -349,6 +362,15 @@ export default function App() {
     }
   };
 
+  if (isCheckingSession) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center gap-5 px-6 pt-[calc(var(--zabilo-safe-top)+16px)]">
+        <ZabiloLogo />
+        <p className="text-xs font-semibold text-slate-500">در حال بارگذاری فروشگاه زبیلو...</p>
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <OnboardingAuthScreen
@@ -440,7 +462,13 @@ export default function App() {
       </header>
 
       {/* Main Responsive Viewport Container */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-3 pb-24 md:pb-10">
+      <main
+        className={`max-w-6xl mx-auto px-4 sm:px-6 pb-24 md:pb-10 ${
+          route === 'home'
+            ? 'pt-0 md:pt-3'
+            : 'pt-[calc(var(--zabilo-safe-top)+10px)] md:pt-4'
+        }`}
+      >
         {route === 'home' && (
           <HomeView
             userName={userName}
@@ -626,7 +654,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs) */}
       <nav
         aria-label="ناوبری پایین موبایل"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 h-16 grid grid-cols-5 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(var(--zabilo-safe-bottom)+6px)] grid grid-cols-5 items-center"
       >
         {navItems.map((item) => {
           const active = route === item.id;
@@ -648,9 +676,9 @@ export default function App() {
 
       {/* Offline Banner */}
       {!isOnline && (
-        <div className="fixed bottom-20 right-4 z-50 rounded-xl bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-lg flex items-center gap-2">
+        <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] right-4 z-50 rounded-xl bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-lg flex items-center gap-2">
           <WifiOff className="w-4 h-4" />
-          <span>حالت آفلاین — نمایش اطلاعات ذخیره‌شده</span>
+          <span>اینترنت گوشی قطع است — نمایش اطلاعات ذخیره‌شده</span>
         </div>
       )}
 
@@ -674,7 +702,7 @@ export default function App() {
                 <p className="text-slate-600">
                   {catalogSource === 'wordpress'
                     ? 'کاتالوگ، بنرها و سفارش‌ها به‌صورت خودکار و ایمن با فروشگاه زبیلو همگام هستند.'
-                    : 'اتصال به سرور فروشگاه در حال برقراری است؛ در صورت نیاز مجدداً بروزرسانی کنید.'}
+                    : 'در حال برقراری ارتباط با فروشگاه زبیلو؛ لطفاً اینترنت خود را بررسی کنید.'}
                 </p>
               </div>
             </div>

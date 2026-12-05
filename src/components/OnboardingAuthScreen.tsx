@@ -6,6 +6,7 @@ import {
   Pencil,
   Phone,
   ShieldCheck,
+  User,
 } from 'lucide-react';
 import {
   extractOtpDigits,
@@ -56,6 +57,12 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   }, [phase, secondsLeft]);
 
   const dispatchOtp = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPhoneError(
+        'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت خود را روشن کنید و دوباره تلاش کنید.'
+      );
+      return false;
+    }
     setIsSendingOtp(true);
     setPhoneError('');
     setOtpError('');
@@ -74,7 +81,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
       return true;
     } catch {
-      setPhoneError('خطا در برقراری ارتباط با سرویس پیامکی. لطفاً دوباره تلاش کنید.');
+      setPhoneError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت گوشی خود را بررسی کنید.');
       return false;
     } finally {
       setIsSendingOtp(false);
@@ -91,6 +98,15 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       setPhoneError('لطفاً شماره موبایل معتبر ۱۰ رقمی بدون صفر اول (مانند 9123456789) وارد کنید.');
       return;
     }
+    try {
+      (
+        window as unknown as {
+          ZabiloNativeSms?: { startListening?: () => void };
+        }
+      ).ZabiloNativeSms?.startListening?.();
+    } catch {
+      // Ignore outside native APK
+    }
     await dispatchOtp();
   };
 
@@ -99,6 +115,12 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       const code = overrideCode ?? otpDigits.join('');
       if (code.length < 6) {
         setOtpError('لطفاً هر ۶ رقم کد پیامک‌شده را وارد کنید.');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setOtpError(
+          'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت خود را روشن کنید و دوباره تلاش کنید.'
+        );
         return;
       }
       if (verifyingLockRef.current) return;
@@ -124,7 +146,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
           avatar: res.customer?.avatar || '',
         });
       } catch {
-        setOtpError('ارتباط با سرور برای تایید کد برقرار نشد.');
+        setOtpError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت گوشی خود را بررسی کنید.');
       } finally {
         verifyingLockRef.current = false;
         setIsVerifyingOtp(false);
@@ -186,10 +208,29 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
         });
     }
 
+    const nativeSmsBridge = (
+      window as unknown as {
+        ZabiloNativeSms?: {
+          startListening?: () => void;
+          stopListening?: () => void;
+        };
+      }
+    ).ZabiloNativeSms;
+    try {
+      nativeSmsBridge?.startListening?.();
+    } catch {
+      // Ignore outside native APK
+    }
+
     return () => {
       active = false;
       abortController.abort();
       window.removeEventListener('zabilo-sms-otp', handleNativeOtpEvent);
+      try {
+        nativeSmsBridge?.stopListening?.();
+      } catch {
+        // Ignore outside native APK
+      }
     };
   }, [phase, applyAutofilledOtp]);
 
@@ -255,7 +296,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
   if (phase === 'splash') {
     return (
-      <div className="min-h-screen bg-white flex flex-col items-center justify-between py-14 px-6 relative overflow-hidden">
+      <div className="min-h-screen bg-white flex flex-col items-center justify-between pt-[calc(var(--zabilo-safe-top)+24px)] pb-14 px-6 relative overflow-hidden">
         <div className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-[#EFF7F1] pointer-events-none" />
         <div className="absolute -bottom-24 -left-16 w-80 h-80 rounded-full bg-[#EFF7F1] pointer-events-none" />
         <div />
@@ -279,7 +320,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center p-4">
+    <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)] pb-6 px-4">
       <div className="w-full max-w-md bg-white rounded-3xl shadow-sm border border-[#E5EFE8] overflow-hidden">
         {/* Top utility bar */}
         <div className="flex items-center justify-between px-5 pt-5 pb-2">
@@ -371,17 +412,22 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                     <label htmlFor="zabilo-name" className="sr-only">
                       نام و نام خانوادگی
                     </label>
-                    <input
-                      id="zabilo-name"
-                      type="text"
-                      value={fullName}
-                      onChange={(e) => {
-                        setFullName(e.target.value);
-                        setPhoneError('');
-                      }}
-                      placeholder="نام و نام خانوادگی"
-                      className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-900 focus:outline-none focus:border-[#0F7B33]"
-                    />
+                    <div className="flex items-center rounded-2xl border border-slate-200 bg-white px-2.5 py-2 focus-within:border-[#0F7B33] focus-within:ring-2 focus-within:ring-[#0F7B33]/15">
+                      <span className="w-10 h-10 rounded-xl bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center shrink-0">
+                        <User className="w-4 h-4" />
+                      </span>
+                      <input
+                        id="zabilo-name"
+                        type="text"
+                        value={fullName}
+                        onChange={(e) => {
+                          setFullName(e.target.value);
+                          setPhoneError('');
+                        }}
+                        placeholder="نام و نام خانوادگی"
+                        className="flex-1 min-w-0 px-3 py-2 text-right text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                      />
+                    </div>
                   </div>
                 )}
 

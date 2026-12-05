@@ -1,7 +1,9 @@
 import { SEED_REMOTE_CONFIG } from '../data/seedCatalog';
 import {
+  buildCourierMapUrl,
   calculateCartSummary,
   getPaymentMethodTitle,
+  isValidCoordinatePair,
   isValidWooCategory,
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
@@ -89,9 +91,71 @@ export interface CustomerProfile {
   avatar?: string;
 }
 
-// Session Bearer token lives strictly in memory (never written to localStorage/sessionStorage)
+// Session Bearer token lives strictly in memory on web and in Android private SharedPreferences inside Capacitor APK
 let inMemorySessionToken = '';
 let inMemoryCustomer: CustomerProfile | null = null;
+const NATIVE_AUTH_PREFS_KEY = 'zabilo_native_auth_v1';
+
+interface CapacitorPreferencesPlugin {
+  get: (opts: { key: string }) => Promise<{ value: string | null }>;
+  set: (opts: { key: string; value: string }) => Promise<void>;
+  remove: (opts: { key: string }) => Promise<void>;
+}
+
+function getNativePreferences(): CapacitorPreferencesPlugin | null {
+  if (typeof window === 'undefined' || !isNativeCapacitorRuntime()) return null;
+  const prefs = (
+    window as unknown as {
+      Capacitor?: { Plugins?: { Preferences?: CapacitorPreferencesPlugin } };
+    }
+  ).Capacitor?.Plugins?.Preferences;
+  return prefs ?? null;
+}
+
+async function saveNativeSession(token: string, customer: CustomerProfile): Promise<void> {
+  const prefs = getNativePreferences();
+  if (!prefs || !token) return;
+  try {
+    await prefs.set({
+      key: NATIVE_AUTH_PREFS_KEY,
+      value: JSON.stringify({ token, customer }),
+    });
+  } catch {
+    // Non-fatal if native Preferences unavailable
+  }
+}
+
+async function loadNativeSession(): Promise<{
+  token: string;
+  customer: CustomerProfile;
+} | null> {
+  const prefs = getNativePreferences();
+  if (!prefs) return null;
+  try {
+    const res = await prefs.get({ key: NATIVE_AUTH_PREFS_KEY });
+    if (!res?.value) return null;
+    const parsed = JSON.parse(res.value) as {
+      token?: string;
+      customer?: CustomerProfile;
+    };
+    if (parsed.token && parsed.customer?.phone) {
+      return { token: parsed.token, customer: parsed.customer };
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return null;
+}
+
+async function clearNativeSession(): Promise<void> {
+  const prefs = getNativePreferences();
+  if (!prefs) return;
+  try {
+    await prefs.remove({ key: NATIVE_AUTH_PREFS_KEY });
+  } catch {
+    // Ignore cleanup error
+  }
+}
 
 export function isNativeCapacitorRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -164,6 +228,14 @@ export async function getSessionStatus(): Promise<{
     return { authenticated: false };
   }
 
+  if (!inMemorySessionToken || !inMemoryCustomer?.phone) {
+    const restored = await loadNativeSession();
+    if (restored) {
+      inMemorySessionToken = restored.token;
+      inMemoryCustomer = restored.customer;
+    }
+  }
+
   return {
     authenticated: Boolean(inMemorySessionToken && inMemoryCustomer?.phone),
     customer: inMemoryCustomer ?? undefined,
@@ -173,6 +245,7 @@ export async function getSessionStatus(): Promise<{
 export async function logoutSession(): Promise<void> {
   inMemorySessionToken = '';
   inMemoryCustomer = null;
+  await clearNativeSession();
   if (await hasBackendServer()) {
     try {
       await fetch('/api/auth/logout', {
@@ -281,6 +354,12 @@ export async function getRemoteConfig(): Promise<ZabiloRemoteConfig> {
 export async function sendOtpCode(
   phone: string
 ): Promise<{ ok: boolean; message: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      message: 'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت خود را روشن کنید و دوباره تلاش کنید.',
+    };
+  }
   const normalized = normalizeIranPhone(phone);
   if (await hasBackendServer()) {
     try {
@@ -294,12 +373,12 @@ export async function sendOtpCode(
         ok: Boolean(res.ok && data.ok),
         message:
           data.message ||
-          (res.ok ? 'کد تایید پیامکی ارسال شد.' : 'خطا در ارسال پیامک تایید.'),
+          (res.ok ? 'کد تایید پیامکی ارسال شد.' : 'امکان ارسال پیامک تایید وجود نداشت. لطفاً دوباره تلاش کنید.'),
       };
     } catch {
       return {
         ok: false,
-        message: 'ارتباط با سرور برای ارسال پیامک تایید برقرار نشد.',
+        message: 'اتصال اینترنت برقرار نیست یا دسترسی به زبیلو موقتاً قطع شده است. لطفاً اینترنت گوشی خود را بررسی کنید.',
       };
     }
   }
@@ -318,8 +397,7 @@ export async function sendOtpCode(
     if (res.status === 404) {
       return {
         ok: false,
-        message:
-          'سرویس ارسال پیامک زبیلو روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را در وردپرس نصب و فعال کنید.',
+        message: 'سرویس ورود پیامکی زبیلو موقتاً در دسترس نیست. لطفاً چند لحظه دیگر تلاش کنید.',
       };
     }
 
@@ -327,17 +405,17 @@ export async function sendOtpCode(
     if (res.ok && data.ok) {
       return {
         ok: true,
-        message: data.message || 'کد تایید ۶ رقمی از طریق سامانه پیامکی ارسال شد.',
+        message: data.message || 'کد تایید ۶ رقمی برای شماره شما پیامک شد.',
       };
     }
     return {
       ok: false,
-      message: data.message || 'خطا در ارسال پیامک از سامانه فراز اس‌ام‌اس.',
+      message: data.message || 'خطا در ارسال پیامک تایید. لطفاً دوباره تلاش کنید.',
     };
   } catch {
     return {
       ok: false,
-      message: 'ارتباط با سایت وردپرسی برای ارسال پیامک برقرار نشد. اینترنت و وضعیت سایت را بررسی کنید.',
+      message: 'ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت گوشی خود را بررسی کنید.',
     };
   }
 }
@@ -351,6 +429,12 @@ export async function verifyOtpCode(
   message?: string;
   customer?: Partial<CustomerProfile>;
 }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      message: 'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت خود را روشن کنید و دوباره تلاش کنید.',
+    };
+  }
   const normalized = normalizeIranPhone(phone);
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (await hasBackendServer()) {
@@ -377,7 +461,7 @@ export async function verifyOtpCode(
     } catch {
       return {
         ok: false,
-        message: 'خطا در برقراری ارتباط با سرور برای بررسی کد تایید.',
+        message: 'ارتباط با زبیلو برای بررسی کد برقرار نشد. لطفاً اینترنت خود را بررسی کنید.',
       };
     }
   }
@@ -396,7 +480,7 @@ export async function verifyOtpCode(
     if (res.status === 404) {
       return {
         ok: false,
-        message: 'مسیر تایید پیامکی روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را نصب کنید.',
+        message: 'سرویس تایید پیامکی زبیلو موقتاً در دسترس نیست.',
       };
     }
 
@@ -416,6 +500,9 @@ export async function verifyOtpCode(
         email: data.customer?.email || '',
         avatar: data.customer?.avatar || '',
       };
+      if (data.token) {
+        await saveNativeSession(data.token, inMemoryCustomer);
+      }
     }
     return {
       ok: Boolean(res.ok && data.ok),
@@ -425,7 +512,7 @@ export async function verifyOtpCode(
   } catch {
     return {
       ok: false,
-      message: 'ارتباط با سایت وردپرسی برای تایید کد برقرار نشد.',
+      message: 'ارتباط با زبیلو برای تایید کد برقرار نشد. لطفاً اتصال اینترنت خود را بررسی کنید.',
     };
   }
 }
@@ -465,6 +552,12 @@ export async function getUserProfile(): Promise<{
         Authorization: `Bearer ${inMemorySessionToken}`,
       },
     });
+    if (res.status === 401) {
+      inMemorySessionToken = '';
+      inMemoryCustomer = null;
+      await clearNativeSession();
+      return { ok: false };
+    }
     if (!res.ok) return { ok: false };
     const data = (await res.json()) as {
       ok?: boolean;
@@ -477,6 +570,7 @@ export async function getUserProfile(): Promise<{
         email: data.customer.email ?? inMemoryCustomer?.email ?? '',
         avatar: data.customer.avatar ?? inMemoryCustomer?.avatar ?? '',
       };
+      await saveNativeSession(inMemorySessionToken, inMemoryCustomer);
       return { ok: true, customer: inMemoryCustomer };
     }
     return { ok: false };
@@ -559,11 +653,12 @@ export async function updateUserProfile(payload: {
             email: data.customer.email ?? payload.email ?? '',
             avatar: data.customer.avatar ?? payload.avatar ?? '',
           };
+          await saveNativeSession(inMemorySessionToken, inMemoryCustomer);
           return { ok: true, customer: inMemoryCustomer };
         }
         return {
           ok: false,
-          message: data.message || 'ذخیره اطلاعات پروفایل در سایت ناموفق بود.',
+          message: data.message || 'ذخیره اطلاعات پروفایل در زبیلو ناموفق بود.',
         };
       }
     } catch {
@@ -624,7 +719,7 @@ export async function testWpConnection(): Promise<{
       return {
         ok: false,
         pluginDetected: false,
-        message: 'افزونه zabilo-wp-bridge روی سایت وردپرس یافت نشد یا پاسخ نداد.',
+        message: 'اتصال با فروشگاه زبیلو برقرار نشد.',
       };
     }
 
@@ -650,7 +745,7 @@ export async function testWpConnection(): Promise<{
       ok: true,
       pluginDetected: cfgRes.ok,
       productCount,
-      message: `فروشگاه متصل است (${toPersianDigits(productCount)} محصول). برای تکمیل ثبت سفارش و کد تخفیف بدون کلید ادمین، فایل افزونه نسخه ۱.۲.۰ را از پایین دانلود و در وردپرس جایگزین کنید.`,
+      message: `فروشگاه متصل است (${toPersianDigits(productCount)} محصول).`,
     };
   } catch {
     return {
@@ -732,8 +827,8 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
       categories: [],
       warning:
         res.status === 404
-          ? 'افزونه zabilo-wp-bridge روی سایت وردپرسی فعال نشده است.'
-          : `خطا در دریافت محصولات از فروشگاه (کد ${res.status}).`,
+          ? 'فروشگاه زبیلو موقتاً در حال بروزرسانی است.'
+          : `خطا در دریافت محصولات از فروشگاه زبیلو (کد ${res.status}).`,
     };
   } catch {
     return {
@@ -835,6 +930,7 @@ export async function createStoreOrder(
     }
   );
 
+  const hasValidCoords = isValidCoordinatePair(payload.address.lat, payload.address.lng);
   const now = new Date();
   const orderIdNum = Math.floor(4280 + Math.random() * 5000);
   const newOrder: AppOrder = {
@@ -850,6 +946,13 @@ export async function createStoreOrder(
     paymentMethodTitle: getPaymentMethodTitle(payload.paymentMethod),
     addressLabel: payload.address.label,
     addressLine: `${payload.address.city}، ${payload.address.addressLine}`,
+    ...(hasValidCoords
+      ? {
+          deliveryLat: payload.address.lat,
+          deliveryLng: payload.address.lng,
+          deliveryMapUrl: buildCourierMapUrl(payload.address.lat!, payload.address.lng!),
+        }
+      : {}),
     customerName: payload.customerName,
     customerPhone: normalizeIranPhone(payload.customerPhone),
     customerNote: payload.customerNote,
@@ -921,13 +1024,13 @@ export async function createStoreOrder(
       newOrder.syncError =
         data.message ||
         (res.status === 404
-          ? 'نسخه ۱.۲.۰ افزونه زبیلو روی سایت نصب نشده است.'
-          : 'خطا در همگام‌سازی سفارش با سایت فروشگاه.');
+          ? 'درگاه ثبت سفارش زبیلو در حال بروزرسانی است.'
+          : 'خطا در ارسال سفارش به فروشگاه زبیلو.');
     } catch {
-      newOrder.syncError = 'عدم دسترسی موقت به سایت فروشگاه.';
+      newOrder.syncError = 'عدم دسترسی موقت به فروشگاه زبیلو.';
     }
   } else {
-    newOrder.syncError = 'برای همگام‌سازی مستقیم با وردپرس، با کد پیامکی وارد شوید.';
+    newOrder.syncError = 'برای ثبت نهایی سفارش در زبیلو، با شماره موبایل خود وارد شوید.';
   }
 
   const existing = readStorage<AppOrder[]>(STORAGE_KEYS.orders, []);
@@ -938,7 +1041,7 @@ export async function createStoreOrder(
     order: newOrder,
     message: newOrder.wpSynced
       ? `سفارش شما با کد #${toPersianDigits(newOrder.orderNumber)} ثبت شد.`
-      : 'سفارش در گوشی ذخیره شد و پس از اتصال به حساب پیامکی به فروشگاه ارسال می‌شود.',
+      : 'سفارش موقتاً ذخیره شد و به‌محض برقراری اتصال به زبیلو ارسال می‌شود.',
   };
 }
 
@@ -986,6 +1089,9 @@ export async function syncOrderToWp(
           label: order.addressLabel,
           addressLine: order.addressLine,
           city: '',
+          ...(isValidCoordinatePair(order.deliveryLat, order.deliveryLng)
+            ? { lat: order.deliveryLat, lng: order.deliveryLng }
+            : {}),
         },
         deliverySlot: {
           id: 'sync',

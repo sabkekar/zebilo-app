@@ -6,9 +6,11 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
+  buildCourierMapUrl,
   buildWooOrderPayload,
   calculateCartSummary,
   getPaymentMethodTitle,
+  isValidCoordinatePair,
   isValidWooCategory,
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
@@ -316,7 +318,7 @@ async function fetchFromWoo<T>(
     return { ok: true, data: parsed as T };
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : 'خطا در برقراری ارتباط با سایت وردپرسی';
+      err instanceof Error ? err.message : 'خطا در برقراری ارتباط با فروشگاه زبیلو';
     return {
       ok: false,
       status: 502,
@@ -653,7 +655,7 @@ async function startServer() {
           productCount,
           message: `فروشگاه متصل است (${toPersianDigits(
             productCount
-          )} محصول). برای تکمیل ثبت سفارش و کد تخفیف بدون کلید ادمین، فایل افزونه نسخه ۱.۲.۰ را از پایین روی وردپرس بروزرسانی کنید.`,
+          )} محصول). فایل افزونه نسخه ۱.۴.۰ آماده دریافت و بروزرسانی است.`,
         });
         return;
       }
@@ -661,7 +663,7 @@ async function startServer() {
       res.json({
         ok: false,
         pluginDetected: false,
-        message: 'افزونه zabilo-wp-bridge روی سایت وردپرسی نصب یا فعال نیست.',
+        message: 'اتصال با فروشگاه زبیلو برقرار نشد.',
       });
     } catch {
       res.json({
@@ -778,7 +780,7 @@ async function startServer() {
 
       const errMsg = !prodRes.ok
         ? prodRes.message
-        : 'دریافت محصولات از سایت وردپرسی ناموفق بود.';
+        : 'دریافت محصولات از فروشگاه زبیلو ناموفق بود.';
       wpConfig.lastError = errMsg;
       res.json({
         source: 'error',
@@ -792,7 +794,7 @@ async function startServer() {
 
     res.json({
       source: 'unconfigured',
-      warning: 'افزونه zabilo-wp-bridge روی سایت وردپرسی نصب یا فعال نیست.',
+      warning: 'اتصال با فروشگاه زبیلو موقتاً در دسترس نیست.',
       syncedAt: wpConfig.lastSyncAt || new Date().toISOString(),
       products: [],
       categories: [],
@@ -998,7 +1000,7 @@ async function startServer() {
     let wpSynced = false;
     let syncError: string | undefined = session?.wpToken
       ? undefined
-      : 'برای ثبت مستقیم در وردپرس، ورود با پیامک لازم است.';
+      : 'برای ثبت نهایی سفارش، لطفاً با شماره موبایل وارد حساب زبیلو شوید.';
 
     if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret && session) {
       const wooRes = await fetchFromWoo<WooOrderRaw>('/orders', wpConfig, {
@@ -1031,6 +1033,7 @@ async function startServer() {
       nowFa = 'امروز';
     }
 
+    const hasValidCoords = isValidCoordinatePair(body.address.lat, body.address.lng);
     const createdOrder: AppOrder = {
       id: `ord-${nextNumber}-${Date.now()}`,
       orderNumber: nextNumber,
@@ -1046,6 +1049,13 @@ async function startServer() {
       paymentMethodTitle: getPaymentMethodTitle(paymentMethod),
       addressLabel: body.address.label,
       addressLine: body.address.addressLine,
+      ...(hasValidCoords
+        ? {
+            deliveryLat: body.address.lat,
+            deliveryLng: body.address.lng,
+            deliveryMapUrl: buildCourierMapUrl(body.address.lat!, body.address.lng!),
+          }
+        : {}),
       customerName,
       customerPhone,
       customerNote: body.customerNote,
@@ -1103,6 +1113,9 @@ async function startServer() {
               label: order.addressLabel,
               addressLine: order.addressLine,
               city: '',
+              ...(isValidCoordinatePair(order.deliveryLat, order.deliveryLng)
+                ? { lat: order.deliveryLat, lng: order.deliveryLng }
+                : {}),
             },
             deliverySlot: {
               id: 'sync',
@@ -1224,7 +1237,7 @@ async function startServer() {
               ? 'percent'
               : 'fixed',
           amount: Number(c.amount || 0),
-          description: c.description || `کد تخفیف ${c.code} ووکامرس`,
+          description: c.description || `کد تخفیف ${c.code} زبیلو`,
         };
         res.json({ ok: true, coupon: mapped });
         return;
@@ -1295,7 +1308,7 @@ async function startServer() {
         res.status(404).json({
           ok: false,
           message:
-            'سرویس ارسال پیامک زبیلو روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را در وردپرس نصب و فعال کنید.',
+            'سرویس ارسال پیامک زبیلو موقتاً در دسترس نیست. لطفاً چند لحظه دیگر تلاش کنید.',
         });
         return;
       }
@@ -1312,12 +1325,12 @@ async function startServer() {
       }
       res.status(remote.status >= 400 ? remote.status : 400).json({
         ok: false,
-        message: data.message || 'خطا در ارسال پیامک از سامانه فراز اس‌ام‌اس.',
+        message: data.message || 'خطا در ارسال پیامک کد تایید. لطفاً دوباره تلاش کنید.',
       });
     } catch {
       res.status(502).json({
         ok: false,
-        message: 'ارتباط با سایت وردپرسی برای ارسال پیامک برقرار نشد.',
+        message: 'ارتباط با زبیلو برای ارسال پیامک برقرار نشد. لطفاً اینترنت خود را بررسی کنید.',
       });
     }
   });
@@ -1344,7 +1357,7 @@ async function startServer() {
         res.status(404).json({
           ok: false,
           message:
-            'مسیر تایید پیامکی روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را نصب کنید.',
+            'سرویس تایید پیامکی زبیلو موقتاً در دسترس نیست. لطفاً چند لحظه دیگر تلاش کنید.',
         });
         return;
       }
@@ -1376,7 +1389,7 @@ async function startServer() {
     } catch {
       res.status(502).json({
         ok: false,
-        message: 'ارتباط با سایت وردپرسی برای بررسی کد تایید برقرار نشد.',
+        message: 'ارتباط با زبیلو برای بررسی کد تایید برقرار نشد. لطفاً اینترنت خود را بررسی کنید.',
       });
     }
   });
