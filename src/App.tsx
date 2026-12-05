@@ -4,7 +4,6 @@ import {
   Home,
   LayoutGrid,
   Search,
-  Server,
   ShoppingBasket,
   User,
   WifiOff,
@@ -22,14 +21,7 @@ import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
 import { WordPressSyncModal } from './components/WordPressSyncModal';
 import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
-import {
-  SEED_ADDRESSES,
-  SEED_CATEGORIES,
-  SEED_COUPONS,
-  SEED_ORDERS,
-  SEED_PRODUCTS,
-  SEED_REMOTE_CONFIG,
-} from './data/seedCatalog';
+import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   calculateCartSummary,
@@ -45,8 +37,10 @@ import {
 } from './lib/storeLogic';
 import {
   getRemoteConfig,
+  getSessionStatus,
   getStoreCatalog,
   getStoreOrders,
+  logoutSession,
   syncOrderToWp,
 } from './lib/zabiloApi';
 
@@ -68,23 +62,22 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1') return true;
-      return window.localStorage.getItem('zabilo_auth') === '1';
     }
     return false;
   });
 
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      return window.localStorage.getItem('zabilo_user_name') || 'احمد رضایی';
+      return window.localStorage.getItem('zabilo_user_name') || 'کاربر زبیلو';
     }
-    return 'احمد رضایی';
+    return 'کاربر زبیلو';
   });
 
   const [userPhone, setUserPhone] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      return window.localStorage.getItem('zabilo_user_phone') || '09121234567';
+      return window.localStorage.getItem('zabilo_user_phone') || '';
     }
-    return '09121234567';
+    return '';
   });
 
   const [route, setRoute] = useState<ActiveRoute>('home');
@@ -96,29 +89,87 @@ export default function App() {
   );
   const [ordersFilter, setOrdersFilter] = useState<OrderStatus | 'all'>('all');
 
-  const [products, setProducts] = useState<AppProduct[]>(SEED_PRODUCTS);
-  const [categories, setCategories] = useState<AppCategory[]>(SEED_CATEGORIES);
+  const [products, setProducts] = useState<AppProduct[]>([]);
+  const [categories, setCategories] = useState<AppCategory[]>([]);
   const [remoteConfig, setRemoteConfig] =
     useState<ZabiloRemoteConfig>(SEED_REMOTE_CONFIG);
   const [catalogSource, setCatalogSource] = useState<
-    'wordpress' | 'demo' | 'demo-fallback'
-  >('demo');
+    'wordpress' | 'unconfigured' | 'error'
+  >('unconfigured');
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const [orders, setOrders] = useState<AppOrder[]>(SEED_ORDERS);
-  const [addresses, setAddresses] = useState<DeliveryAddress[]>(SEED_ADDRESSES);
+  const [orders, setOrders] = useState<AppOrder[]>([]);
+  const [addresses, setAddresses] = useState<DeliveryAddress[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('zabilo_addresses_v1');
+        if (raw) return JSON.parse(raw) as DeliveryAddress[];
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return [];
+  });
   const [appliedCoupon, setAppliedCoupon] = useState<CouponInfo | null>(null);
-  const [favoriteIds, setFavoriteIds] = useState<Set<number>>(
-    () => new Set([1, 2, 5])
-  );
+  const [favoriteIds, setFavoriteIds] = useState<Set<number>>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('zabilo_favorites_v1');
+        if (raw) return new Set(JSON.parse(raw) as number[]);
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return new Set();
+  });
 
-  const [cartItems, setCartItems] = useState<CartItem[]>(() => [
-    { product: SEED_PRODUCTS[0], quantity: 2 },
-    { product: SEED_PRODUCTS[1], quantity: 1 },
-  ]);
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('zabilo_cart_v1');
+        if (raw) return JSON.parse(raw) as CartItem[];
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return [];
+  });
 
   const [wpModalOpen, setWpModalOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('zabilo_cart_v1', JSON.stringify(cartItems));
+      } catch {
+        // Ignore quota error
+      }
+    }
+  }, [cartItems]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('zabilo_addresses_v1', JSON.stringify(addresses));
+      } catch {
+        // Ignore quota error
+      }
+    }
+  }, [addresses]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          'zabilo_favorites_v1',
+          JSON.stringify([...favoriteIds])
+        );
+      } catch {
+        // Ignore quota error
+      }
+    }
+  }, [favoriteIds]);
 
   const loadCatalogAndOrders = useCallback(async (forceSync = false) => {
     setIsSyncing(true);
@@ -129,12 +180,8 @@ export default function App() {
         getRemoteConfig(),
       ]);
 
-      if (Array.isArray(catData.products) && catData.products.length > 0) {
-        setProducts(catData.products);
-      }
-      if (Array.isArray(catData.categories) && catData.categories.length > 0) {
-        setCategories(catData.categories);
-      }
+      setProducts(Array.isArray(catData.products) ? catData.products : []);
+      setCategories(Array.isArray(catData.categories) ? catData.categories : []);
       setCatalogSource(catData.source);
 
       if (Array.isArray(loadedOrders)) {
@@ -144,7 +191,7 @@ export default function App() {
         setRemoteConfig(loadedRemoteConfig);
       }
     } catch {
-      // Keep cached/seed data on transient network errors
+      // Keep existing state on transient network error
     } finally {
       setIsSyncing(false);
     }
@@ -153,6 +200,22 @@ export default function App() {
   useEffect(() => {
     void loadCatalogAndOrders(false);
   }, [loadCatalogAndOrders]);
+
+  useEffect(() => {
+    if (isAuthenticated) return;
+    let active = true;
+    getSessionStatus()
+      .then((sess) => {
+        if (!active || !sess.authenticated) return;
+        if (sess.customer?.name) setUserName(sess.customer.name);
+        if (sess.customer?.phone) setUserPhone(sess.customer.phone);
+        setIsAuthenticated(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   const cartQuantities = useMemo(() => {
     const map: Record<number, number> = {};
@@ -244,9 +307,9 @@ export default function App() {
           setUserName(name);
           setUserPhone(phone);
           setIsAuthenticated(true);
-          window.localStorage.setItem('zabilo_auth', '1');
           window.localStorage.setItem('zabilo_user_name', name);
           window.localStorage.setItem('zabilo_user_phone', phone);
+          void loadCatalogAndOrders(true);
         }}
       />
     );
@@ -313,16 +376,6 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setWpModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4EAD9] bg-[#F4F9F5] text-xs font-bold text-[#0F7B33] hover:bg-[#E7F4EB] whitespace-nowrap"
-            >
-              <Server className="w-3.5 h-3.5" />
-              <span>
-                {catalogSource === 'wordpress' ? 'متصل به وردپرس' : 'اتصال به وردپرس'}
-              </span>
-            </button>
             <ZabiloBasketBadgeIcon
               count={cartSummary.totalUnits}
               onClick={() => navigateTo('cart')}
@@ -351,7 +404,6 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
             onOpenNotifications={() => setNotificationsOpen(true)}
-            onOpenWpSettings={() => setWpModalOpen(true)}
           />
         )}
 
@@ -429,7 +481,7 @@ export default function App() {
             appliedCoupon={appliedCoupon}
             customerName={userName}
             customerPhone={userPhone}
-            walletBalance={24000}
+            walletBalance={0}
             initialStep={route === 'checkout' ? 'checkout' : 'cart'}
             onBack={() => navigateTo('home')}
             onUpdateQty={(productId, delta) => {
@@ -474,8 +526,7 @@ export default function App() {
             userPhone={userPhone}
             orders={orders}
             favoritesCount={favoriteIds.size}
-            addressesCount={addresses.length}
-            couponsCount={SEED_COUPONS.length}
+            addresses={addresses}
             cartUnits={cartSummary.totalUnits}
             catalogSource={catalogSource}
             onOpenCart={() => navigateTo('cart')}
@@ -490,7 +541,10 @@ export default function App() {
               window.localStorage.setItem('zabilo_user_name', name);
             }}
             onLogout={() => {
-              window.localStorage.removeItem('zabilo_auth');
+              void logoutSession();
+              window.localStorage.removeItem('zabilo_user_name');
+              window.localStorage.removeItem('zabilo_user_phone');
+              setOrders([]);
               setIsAuthenticated(false);
             }}
           />
@@ -543,18 +597,12 @@ export default function App() {
               </button>
             </div>
             <div className="space-y-2.5 text-xs">
-              <div className="rounded-2xl bg-[#F4F9F5] p-3 space-y-1">
-                <p className="font-bold text-[#0F7B33]">تخفیف ۳۰٪ میوه و سبزیجات</p>
-                <p className="text-slate-600">
-                  تنها تا پایان امروز با کد تخفیف ZABILO20 از تخفیف ویژه بهره‌مند شوید.
-                </p>
-              </div>
               <div className="rounded-2xl bg-slate-50 p-3 space-y-1">
-                <p className="font-bold text-slate-900">وضعیت اتصال به وردپرس</p>
+                <p className="font-bold text-slate-900">وضعیت اتصال به فروشگاه</p>
                 <p className="text-slate-600">
                   {catalogSource === 'wordpress'
-                    ? 'کاتالوگ و سفارش‌ها مستقیماً با سایت وردپرسی شما همگام هستند.'
-                    : 'برای اتصال به سایت وردپرسی خود، وارد بخش تنظیمات ووکامرس در پروفایل شوید.'}
+                    ? 'کاتالوگ، بنرها و سفارش‌ها به‌صورت خودکار و ایمن با فروشگاه زبیلو همگام هستند.'
+                    : 'اتصال به سرور فروشگاه در حال برقراری است؛ در صورت نیاز مجدداً بروزرسانی کنید.'}
                 </p>
               </div>
             </div>

@@ -1,9 +1,9 @@
 <?php
 /**
  * Plugin Name: Zabilo App & FarazSMS Bridge
- * Plugin URI: https://zabilo.ir
- * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ووکامرس و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.0.0
+ * Plugin URI: https://zebilo.ir
+ * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
+ * Version: 1.2.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -14,6 +14,7 @@ if (!defined('ABSPATH')) {
 
 define('ZABILO_BRIDGE_OPTION', 'zabilo_bridge_settings_v1');
 define('ZABILO_REQUESTS_OPTION', 'zabilo_product_requests_v1');
+define('ZABILO_SECRET_OPTION', 'zabilo_bridge_secret_v1');
 
 function zabilo_default_settings() {
   return array(
@@ -24,23 +25,23 @@ function zabilo_default_settings() {
     'faraz_pattern_var'        => 'code',
     'support_phone'            => '02100000000',
     'express_banner_title'     => 'ارسال سریع و مطمئن',
-    'express_banner_subtitle'  => 'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی بهداشتی درب منزل دریافت کنید.',
+    'express_banner_subtitle'  => 'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی مطمئن درب منزل دریافت کنید.',
     'free_shipping_threshold'  => 500000,
     'standard_delivery_fee'    => 29000,
     'express_delivery_fee'     => 15000,
     'express_enabled'          => true,
-    'cold_chain_categories'    => 'dairy,protein',
-    'scheduled_only_categories'=> 'cleaning',
+    'cold_chain_categories'    => '',
+    'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
     'banners' => array(
       array(
         'id'               => 'b1',
-        'title'            => 'تخفیف ویژه امروز',
-        'highlight'        => 'تا ۳۰٪ تخفیف',
-        'subtitle'         => 'میوه و صیفی‌جات تازه مزرعه با ارسال فوری',
-        'ctaText'          => 'مشاهده',
+        'title'            => 'پیشنهاد ویژه فروشگاه زبیلو',
+        'highlight'        => 'خرید آنلاین سریع',
+        'subtitle'         => 'جدیدترین محصولات فروشگاه با ارسال مطمئن',
+        'ctaText'          => 'مشاهده محصولات',
         'imageUrl'         => '',
-        'targetCategoryId' => 'fruits',
+        'targetCategoryId' => '',
       ),
     ),
     'slots' => array(
@@ -92,6 +93,82 @@ function zabilo_get_settings() {
   return wp_parse_args($saved, zabilo_default_settings());
 }
 
+function zabilo_get_signing_secret() {
+  $secret = get_option(ZABILO_SECRET_OPTION, '');
+  if (!is_string($secret) || strlen($secret) < 32) {
+    $secret = wp_generate_password(64, true, true);
+    update_option(ZABILO_SECRET_OPTION, $secret, false);
+  }
+  return $secret;
+}
+
+function zabilo_base64url_encode($data) {
+  return rtrim(strtr(base64_encode((string) $data), '+/', '-_'), '=');
+}
+
+function zabilo_base64url_decode($data) {
+  $padded = strtr((string) $data, '-_', '+/');
+  $pad_len = strlen($padded) % 4;
+  if ($pad_len > 0) {
+    $padded .= str_repeat('=', 4 - $pad_len);
+  }
+  return base64_decode($padded, true);
+}
+
+function zabilo_issue_customer_token($phone) {
+  $payload = wp_json_encode(array(
+    'phone' => zabilo_normalize_iran_phone($phone),
+    'exp'   => time() + (30 * DAY_IN_SECONDS),
+  ));
+  $encoded = zabilo_base64url_encode($payload);
+  $sig = hash_hmac('sha256', $encoded, zabilo_get_signing_secret());
+  return 'zbl1.' . $encoded . '.' . $sig;
+}
+
+function zabilo_verify_customer_token_from_request(WP_REST_Request $req) {
+  $auth = $req->get_header('authorization');
+  if (!$auth && isset($_SERVER['HTTP_AUTHORIZATION'])) {
+    $auth = sanitize_text_field(wp_unslash($_SERVER['HTTP_AUTHORIZATION']));
+  }
+  if (!$auth && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+    $auth = sanitize_text_field(wp_unslash($_SERVER['REDIRECT_HTTP_AUTHORIZATION']));
+  }
+  if (!is_string($auth) || stripos($auth, 'Bearer ') !== 0) {
+    return null;
+  }
+
+  $token = trim(substr($auth, 7));
+  $parts = explode('.', $token);
+  if (count($parts) !== 3 || $parts[0] !== 'zbl1') {
+    return null;
+  }
+
+  $encoded = $parts[1];
+  $sig = $parts[2];
+  $expected_sig = hash_hmac('sha256', $encoded, zabilo_get_signing_secret());
+  if (!hash_equals($expected_sig, $sig)) {
+    return null;
+  }
+
+  $json = zabilo_base64url_decode($encoded);
+  if ($json === false) {
+    return null;
+  }
+  $data = json_decode($json, true);
+  if (!is_array($data) || empty($data['phone']) || empty($data['exp'])) {
+    return null;
+  }
+  if ((int) $data['exp'] < time()) {
+    return null;
+  }
+
+  $phone = zabilo_normalize_iran_phone($data['phone']);
+  if (!preg_match('/^09\d{9}$/', $phone)) {
+    return null;
+  }
+  return $phone;
+}
+
 function zabilo_normalize_iran_phone($raw) {
   $persian = array('۰','۱','۲','۳','۴','۵','۶','۷','۸','۹','٠','١','٢','٣','٤','٥','٦','٧','٨','٩');
   $english = array('0','1','2','3','4','5','6','7','8','9','0','1','2','3','4','5','6','7','8','9');
@@ -105,19 +182,100 @@ function zabilo_normalize_iran_phone($raw) {
   return $digits;
 }
 
-// 1. CORS headers for mobile app & Capacitor WebView
+function zabilo_is_allowed_origin($origin) {
+  if (!is_string($origin) || $origin === '') {
+    return false;
+  }
+  $site_host = wp_parse_url(home_url(), PHP_URL_HOST);
+  $origin_host = wp_parse_url($origin, PHP_URL_HOST);
+  if ($site_host && $origin_host && strcasecmp($site_host, $origin_host) === 0) {
+    return true;
+  }
+  if (preg_match('#^https?://(localhost|127\.0\.0\.1)(:\d+)?$#i', $origin)) {
+    return true;
+  }
+  if (strcasecmp($origin, 'capacitor://localhost') === 0 || strcasecmp($origin, 'ionic://localhost') === 0) {
+    return true;
+  }
+  if (preg_match('#^https://[a-z0-9-]+\.[a-z0-9-]+\.run\.app$#i', $origin)) {
+    return true;
+  }
+  return false;
+}
+
+function zabilo_format_wc_order_for_app(WC_Order $order) {
+  $items = array();
+  foreach ($order->get_items() as $item) {
+    $product = is_callable(array($item, 'get_product')) ? $item->get_product() : null;
+    $img_url = '';
+    if ($product && $product->get_image_id()) {
+      $src = wp_get_attachment_image_url($product->get_image_id(), 'medium');
+      if ($src) {
+        $img_url = $src;
+      }
+    }
+    $qty = max(1, (int) $item->get_quantity());
+    $total = (float) $item->get_total();
+    $items[] = array(
+      'product_id' => (int) $item->get_product_id(),
+      'name'       => $item->get_name(),
+      'quantity'   => $qty,
+      'price'      => $qty > 0 ? round($total / $qty) : 0,
+      'image'      => $img_url ? array('src' => $img_url) : null,
+    );
+  }
+
+  $meta_data = array();
+  $window = $order->get_meta('_zabilo_delivery_window');
+  $ship_method = $order->get_meta('_zabilo_shipping_method');
+  if ($window) {
+    $meta_data[] = array('key' => '_zabilo_delivery_window', 'value' => (string) $window);
+  }
+  if ($ship_method) {
+    $meta_data[] = array('key' => '_zabilo_shipping_method', 'value' => (string) $ship_method);
+  }
+
+  $created = $order->get_date_created();
+  return array(
+    'id'                   => (int) $order->get_id(),
+    'number'               => (string) $order->get_order_number(),
+    'status'               => (string) $order->get_status(),
+    'date_created'         => $created ? $created->date('c') : gmdate('c'),
+    'total'                => (string) $order->get_total(),
+    'shipping_total'       => (string) $order->get_shipping_total(),
+    'discount_total'       => (string) $order->get_discount_total(),
+    'payment_method'       => (string) $order->get_payment_method(),
+    'payment_method_title' => (string) $order->get_payment_method_title(),
+    'customer_note'        => (string) $order->get_customer_note(),
+    'billing'              => array(
+      'first_name' => (string) $order->get_billing_first_name(),
+      'last_name'  => (string) $order->get_billing_last_name(),
+      'phone'      => (string) $order->get_billing_phone(),
+      'address_1'  => (string) $order->get_billing_address_1(),
+      'city'       => (string) $order->get_billing_city(),
+    ),
+    'line_items'           => $items,
+    'meta_data'            => $meta_data,
+  );
+}
+
+// 1. Scoped CORS headers for Zabilo Mobile App & Capacitor WebView
 add_action('rest_api_init', function () {
   remove_filter('rest_pre_serve_request', 'rest_send_cors_headers');
   add_filter('rest_pre_serve_request', function ($value) {
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Authorization, Content-Type, X-WP-Nonce');
-    header('Access-Control-Allow-Credentials: true');
+    $origin = isset($_SERVER['HTTP_ORIGIN']) ? trim((string) wp_unslash($_SERVER['HTTP_ORIGIN'])) : '';
+    if ($origin !== '' && zabilo_is_allowed_origin($origin)) {
+      header('Access-Control-Allow-Origin: ' . $origin);
+      header('Vary: Origin');
+      header('Access-Control-Allow-Credentials: true');
+    }
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Authorization, Content-Type, X-WP-Nonce, X-Requested-With');
     return $value;
   });
 }, 15);
 
-// 2. Register Custom REST API Endpoints for Zabilo Mobile App
+// 2. Register Secure REST API Endpoints for Zabilo Mobile App
 add_action('rest_api_init', function () {
   // Public app configuration (Banners, Delivery Rules, OTP Enabled Flag - NO secrets!)
   register_rest_route('zabilo/v1', '/config', array(
@@ -150,6 +308,145 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  // Public read-only published WooCommerce catalog (NO secrets exposed)
+  register_rest_route('zabilo/v1', '/catalog', array(
+    'methods'             => 'GET',
+    'permission_callback' => '__return_true',
+    'callback'            => function () {
+      if (!function_exists('wc_get_products')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+
+      $wc_products = wc_get_products(array(
+        'status' => 'publish',
+        'limit'  => 50,
+      ));
+      $products = array();
+      foreach ($wc_products as $p) {
+        $image_ids = array();
+        if ($p->get_image_id()) {
+          $image_ids[] = $p->get_image_id();
+        }
+        $gallery_ids = $p->get_gallery_image_ids();
+        if (is_array($gallery_ids)) {
+          $image_ids = array_values(array_unique(array_merge($image_ids, $gallery_ids)));
+        }
+        $images = array();
+        foreach ($image_ids as $img_id) {
+          $src = wp_get_attachment_image_url($img_id, 'full');
+          if ($src) {
+            $images[] = array('src' => $src);
+          }
+        }
+        $cats = array();
+        $terms = get_the_terms($p->get_id(), 'product_cat');
+        if (is_array($terms)) {
+          foreach ($terms as $term) {
+            $cats[] = array(
+              'id'   => (int) $term->term_id,
+              'name' => $term->name,
+              'slug' => $term->slug,
+            );
+          }
+        }
+        $products[] = array(
+          'id'                => (int) $p->get_id(),
+          'name'              => $p->get_name(),
+          'slug'              => $p->get_slug(),
+          'price'             => $p->get_price(),
+          'regular_price'     => $p->get_regular_price(),
+          'sale_price'        => $p->get_sale_price(),
+          'short_description' => $p->get_short_description(),
+          'description'       => $p->get_description(),
+          'stock_status'      => $p->get_stock_status(),
+          'stock_quantity'    => $p->get_stock_quantity(),
+          'average_rating'    => $p->get_average_rating(),
+          'rating_count'      => $p->get_rating_count(),
+          'total_sales'       => $p->get_total_sales(),
+          'images'            => $images,
+          'categories'        => $cats,
+        );
+      }
+
+      $terms = get_terms(array(
+        'taxonomy'   => 'product_cat',
+        'hide_empty' => false,
+        'number'     => 30,
+      ));
+      $categories = array();
+      if (is_array($terms)) {
+        foreach ($terms as $t) {
+          $thumb_id = get_term_meta($t->term_id, 'thumbnail_id', true);
+          $thumb_url = $thumb_id ? wp_get_attachment_image_url($thumb_id, 'full') : '';
+          $categories[] = array(
+            'id'    => (int) $t->term_id,
+            'name'  => $t->name,
+            'slug'  => $t->slug,
+            'count' => (int) $t->count,
+            'image' => $thumb_url ? array('src' => $thumb_url) : null,
+          );
+        }
+      }
+
+      return rest_ensure_response(array(
+        'ok'         => true,
+        'products'   => $products,
+        'categories' => $categories,
+      ));
+    },
+  ));
+
+  // Validate a single WooCommerce coupon safely without exposing all store coupons
+  register_rest_route('zabilo/v1', '/coupons/validate', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!class_exists('WC_Coupon')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+
+      $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+      $rl_key = 'zabilo_cpn_rl_' . md5($ip);
+      $attempts = (int) get_transient($rl_key);
+      if ($attempts >= 20) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد تلاش بیش از حد مجاز است. لطفاً کمی صبر کنید.'), 429);
+      }
+      set_transient($rl_key, $attempts + 1, 300);
+
+      $code = strtoupper(sanitize_text_field((string) $req->get_param('code')));
+      if ($code === '') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'کد تخفیف را وارد کنید.'), 400);
+      }
+
+      $coupon_id = function_exists('wc_get_coupon_id_by_code') ? wc_get_coupon_id_by_code($code) : 0;
+      if (!$coupon_id) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'کد تخفیف وارد شده معتبر نیست یا یافت نشد.'), 404);
+      }
+
+      $coupon = new WC_Coupon($coupon_id);
+      if (is_callable(array($coupon, 'get_date_expires')) && $coupon->get_date_expires()) {
+        if ($coupon->get_date_expires()->getTimestamp() < time()) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'مهلت استفاده از این کد تخفیف به پایان رسیده است.'), 400);
+        }
+      }
+      $usage_limit = (int) $coupon->get_usage_limit();
+      if ($usage_limit > 0 && (int) $coupon->get_usage_count() >= $usage_limit) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ظرفیت استفاده از این کد تخفیف تکمیل شده است.'), 400);
+      }
+
+      return rest_ensure_response(array(
+        'ok'     => true,
+        'coupon' => array(
+          'code'          => strtoupper((string) $coupon->get_code()),
+          'discount_type' => (string) $coupon->get_discount_type(),
+          'amount'        => (string) $coupon->get_amount(),
+          'free_shipping' => (bool) $coupon->get_free_shipping(),
+          'description'   => (string) $coupon->get_description(),
+        ),
+      ));
+    },
+  ));
+
   // Send OTP via FarazSMS (IPPanel Pattern API)
   register_rest_route('zabilo/v1', '/otp/send', array(
     'methods'             => 'POST',
@@ -164,8 +461,7 @@ add_action('rest_api_init', function () {
       if (empty($s['otp_enabled']) || empty($s['faraz_api_key']) || empty($s['faraz_pattern_code'])) {
         return new WP_REST_Response(array(
           'ok'      => false,
-          'demo'    => true,
-          'message' => 'ارسال پیامک فراز اس‌ام‌اس در افزونه وردپرس فعال نشده است.',
+          'message' => 'ارسال پیامک فراز اس‌ام‌اس در تنظیمات افزونه وردپرس (اپلیکیشن زبیلو) فعال یا تکمیل نشده است.',
         ), 400);
       }
 
@@ -177,7 +473,7 @@ add_action('rest_api_init', function () {
         ), 429);
       }
 
-      $otp = (string) wp_rand(100000, 999999);
+      $otp = (string) random_int(100000, 999999);
       $var_name = !empty($s['faraz_pattern_var']) ? sanitize_text_field($s['faraz_pattern_var']) : 'code';
       $recipient = '+98' . substr($phone, 1);
 
@@ -205,24 +501,32 @@ add_action('rest_api_init', function () {
       }
 
       $code = wp_remote_retrieve_response_code($response);
+      $raw_body = wp_remote_retrieve_body($response);
+      $parsed_body = json_decode((string) $raw_body, true);
       if ($code < 200 || $code >= 300) {
+        $provider_msg = '';
+        if (is_array($parsed_body)) {
+          $provider_msg = (string) ($parsed_body['message'] ?? $parsed_body['error_message'] ?? '');
+        }
         return new WP_REST_Response(array(
           'ok'      => false,
-          'message' => 'پاسخ نامعتبر از فراز اس‌ام‌اس (کد ' . $code . '). تنظیمات پترن و خط را بررسی کنید.',
+          'message' => 'پاسخ نامعتبر از فراز اس‌ام‌اس (کد ' . $code . ')' . ($provider_msg ? ': ' . $provider_msg : '. تنظیمات API Key، پترن و خط ارسال‌کننده را بررسی کنید.'),
         ), 502);
       }
 
-      set_transient('zabilo_otp_' . md5($phone), wp_hash($otp), 180);
+      $otp_hmac = hash_hmac('sha256', $phone . '|' . $otp, zabilo_get_signing_secret());
+      set_transient('zabilo_otp_' . md5($phone), $otp_hmac, 180);
+      delete_transient('zabilo_otp_att_' . md5($phone));
       set_transient($rate_key, 1, 60);
 
       return rest_ensure_response(array(
         'ok'      => true,
-        'message' => 'کد تایید ۶ رقمی از طریق سامانه پیامکی ارسال شد.',
+        'message' => 'کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس ارسال شد.',
       ));
     },
   ));
 
-  // Verify OTP code
+  // Verify OTP code and issue signed customer Bearer session token
   register_rest_route('zabilo/v1', '/otp/verify', array(
     'methods'             => 'POST',
     'permission_callback' => '__return_true',
@@ -233,12 +537,22 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'شماره یا کد تایید معتبر نیست.'), 400);
       }
 
+      $att_key = 'zabilo_otp_att_' . md5($phone);
+      $attempts = (int) get_transient($att_key);
+      if ($attempts >= 5) {
+        delete_transient('zabilo_otp_' . md5($phone));
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد تلاش‌های اشتباه بیش از حد مجاز بود. لطفاً کد جدید دریافت کنید.'), 429);
+      }
+
       $stored_hash = get_transient('zabilo_otp_' . md5($phone));
-      if (!$stored_hash || !hash_equals((string) $stored_hash, wp_hash($otp))) {
+      $candidate_hash = hash_hmac('sha256', $phone . '|' . $otp, zabilo_get_signing_secret());
+      if (!$stored_hash || !hash_equals((string) $stored_hash, $candidate_hash)) {
+        set_transient($att_key, $attempts + 1, 180);
         return new WP_REST_Response(array('ok' => false, 'message' => 'کد تایید اشتباه یا منقضی شده است.'), 401);
       }
 
       delete_transient('zabilo_otp_' . md5($phone));
+      delete_transient($att_key);
 
       $customer_name = '';
       $users = get_users(array(
@@ -254,8 +568,11 @@ add_action('rest_api_init', function () {
         }
       }
 
+      $token = zabilo_issue_customer_token($phone);
+
       return rest_ensure_response(array(
         'ok'       => true,
+        'token'    => $token,
         'customer' => array(
           'name'  => $customer_name,
           'phone' => $phone,
@@ -264,11 +581,215 @@ add_action('rest_api_init', function () {
     },
   ));
 
-  // Save Product Request from mobile app
+  // Fetch authenticated customer's own WooCommerce orders ONLY (IDOR-safe)
+  register_rest_route('zabilo/v1', '/orders', array(
+    'methods'             => 'GET',
+    'permission_callback' => function (WP_REST_Request $req) {
+      return zabilo_verify_customer_token_from_request($req) !== null;
+    },
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_orders')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $alt_phone = '+98' . substr($verified_phone, 1);
+
+      $wc_orders = wc_get_orders(array(
+        'limit'      => 25,
+        'orderby'    => 'date',
+        'order'      => 'DESC',
+        'meta_query' => array(
+          array(
+            'key'     => '_billing_phone',
+            'value'   => array($verified_phone, $alt_phone),
+            'compare' => 'IN',
+          ),
+        ),
+      ));
+
+      $formatted = array();
+      foreach ($wc_orders as $order) {
+        if ($order instanceof WC_Order) {
+          $formatted[] = zabilo_format_wc_order_for_app($order);
+        }
+      }
+
+      return rest_ensure_response(array(
+        'ok'     => true,
+        'orders' => $formatted,
+      ));
+    },
+  ));
+
+  // Create a verified WooCommerce order with server-side prices, shipping fees, and coupons
+  register_rest_route('zabilo/v1', '/orders', array(
+    'methods'             => 'POST',
+    'permission_callback' => function (WP_REST_Request $req) {
+      return zabilo_verify_customer_token_from_request($req) !== null;
+    },
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_create_order') || !function_exists('wc_get_product')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $rate_key = 'zabilo_ord_rl_' . md5($verified_phone);
+      if (get_transient($rate_key)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'لطفاً چند لحظه پیش از ثبت سفارش جدید صبر کنید.'), 429);
+      }
+
+      $items_input = $req->get_param('items');
+      if (!is_array($items_input) || count($items_input) === 0 || count($items_input) > 50) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'سبد خرید خالی یا نامعتبر است.'), 400);
+      }
+
+      $address_input = $req->get_param('address');
+      if (!is_array($address_input) || empty($address_input['addressLine'])) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'آدرس تحویل الزامی است.'), 400);
+      }
+
+      $slot_input = $req->get_param('deliverySlot');
+      $shipping_method = sanitize_text_field((string) ($req->get_param('shippingMethod') ?: 'standard'));
+      if (!in_array($shipping_method, array('standard', 'express', 'cold_chain'), true)) {
+        $shipping_method = 'standard';
+      }
+
+      $payment_method = sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'));
+      if (!in_array($payment_method, array('online', 'cod', 'wallet'), true)) {
+        $payment_method = 'online';
+      }
+
+      $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: 'کاربر زبیلو'));
+      $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
+      $coupon_code = strtoupper(sanitize_text_field((string) ($req->get_param('couponCode') ?: '')));
+
+      $order = wc_create_order();
+      if (is_wp_error($order)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در ایجاد سفارش ووکامرس.'), 500);
+      }
+
+      $added_count = 0;
+      $subtotal = 0;
+      foreach ($items_input as $entry) {
+        if (!is_array($entry)) continue;
+        $pid = isset($entry['productId']) ? absint($entry['productId']) : 0;
+        $qty = isset($entry['quantity']) ? max(1, min(99, absint($entry['quantity']))) : 1;
+        $product = $pid > 0 ? wc_get_product($pid) : null;
+        if (!$product || $product->get_status() !== 'publish') {
+          continue;
+        }
+        $order->add_product($product, $qty);
+        $subtotal += ((float) $product->get_price()) * $qty;
+        $added_count++;
+      }
+
+      if ($added_count === 0) {
+        $order->delete(true);
+        return new WP_REST_Response(array('ok' => false, 'message' => 'محصول معتبری در سبد خرید یافت نشد.'), 400);
+      }
+
+      $name_parts = preg_split('/\s+/', trim($customer_name));
+      $first_name = !empty($name_parts[0]) ? $name_parts[0] : 'کاربر';
+      $last_name = count($name_parts) > 1 ? implode(' ', array_slice($name_parts, 1)) : 'زبیلو';
+
+      $order->set_address(array(
+        'first_name' => $first_name,
+        'last_name'  => $last_name,
+        'phone'      => $verified_phone,
+        'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
+        'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
+        'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
+        'country'    => 'IR',
+      ), 'billing');
+
+      $order->set_address(array(
+        'first_name' => $first_name,
+        'last_name'  => $last_name,
+        'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
+        'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
+        'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
+        'country'    => 'IR',
+      ), 'shipping');
+
+      $s = zabilo_get_settings();
+      $free_threshold = (int) $s['free_shipping_threshold'];
+      $base_fee = ($free_threshold > 0 && $subtotal >= $free_threshold) ? 0 : (int) $s['standard_delivery_fee'];
+      $express_fee = ($shipping_method === 'express' && !empty($s['express_enabled'])) ? (int) $s['express_delivery_fee'] : 0;
+
+      $slot_extra = 0;
+      $delivery_window_label = 'ارسال هماهنگ‌شده';
+      if (is_array($slot_input)) {
+        $slot_id = sanitize_key((string) ($slot_input['id'] ?? ''));
+        foreach ((array) $s['slots'] as $cfg_slot) {
+          if (isset($cfg_slot['id']) && $cfg_slot['id'] === $slot_id) {
+            $slot_extra = max(0, (int) ($cfg_slot['extraFee'] ?? 0));
+            $delivery_window_label = trim(($cfg_slot['dayLabel'] ?? '') . ' (' . ($cfg_slot['timeLabel'] ?? '') . ')');
+            break;
+          }
+        }
+        if ($delivery_window_label === 'ارسال هماهنگ‌شده' && !empty($slot_input['dayLabel'])) {
+          $delivery_window_label = sanitize_text_field($slot_input['dayLabel'] . (!empty($slot_input['timeLabel']) ? ' (' . $slot_input['timeLabel'] . ')' : ''));
+        }
+      }
+
+      if ($coupon_code !== '') {
+        $coupon_result = $order->apply_coupon($coupon_code);
+        if (!is_wp_error($coupon_result) && class_exists('WC_Coupon')) {
+          $c = new WC_Coupon($coupon_code);
+          if ($c->get_free_shipping()) {
+            $base_fee = 0;
+          }
+        }
+      }
+
+      $total_shipping = max(0, $base_fee + $express_fee + $slot_extra);
+      $shipping_item = new WC_Order_Item_Shipping();
+      $shipping_item->set_method_title($shipping_method === 'express' ? 'پیک سریع زبیلو' : 'ارسال استاندارد زبیلو');
+      $shipping_item->set_total($total_shipping);
+      $order->add_item($shipping_item);
+
+      $payment_titles = array(
+        'online' => 'پرداخت آنلاین بانکی',
+        'cod'    => 'پرداخت درب منزل',
+        'wallet' => 'کیف پول زبیلو',
+      );
+      $order->set_payment_method($payment_method);
+      $order->set_payment_method_title($payment_titles[$payment_method] ?? 'پرداخت آنلاین');
+      if ($customer_note !== '') {
+        $order->set_customer_note($customer_note);
+      }
+
+      $order->update_meta_data('_zabilo_source', 'mobile_app');
+      $order->update_meta_data('_zabilo_delivery_window', $delivery_window_label);
+      $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
+
+      $order->calculate_totals();
+      $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
+      $order->save();
+
+      set_transient($rate_key, 1, 10);
+
+      return rest_ensure_response(array(
+        'ok'    => true,
+        'order' => zabilo_format_wc_order_for_app($order),
+      ));
+    },
+  ));
+
+  // Save Product Request from mobile app (rate-limited)
   register_rest_route('zabilo/v1', '/product-request', array(
     'methods'             => 'POST',
     'permission_callback' => '__return_true',
     'callback'            => function (WP_REST_Request $req) {
+      $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+      $rl_key = 'zabilo_req_rl_' . md5($ip);
+      $count = (int) get_transient($rl_key);
+      if ($count >= 10) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد درخواست بیش از حد مجاز است.'), 429);
+      }
+      set_transient($rl_key, $count + 1, 3600);
+
       $query = sanitize_text_field((string) $req->get_param('query'));
       $phone = zabilo_normalize_iran_phone($req->get_param('phone'));
       if (!$query) {
@@ -395,12 +916,18 @@ function zabilo_render_admin_page() {
     $saved_notice = 'تنظیمات اپلیکیشن زبیلو با موفقیت ذخیره شد و بلافاصله روی اپ موبایل اعمال می‌شود.';
   }
 
+  zabilo_get_signing_secret();
   $s = zabilo_get_settings();
   $requests = get_option(ZABILO_REQUESTS_OPTION, array());
   ?>
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
-    <p>آدرس وب‌سرویس تنظیمات اپ: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code></p>
+    <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۲.۰):</strong>
+      کاربران موبایل بدون نیاز به وارد کردن کلید ووکامرس (Consumer Key/Secret) به صورت پیش‌فرض به فروشگاه متصل هستند. سفارش‌ها پس از احراز هویت پیامکی با توکن امضاشده و قیمت‌گذاری سمت سرور ثبت می‌شوند.
+      <br />
+      آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
+    </div>
 
     <?php if ($saved_notice): ?>
       <div class="notice notice-success is-dismissible"><p><?php echo esc_html($saved_notice); ?></p></div>

@@ -36,8 +36,6 @@ interface SearchViewProps {
   onOpenCart: () => void;
 }
 
-const POPULAR_QUERIES = ['شیر', 'تخم مرغ', 'برنج', 'روغن', 'ماست', 'پنیر'];
-
 type SortMode = 'relevant' | 'cheapest' | 'expensive' | 'bestseller' | 'discount';
 
 export const SearchView: React.FC<SearchViewProps> = ({
@@ -63,6 +61,26 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [requestText, setRequestText] = useState('');
   const [requestStatus, setRequestStatus] = useState<string>('');
+
+  const suggestedQueries = useMemo(() => {
+    const terms: string[] = [];
+    for (const c of categories) {
+      if (c.name && !terms.includes(c.name)) {
+        terms.push(c.name);
+      }
+      if (terms.length >= 5) break;
+    }
+    if (terms.length < 4) {
+      for (const p of products) {
+        const shortName = p.name.split(/\s+/).slice(0, 2).join(' ');
+        if (shortName && !terms.includes(shortName)) {
+          terms.push(shortName);
+        }
+        if (terms.length >= 6) break;
+      }
+    }
+    return terms;
+  }, [categories, products]);
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -162,45 +180,49 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
-      {/* Popular Searches + Category Pill */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-700">جستجوهای محبوب</span>
-          {selectedCategory && (
-            <button
-              type="button"
-              onClick={() => setSelectedCategory(undefined)}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F7B33] hover:underline"
-            >
-              <span>
-                دسته: {categories.find((c) => c.id === selectedCategory)?.name}
-              </span>
-              <X className="w-3.5 h-3.5" />
-            </button>
+      {/* Suggested Searches + Active Category Filter */}
+      {(suggestedQueries.length > 0 || selectedCategory) && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-700">دسته‌ها و پیشنهادها</span>
+            {selectedCategory && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategory(undefined)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F7B33] hover:underline"
+              >
+                <span>
+                  دسته: {categories.find((c) => c.id === selectedCategory)?.name}
+                </span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {suggestedQueries.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+              {suggestedQueries.map((term) => {
+                const active = query.trim() === term;
+                return (
+                  <button
+                    key={term}
+                    type="button"
+                    onClick={() => setQuery(active ? '' : term)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border shrink-0 transition ${
+                      active
+                        ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>{term}</span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-          {POPULAR_QUERIES.map((term) => {
-            const active = query.trim() === term;
-            return (
-              <button
-                key={term}
-                type="button"
-                onClick={() => setQuery(active ? '' : term)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border shrink-0 transition ${
-                  active
-                    ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
-                    : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
-                }`}
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span>{term}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      )}
 
       {/* Filter & Sort Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -426,7 +448,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 type="text"
                 value={requestText}
                 onChange={(e) => setRequestText(e.target.value)}
-                placeholder="نام محصول و برند مورد نظر (مثلاً پنیر چدار)"
+                placeholder="نام محصول مورد نظر را بنویسید"
                 className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-[#0F7B33]"
               />
               {requestStatus && (

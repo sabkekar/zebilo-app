@@ -14,7 +14,6 @@ import {
   MapPin,
   Pencil,
   Server,
-  Settings,
   ShoppingBasket,
   Smartphone,
   Tag,
@@ -28,6 +27,7 @@ import {
   formatIranPhoneDisplay,
   toPersianDigits,
   type AppOrder,
+  type DeliveryAddress,
   type OrderStatus,
 } from '../lib/storeLogic';
 import { UserAvatarGraphic, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
@@ -37,10 +37,9 @@ interface ProfileViewProps {
   userPhone: string;
   orders: AppOrder[];
   favoritesCount: number;
-  addressesCount: number;
-  couponsCount: number;
+  addresses: DeliveryAddress[];
   cartUnits: number;
-  catalogSource: 'wordpress' | 'demo' | 'demo-fallback';
+  catalogSource: 'wordpress' | 'unconfigured' | 'error';
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenWpSettings: () => void;
@@ -54,8 +53,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   userPhone,
   orders,
   favoritesCount,
-  addressesCount,
-  couponsCount,
+  addresses,
   cartUnits,
   catalogSource,
   onOpenCart,
@@ -77,7 +75,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const completedCount = orders.filter((o) => o.status === 'completed').length;
   const cancelledOrPending = orders.filter((o) => o.status === 'cancelled').length;
 
-  const firstName = userName.split(' ')[0] || 'احمد';
+  const firstName = userName.split(' ')[0] || 'کاربر';
 
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,7 +86,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const handleInvite = async () => {
-    const shareText = 'خرید سریع سوپرمارکتی با اپلیکیشن زبیلو! کد تخفیف WELCOME10';
+    const shareText = 'خرید آنلاین سریع و مطمئن از فروشگاه زبیلو';
     try {
       if (navigator.share) {
         await navigator.share({ title: 'زبیلو', text: shareText });
@@ -116,15 +114,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="relative min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-slate-700"
           >
             <Bell className="w-5 h-5" />
-            <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#0F7B33]" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenWpSettings}
-            aria-label="تنظیمات اتصال وردپرس"
-            className="min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33]"
-          >
-            <Settings className="w-5 h-5" />
           </button>
         </div>
       </header>
@@ -154,12 +143,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </h1>
             )}
             <p className="text-xs text-slate-500">خوش اومدی به زبیلو</p>
-            <span
-              dir="ltr"
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F4F9F5] text-xs font-bold text-slate-700 tabular-nums"
-            >
-              {formatIranPhoneDisplay(userPhone)}
-            </span>
+            {userPhone && (
+              <span
+                dir="ltr"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#F4F9F5] text-xs font-bold text-slate-700 tabular-nums"
+              >
+                {formatIranPhoneDisplay(userPhone)}
+              </span>
+            )}
           </div>
 
           <div className="relative">
@@ -211,14 +202,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             onClick={() =>
               setInfoModal({
                 title: 'آدرس‌های ثبت‌شده',
-                body: `تعداد ${toPersianDigits(addressesCount)} آدرس تحویل در حساب شما ثبت شده است. در مرحله تسویه حساب می‌توانید آدرس جدید اضافه کنید.`,
+                body:
+                  addresses.length > 0
+                    ? addresses
+                        .map(
+                          (a) =>
+                            `${a.label}: ${a.city ? `${a.city}، ` : ''}${a.addressLine}`
+                        )
+                        .join('\n')
+                    : 'هنوز آدرسی ثبت نشده است. هنگام ثبت سفارش در مرحله تسویه حساب می‌توانید آدرس خود را اضافه کنید.',
               })
             }
             className="space-y-1 hover:opacity-80"
           >
             <MapPin className="w-5 h-5 text-[#0F7B33] mx-auto" />
             <p className="text-sm font-extrabold text-slate-900 tabular-nums">
-              {toPersianDigits(addressesCount)}
+              {toPersianDigits(addresses.length)}
             </p>
             <p className="text-[11px] text-slate-500">آدرس‌ها</p>
           </button>
@@ -227,15 +226,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             type="button"
             onClick={() =>
               setInfoModal({
-                title: 'کدهای تخفیف فعال',
-                body: 'کدهای فعال: ZABILO20 (۲۰ هزار تومان تخفیف)، WELCOME10 (۱۰٪ تخفیف)، FREESHIP (ارسال رایگان).',
+                title: 'کدهای تخفیف',
+                body: 'کدهای تخفیف فعال از پنل ووکامرس مدیریت می‌شوند و در سبد خرید قابل اعمال هستند.',
               })
             }
             className="space-y-1 hover:opacity-80"
           >
             <Tag className="w-5 h-5 text-[#0F7B33] mx-auto" />
             <p className="text-sm font-extrabold text-slate-900 tabular-nums">
-              {toPersianDigits(couponsCount)}
+              {toPersianDigits(0)}
             </p>
             <p className="text-[11px] text-slate-500">کد تخفیف‌ها</p>
           </button>
@@ -319,12 +318,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <Server className="w-5 h-5 text-[#0F7B33]" />
             <div className="text-right">
               <p className="text-sm font-bold text-slate-900">
-                اتصال به سایت وردپرسی (ووکامرس)
+                وضعیت اتصال فروشگاه و افزونه وردپرس
               </p>
               <p className="text-[11px] text-[#0F7B33]">
                 {catalogSource === 'wordpress'
-                  ? 'متصل — دریافت محصول و ثبت مستقیم سفارش فعال'
-                  : 'تنظیم آدرس سایت و کلیدهای REST API'}
+                  ? 'متصل خودکار و ایمن به فروشگاه زبیلو'
+                  : 'بررسی وضعیت اتصال و دانلود افزونه پل وردپرس'}
               </p>
             </div>
           </div>
@@ -396,7 +395,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'آدرس‌های ذخیره‌شده',
-                body: 'خانه: مازندران، رامسر، خیابان مطهری، کوچه ۱۲، پلاک ۸\nمحل کار: مازندران، رامسر، بلوار امام رضا، ساختمان البرز',
+                body:
+                  addresses.length > 0
+                    ? addresses
+                        .map(
+                          (a) =>
+                            `${a.label}: ${a.city ? `${a.city}، ` : ''}${a.addressLine}`
+                        )
+                        .join('\n')
+                    : 'هنوز آدرسی ثبت نشده است. در مرحله تسویه حساب می‌توانید آدرس تحویل اضافه کنید.',
               }),
           },
           {
@@ -405,7 +412,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'روش‌های پرداخت',
-                body: 'پرداخت آنلاین شتاب، پرداخت در محل (کارتخوان سیار)، و کیف پول زبیلو با موجودی ۲۴,۰۰۰ تومان فعال هستند.',
+                body: 'پرداخت آنلاین بانکی و پرداخت در محل (کارتخوان سیار / نقدی) برای ثبت سفارش فعال هستند.',
               }),
           },
           {
@@ -413,8 +420,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             Icon: Tag,
             action: () =>
               setInfoModal({
-                title: 'کدهای تخفیف شما',
-                body: 'ZABILO20 (۲۰ هزار تومان تخفیف)\nWELCOME10 (۱۰٪ تخفیف اولین سفارش)\nFREESHIP (ارسال رایگان)',
+                title: 'کدهای تخفیف',
+                body: 'در صورت داشتن کد تخفیف از فروشگاه، می‌توانید آن را در صفحه سبد خرید وارد و اعمال کنید.',
               }),
           },
           {
@@ -423,7 +430,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'پشتیبانی زبیلو',
-                body: 'پشتیبانی ۲۴ ساعته زبیلو همه روزه آماده پاسخگویی به پیگیری سفارش‌ها و اتصال فروشگاه وردپرسی شماست.',
+                body: 'پشتیبانی زبیلو آماده پاسخگویی و پیگیری سفارش‌های ثبت‌شده شماست.',
               }),
           },
           {
@@ -432,7 +439,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'درباره زبیلو',
-                body: 'اپلیکیشن فروشگاهی زبیلو برای خرید آسان، تازه و سریع اقلام سوپرمارکتی با اتصال مستقیم به فروشگاه وردپرس و ووکامرس طراحی شده است.',
+                body: 'اپلیکیشن فروشگاهی زبیلو برای خرید آسان و مستقیم با اتصال زنده به فروشگاه وردپرس و ووکامرس طراحی شده است.',
               }),
           },
         ].map((row) => (

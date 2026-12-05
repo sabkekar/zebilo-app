@@ -133,6 +133,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const [newAddressOpen, setNewAddressOpen] = useState(false);
   const [newAddrLabel, setNewAddrLabel] = useState('');
+  const [newAddrCity, setNewAddrCity] = useState('');
   const [newAddrLine, setNewAddrLine] = useState('');
 
   const activeSlot =
@@ -179,18 +180,28 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       id: `addr-${Date.now()}`,
       label: newAddrLabel.trim(),
       addressLine: newAddrLine.trim(),
-      city: 'رامسر',
-      isDefault: false,
+      city: newAddrCity.trim() || 'ایران',
+      isDefault: addresses.length === 0,
     };
     onAddAddress(addr);
     setSelectedAddressId(addr.id);
     setNewAddrLabel('');
+    setNewAddrCity('');
     setNewAddrLine('');
     setNewAddressOpen(false);
   };
 
   const handleSubmitOrder = async () => {
-    if (!activeAddress || !activeSlot || items.length === 0) return;
+    if (items.length === 0) return;
+    if (!activeAddress) {
+      setSubmitError('لطفاً ابتدا یک آدرس تحویل اضافه و انتخاب کنید.');
+      setNewAddressOpen(true);
+      return;
+    }
+    if (!activeSlot) {
+      setSubmitError('لطفاً بازه زمانی تحویل را انتخاب کنید.');
+      return;
+    }
     setIsSubmitting(true);
     setSubmitError('');
 
@@ -258,7 +269,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </p>
             ) : (
               <p>
-                سفارش در سیستم فروشگاه ذخیره شد (حالت دمو). با اتصال سایت وردپرسی در بخش پروفایل، سفارش‌ها خودکار روی ووکامرس ثبت می‌شوند.
+                سفارش در حافظه برنامه ثبت شد. برای ارسال خودکار به ووکامرس، اتصال وردپرس را در پروفایل بررسی کنید.
               </p>
             )}
           </div>
@@ -520,7 +531,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     <p className="text-[11px] text-slate-600">
                       {appliedCoupon
                         ? `کد ${appliedCoupon.code} اعمال شد`
-                        : 'کد نمونه: ZABILO20 یا FREESHIP'}
+                        : 'کد تخفیف خود را وارد کنید'}
                     </p>
                   </div>
                 </div>
@@ -553,7 +564,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     type="text"
                     value={couponCodeInput}
                     onChange={(e) => setCouponCodeInput(e.target.value)}
-                    placeholder="مثلاً ZABILO20"
+                    placeholder="کد تخفیف"
                     className="flex-1 h-10 rounded-xl bg-white border border-slate-200 px-3 text-xs uppercase focus:outline-none focus:border-[#0F7B33]"
                   />
                   <button
@@ -645,7 +656,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </div>
 
               <div className="space-y-2.5">
-                {addresses.map((addr) => {
+                {addresses.length === 0 ? (
+                  <p className="text-xs text-slate-500 rounded-2xl bg-slate-50 p-3 text-center">
+                    هنوز آدرسی ثبت نشده است. لطفاً یک آدرس جدید اضافه کنید.
+                  </p>
+                ) : (
+                addresses.map((addr) => {
                   const selected = addr.id === selectedAddressId;
                   return (
                     <button
@@ -670,7 +686,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                           )}
                         </div>
                         <p className="text-xs text-slate-600 leading-5">
-                          {addr.addressLine}
+                          {addr.city ? `${addr.city}، ` : ''}{addr.addressLine}
                         </p>
                       </div>
                       <span
@@ -684,7 +700,8 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       </span>
                     </button>
                   );
-                })}
+                })
+                )}
               </div>
 
               <button
@@ -882,12 +899,16 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   sub: 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
                   icon: Banknote,
                 },
-                {
-                  id: 'wallet' as PaymentMethodId,
-                  title: 'کیف پول زبیلو',
-                  sub: `موجودی کیف پول شما: ${formatToman(walletBalance)}`,
-                  icon: Wallet,
-                },
+                ...(walletBalance > 0
+                  ? [
+                      {
+                        id: 'wallet' as PaymentMethodId,
+                        title: 'کیف پول زبیلو',
+                        sub: `موجودی کیف پول شما: ${formatToman(walletBalance)}`,
+                        icon: Wallet,
+                      },
+                    ]
+                  : []),
               ].map((method) => {
                 const selected = paymentMethod === method.id;
                 return (
@@ -960,7 +981,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 type="text"
                 value={newAddrLabel}
                 onChange={(e) => setNewAddrLabel(e.target.value)}
-                placeholder="عنوان آدرس (مثلاً منزل پدر)"
+                placeholder="عنوان آدرس (مثلاً منزل یا محل کار)"
+                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm"
+              />
+              <input
+                type="text"
+                value={newAddrCity}
+                onChange={(e) => setNewAddrCity(e.target.value)}
+                placeholder="نام شهر"
                 className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm"
               />
               <textarea

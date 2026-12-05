@@ -1,15 +1,10 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import {
-  SEED_CATEGORIES,
-  SEED_COUPONS,
-  SEED_ORDERS,
-  SEED_PRODUCTS,
-  SEED_REMOTE_CONFIG,
-} from './src/data/seedCatalog.ts';
+import { SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
   buildWooOrderPayload,
   calculateCartSummary,
@@ -18,6 +13,7 @@ import {
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
+  mapWooStoreProductToAppProduct,
   normalizeIranPhone,
   toPersianDigits,
   type AppCategory,
@@ -32,6 +28,7 @@ import {
   type WooCategoryRaw,
   type WooOrderRaw,
   type WooProductRaw,
+  type WooStoreProductRaw,
   type WordPressConfigStatus,
   type ZabiloRemoteConfig,
 } from './src/lib/storeLogic.ts';
@@ -52,10 +49,22 @@ interface ProductRequestEntry {
   createdAt: string;
 }
 
+interface SessionRecord {
+  phone: string;
+  name: string;
+  wpToken?: string;
+  exp: number;
+}
+
 const DATA_DIR = path.resolve(process.cwd(), '.zabilo-data');
 const CONFIG_FILE = path.join(DATA_DIR, 'wp-config.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const REQUESTS_FILE = path.join(DATA_DIR, 'product-requests.json');
+const SESSION_COOKIE_NAME = 'zabilo_session';
+const SESSION_SIGNING_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+    ? process.env.SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
 
 function ensureDataDir() {
   try {
@@ -92,17 +101,13 @@ function sanitizeSiteUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-function maskKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 10) return '****';
-  return `${key.slice(0, 6)}••••${key.slice(-4)}`;
-}
-
-const envSiteUrl = process.env.WP_SITE_URL && process.env.WP_SITE_URL !== 'https://example.com'
-  ? sanitizeSiteUrl(process.env.WP_SITE_URL)
-  : '';
+const envSiteUrl =
+  process.env.WP_SITE_URL && process.env.WP_SITE_URL !== 'https://example.com'
+    ? sanitizeSiteUrl(process.env.WP_SITE_URL)
+    : '';
 const envCk =
-  process.env.WC_CONSUMER_KEY && process.env.WC_CONSUMER_KEY !== 'ck_your_woocommerce_consumer_key'
+  process.env.WC_CONSUMER_KEY &&
+  process.env.WC_CONSUMER_KEY !== 'ck_your_woocommerce_consumer_key'
     ? process.env.WC_CONSUMER_KEY.trim()
     : '';
 const envCs =
@@ -111,25 +116,130 @@ const envCs =
     ? process.env.WC_CONSUMER_SECRET.trim()
     : '';
 
-let wpConfig: InternalWpConfig = readJsonSafe<InternalWpConfig>(CONFIG_FILE, {
-  siteUrl: envSiteUrl,
-  consumerKey: envCk,
-  consumerSecret: envCs,
-  mode: envSiteUrl && envCk && envCs ? 'live' : 'demo',
-});
+// Lock outbound siteUrl to trusted server-configured domain (never writable via client API)
+const diskCfg = readJsonSafe<Partial<InternalWpConfig>>(CONFIG_FILE, {});
+const wpConfig: InternalWpConfig = {
+  siteUrl: envSiteUrl || 'https://zebilo.ir',
+  consumerKey: envCk || String(diskCfg.consumerKey || ''),
+  consumerSecret: envCs || String(diskCfg.consumerSecret || ''),
+  mode: 'live',
+  lastSyncAt: diskCfg.lastSyncAt,
+  lastError: diskCfg.lastError,
+};
 
-let localOrders: AppOrder[] = readJsonSafe<AppOrder[]>(ORDERS_FILE, SEED_ORDERS);
+let localOrders: AppOrder[] = readJsonSafe<AppOrder[]>(ORDERS_FILE, []);
 let productRequests: ProductRequestEntry[] = readJsonSafe<ProductRequestEntry[]>(
   REQUESTS_FILE,
   []
 );
 
+function signSession(record: SessionRecord): string {
+  const payload = Buffer.from(JSON.stringify(record), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  if (!header) return {};
+  const result: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+
+function readVerifiedSession(req: Request): SessionRecord | null {
+  const cookies = parseCookies(req);
+  const raw = cookies[SESSION_COOKIE_NAME];
+  if (!raw) return null;
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx === -1) return null;
+  const payload = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as SessionRecord;
+    if (!parsed.phone || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCookie(res: Response, record: SessionRecord) {
+  const signed = signSession(record);
+  const maxAge = 30 * 24 * 60 * 60;
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+      signed
+    )}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: Response) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function verifySameOriginOrHeader(req: Request): boolean {
+  const requestedWith = req.headers['x-requested-with'];
+  if (requestedWith === 'XMLHttpRequest') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(
+      req.headers['x-forwarded-host'] || req.headers.host || ''
+    )
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
+}
+
 function getPublicConfig(): WordPressConfigStatus {
   return {
     siteUrl: wpConfig.siteUrl,
-    consumerKeyMasked: maskKey(wpConfig.consumerKey),
-    hasSecret: Boolean(wpConfig.consumerSecret),
-    mode: wpConfig.mode,
+    consumerKeyMasked: '',
+    hasSecret: false,
+    mode: 'live',
+    connectedByDefault: true,
     lastSyncAt: wpConfig.lastSyncAt,
     lastError: wpConfig.lastError,
   };
@@ -150,13 +260,6 @@ async function fetchFromWoo<T>(
   init?: RequestInit
 ): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string }> {
   const cleanUrl = sanitizeSiteUrl(cfg.siteUrl);
-  if (!cleanUrl || !cleanUrl.startsWith('http')) {
-    return {
-      ok: false,
-      status: 400,
-      message: 'آدرس سایت وردپرسی معتبر نیست. لطفاً با http یا https وارد کنید.',
-    };
-  }
   const url = `${cleanUrl}/wp-json/wc/v3${endpoint}`;
 
   try {
@@ -191,7 +294,8 @@ async function fetchFromWoo<T>(
 
     return { ok: true, data: parsed as T };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'خطا در برقراری ارتباط با سایت وردپرسی';
+    const msg =
+      err instanceof Error ? err.message : 'خطا در برقراری ارتباط با سایت وردپرسی';
     return {
       ok: false,
       status: 502,
@@ -201,15 +305,7 @@ async function fetchFromWoo<T>(
 }
 
 async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
-  if (wpConfig.mode !== 'live' || !wpConfig.siteUrl) {
-    return SEED_REMOTE_CONFIG;
-  }
-
   const cleanUrl = sanitizeSiteUrl(wpConfig.siteUrl);
-  if (!cleanUrl || !cleanUrl.startsWith('http')) {
-    return SEED_REMOTE_CONFIG;
-  }
-
   try {
     const response = await fetch(`${cleanUrl}/wp-json/zabilo/v1/config`, {
       headers: { Accept: 'application/json' },
@@ -243,128 +339,206 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      mode: wpConfig.mode,
-      hasWordPressConfig: Boolean(
-        wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret
-      ),
+      mode: 'live',
+      connectedByDefault: true,
+      siteUrl: wpConfig.siteUrl,
     });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      customer: {
+        name: session.name,
+        phone: session.phone,
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
   });
 
   app.get('/api/wp/config', (_req, res) => {
     res.json(getPublicConfig());
   });
 
-  app.post('/api/wp/test', async (req, res) => {
-    const body = req.body as Partial<InternalWpConfig>;
-    const siteUrl = sanitizeSiteUrl(body.siteUrl ?? wpConfig.siteUrl);
-    const consumerKey = (body.consumerKey ?? wpConfig.consumerKey).trim();
-    const consumerSecret = (body.consumerSecret ?? wpConfig.consumerSecret).trim();
+  app.post('/api/wp/test', async (_req, res) => {
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const [cfgRes, catRes, storeRes] = await Promise.all([
+        fetch(`${siteUrl}/wp-json/zabilo/v1/config`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch(`${siteUrl}/wp-json/zabilo/v1/catalog`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch(`${siteUrl}/wp-json/wc/store/v1/products?per_page=20`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(7000),
+        }),
+      ]);
 
-    if (!siteUrl || !consumerKey || !consumerSecret) {
-      res.status(400).json({
+      let productCount = 0;
+      if (catRes.ok) {
+        const catJson = (await catRes.json()) as { products?: unknown[] };
+        productCount = Array.isArray(catJson.products) ? catJson.products.length : 0;
+      } else if (storeRes.ok) {
+        const storeJson = (await storeRes.json()) as unknown[];
+        productCount = Array.isArray(storeJson) ? storeJson.length : 0;
+      }
+
+      if (cfgRes.ok && catRes.ok) {
+        res.json({
+          ok: true,
+          pluginDetected: true,
+          productCount,
+          message: `اتصال خودکار و کامل به فروشگاه زبیلو برقرار است (${toPersianDigits(
+            productCount
+          )} محصول).`,
+        });
+        return;
+      }
+
+      if (cfgRes.ok || storeRes.ok) {
+        res.json({
+          ok: true,
+          pluginDetected: cfgRes.ok,
+          productCount,
+          message: `فروشگاه متصل است (${toPersianDigits(
+            productCount
+          )} محصول). برای تکمیل ثبت سفارش و کد تخفیف بدون کلید ادمین، فایل افزونه نسخه ۱.۲.۰ را از پایین روی وردپرس بروزرسانی کنید.`,
+        });
+        return;
+      }
+
+      res.json({
         ok: false,
-        message: 'لطفاً آدرس سایت، Consumer Key و Consumer Secret ووکامرس را کامل وارد کنید.',
+        pluginDetected: false,
+        message: 'افزونه zabilo-wp-bridge روی سایت وردپرسی نصب یا فعال نیست.',
       });
-      return;
-    }
-
-    const result = await fetchFromWoo<WooProductRaw[]>('/products?per_page=5', {
-      siteUrl,
-      consumerKey,
-      consumerSecret,
-    });
-
-    if (!result.ok) {
-      res.status(200).json({
+    } catch {
+      res.json({
         ok: false,
-        status: result.status,
-        message: `اتصال برقرار نشد: ${result.message}`,
+        message: 'برقراری ارتباط با سایت فروشگاه زبیلو ناموفق بود.',
       });
-      return;
     }
-
-    res.json({
-      ok: true,
-      productCountSample: Array.isArray(result.data) ? result.data.length : 0,
-      message: `اتصال به ووکامرس با موفقیت برقرار شد (${toPersianDigits(
-        Array.isArray(result.data) ? result.data.length : 0
-      )} محصول نمونه دریافت شد).`,
-    });
   });
 
-  app.post('/api/wp/config', async (req, res) => {
-    const body = req.body as Partial<InternalWpConfig>;
-    const nextMode = body.mode === 'live' ? 'live' : 'demo';
-    const nextSiteUrl =
-      body.siteUrl !== undefined ? sanitizeSiteUrl(body.siteUrl) : wpConfig.siteUrl;
-    const nextKey =
-      body.consumerKey !== undefined && !body.consumerKey.includes('••••')
-        ? body.consumerKey.trim()
-        : wpConfig.consumerKey;
-    const nextSecret =
-      body.consumerSecret !== undefined && body.consumerSecret.trim() !== ''
-        ? body.consumerSecret.trim()
-        : wpConfig.consumerSecret;
+  app.get('/api/store/catalog', async (_req, res) => {
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
 
-    if (nextMode === 'live' && (!nextSiteUrl || !nextKey || !nextSecret)) {
-      res.status(400).json({
-        ok: false,
-        message: 'برای فعال‌سازی حالت زنده، آدرس سایت و کلیدهای API ووکامرس الزامی است.',
+    // 1. Primary secure default: zabilo/v1/catalog bridge endpoint (no admin keys required)
+    try {
+      const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/catalog`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
       });
-      return;
+      if (bridgeRes.ok) {
+        const data = (await bridgeRes.json()) as {
+          ok?: boolean;
+          products?: WooProductRaw[];
+          categories?: WooCategoryRaw[];
+        };
+        if (data.ok && Array.isArray(data.products)) {
+          wpConfig.lastSyncAt = new Date().toISOString();
+          wpConfig.lastError = undefined;
+          res.json({
+            source: 'wordpress',
+            syncedAt: wpConfig.lastSyncAt,
+            products: data.products.map(mapWooProductToAppProduct),
+            categories: Array.isArray(data.categories)
+              ? data.categories
+                  .filter(isValidWooCategory)
+                  .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+              : [],
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to WooCommerce public Store API fallback
     }
 
-    wpConfig = {
-      siteUrl: nextSiteUrl,
-      consumerKey: nextKey,
-      consumerSecret: nextSecret,
-      mode: nextMode,
-      lastSyncAt: new Date().toISOString(),
-      lastError: undefined,
-    };
-    writeJsonSafe(CONFIG_FILE, wpConfig);
+    // 2. Public WooCommerce Store API fallback (/wc/store/v1 - zero admin keys required)
+    try {
+      const [storeProdRes, storeCatRes] = await Promise.all([
+        fetch(`${siteUrl}/wp-json/wc/store/v1/products?per_page=50`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        }),
+        fetch(`${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=30`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        }),
+      ]);
+      if (storeProdRes.ok) {
+        const rawProds = (await storeProdRes.json()) as WooStoreProductRaw[];
+        const rawCats = storeCatRes.ok
+          ? ((await storeCatRes.json()) as WooCategoryRaw[])
+          : [];
+        if (Array.isArray(rawProds)) {
+          wpConfig.lastSyncAt = new Date().toISOString();
+          wpConfig.lastError = undefined;
+          res.json({
+            source: 'wordpress',
+            syncedAt: wpConfig.lastSyncAt,
+            products: rawProds.map(mapWooStoreProductToAppProduct),
+            categories: Array.isArray(rawCats)
+              ? rawCats
+                  .filter(isValidWooCategory)
+                  .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+              : [],
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to server-side WC REST fallback if configured
+    }
 
-    res.json({
-      ok: true,
-      config: getPublicConfig(),
-    });
-  });
-
-  app.get('/api/store/catalog', async (req, res) => {
-    const forceSync = req.query.sync === '1';
-
-    if (
-      wpConfig.mode === 'live' &&
-      wpConfig.siteUrl &&
-      wpConfig.consumerKey &&
-      wpConfig.consumerSecret
-    ) {
+    // 2. Server-side WooCommerce fallback (credentials stay strictly on server)
+    if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret) {
       const [prodRes, catRes] = await Promise.all([
-        fetchFromWoo<WooProductRaw[]>('/products?per_page=50&status=publish', wpConfig),
+        fetchFromWoo<WooProductRaw[]>(
+          '/products?per_page=50&status=publish',
+          wpConfig
+        ),
         fetchFromWoo<WooCategoryRaw[]>(
           '/products/categories?per_page=30&hide_empty=false',
           wpConfig
         ),
       ]);
 
-      if (prodRes.ok && Array.isArray(prodRes.data) && prodRes.data.length > 0) {
+      if (prodRes.ok && Array.isArray(prodRes.data)) {
         const products: AppProduct[] = prodRes.data.map(mapWooProductToAppProduct);
         const categories: AppCategory[] =
-          catRes.ok && Array.isArray(catRes.data) && catRes.data.length > 0
+          catRes.ok && Array.isArray(catRes.data)
             ? catRes.data
                 .filter(isValidWooCategory)
                 .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-            : SEED_CATEGORIES;
+            : [];
 
         wpConfig.lastSyncAt = new Date().toISOString();
         wpConfig.lastError = undefined;
-        writeJsonSafe(CONFIG_FILE, wpConfig);
-
         res.json({
           source: 'wordpress',
           syncedAt: wpConfig.lastSyncAt,
@@ -376,61 +550,83 @@ async function startServer() {
 
       const errMsg = !prodRes.ok
         ? prodRes.message
-        : 'محصول منتشرشده‌ای در سایت وردپرسی یافت نشد؛ کاتالوگ پیش‌فرض نمایش داده شد.';
+        : 'دریافت محصولات از سایت وردپرسی ناموفق بود.';
       wpConfig.lastError = errMsg;
-      writeJsonSafe(CONFIG_FILE, wpConfig);
-
       res.json({
-        source: 'demo-fallback',
+        source: 'error',
         warning: errMsg,
         syncedAt: new Date().toISOString(),
-        products: SEED_PRODUCTS,
-        categories: SEED_CATEGORIES,
+        products: [],
+        categories: [],
       });
       return;
     }
 
     res.json({
-      source: forceSync ? 'demo' : 'demo',
+      source: 'unconfigured',
+      warning: 'افزونه zabilo-wp-bridge روی سایت وردپرسی نصب یا فعال نیست.',
       syncedAt: wpConfig.lastSyncAt || new Date().toISOString(),
-      products: SEED_PRODUCTS,
-      categories: SEED_CATEGORIES,
+      products: [],
+      categories: [],
     });
   });
 
-  app.get('/api/store/orders', async (_req, res) => {
-    let mergedOrders = [...localOrders];
-    let source: 'wordpress' | 'demo' = 'demo';
-    let warning: string | undefined;
+  app.get('/api/store/orders', async (req, res) => {
+    const session = readVerifiedSession(req);
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
 
-    if (
-      wpConfig.mode === 'live' &&
-      wpConfig.siteUrl &&
-      wpConfig.consumerKey &&
-      wpConfig.consumerSecret
-    ) {
-      const wcRes = await fetchFromWoo<WooOrderRaw[]>('/orders?per_page=25', wpConfig);
-      if (wcRes.ok && Array.isArray(wcRes.data)) {
-        const wpMapped = wcRes.data.map(mapWooOrderToAppOrder);
-        const wpOrderIds = new Set(wpMapped.map((o) => o.wpOrderId));
-        const localOnly = localOrders.filter(
-          (o) => !o.wpOrderId || !wpOrderIds.has(o.wpOrderId)
-        );
-        mergedOrders = [...wpMapped, ...localOnly];
-        source = 'wordpress';
-      } else if (!wcRes.ok) {
-        warning = wcRes.message;
+    if (session?.wpToken) {
+      try {
+        const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/orders`, {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${session.wpToken}`,
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (bridgeRes.ok) {
+          const data = (await bridgeRes.json()) as {
+            ok?: boolean;
+            orders?: WooOrderRaw[];
+          };
+          if (data.ok && Array.isArray(data.orders)) {
+            const wpMapped = data.orders.map(mapWooOrderToAppOrder);
+            const wpOrderIds = new Set(wpMapped.map((o) => o.wpOrderId));
+            const localOnly = localOrders.filter(
+              (o) =>
+                o.customerPhone === session.phone &&
+                (!o.wpOrderId || !wpOrderIds.has(o.wpOrderId))
+            );
+            res.json({
+              source: 'wordpress',
+              orders: [...wpMapped, ...localOnly],
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
       }
     }
 
+    if (session?.phone) {
+      const userLocal = localOrders.filter((o) => o.customerPhone === session.phone);
+      res.json({ source: 'local', orders: userLocal });
+      return;
+    }
+
     res.json({
-      source,
-      warning,
-      orders: mergedOrders,
+      source: 'unauthenticated',
+      orders: [],
     });
   });
 
   app.post('/api/store/orders', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+
     const body = req.body as {
       customerName?: string;
       customerPhone?: string;
@@ -456,11 +652,87 @@ async function startServer() {
       return;
     }
 
-    const couponObj: CouponInfo | null = body.couponCode
-      ? SEED_COUPONS.find(
-          (c) => c.code.toUpperCase() === body.couponCode?.trim().toUpperCase()
-        ) ?? null
-      : null;
+    const session = readVerifiedSession(req);
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+
+    if (session?.wpToken) {
+      try {
+        const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/orders`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.wpToken}`,
+          },
+          body: JSON.stringify({
+            customerName: body.customerName || session.name || 'کاربر زبیلو',
+            address: body.address,
+            deliverySlot: body.deliverySlot,
+            shippingMethod: body.shippingMethod || 'standard',
+            paymentMethod: body.paymentMethod || 'online',
+            customerNote: body.customerNote,
+            couponCode: body.couponCode,
+            items: body.items.map((it) => ({
+              productId: it.product.wpProductId || it.product.id,
+              quantity: it.quantity,
+            })),
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (bridgeRes.ok) {
+          const data = (await bridgeRes.json()) as {
+            ok?: boolean;
+            order?: WooOrderRaw;
+          };
+          if (data.ok && data.order) {
+            const mapped = mapWooOrderToAppOrder(data.order);
+            localOrders = [mapped, ...localOrders];
+            writeJsonSafe(ORDERS_FILE, localOrders);
+            res.status(201).json({ ok: true, order: mapped });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to fallback
+      }
+    }
+
+    let couponObj: CouponInfo | null = null;
+    if (body.couponCode) {
+      try {
+        const cpnRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/coupons/validate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: body.couponCode.trim().toUpperCase() }),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (cpnRes.ok) {
+          const cData = (await cpnRes.json()) as {
+            ok?: boolean;
+            coupon?: {
+              code: string;
+              discount_type: string;
+              amount: string;
+              free_shipping: boolean;
+              description?: string;
+            };
+          };
+          if (cData.ok && cData.coupon) {
+            couponObj = {
+              code: cData.coupon.code.toUpperCase(),
+              type: cData.coupon.free_shipping
+                ? 'free_shipping'
+                : cData.coupon.discount_type === 'percent'
+                  ? 'percent'
+                  : 'fixed',
+              amount: Number(cData.coupon.amount || 0),
+              description: cData.coupon.description || `کد تخفیف ${cData.coupon.code}`,
+            };
+          }
+        }
+      } catch {
+        // Ignore bridge coupon check error
+      }
+    }
 
     const remoteDelivery = await fetchRemoteConfigFromWp();
     const shippingMethod: ShippingMethodId = body.shippingMethod || 'standard';
@@ -477,8 +749,8 @@ async function startServer() {
     );
 
     const paymentMethod: PaymentMethodId = body.paymentMethod || 'online';
-    const customerName = body.customerName?.trim() || 'احمد رضایی';
-    const customerPhone = normalizeIranPhone(body.customerPhone || '09121234567');
+    const customerName = body.customerName?.trim() || session?.name || 'کاربر زبیلو';
+    const customerPhone = normalizeIranPhone(session?.phone || body.customerPhone || '');
 
     const wooPayload = buildWooOrderPayload({
       customerName,
@@ -496,22 +768,19 @@ async function startServer() {
 
     let wpOrderId: number | undefined;
     let wpSynced = false;
-    let syncError: string | undefined;
+    let syncError: string | undefined = session?.wpToken
+      ? undefined
+      : 'برای ثبت مستقیم در وردپرس، ورود با پیامک لازم است.';
 
-    if (
-      wpConfig.mode === 'live' &&
-      wpConfig.siteUrl &&
-      wpConfig.consumerKey &&
-      wpConfig.consumerSecret
-    ) {
+    if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret && session) {
       const wooRes = await fetchFromWoo<WooOrderRaw>('/orders', wpConfig, {
         method: 'POST',
         body: JSON.stringify(wooPayload),
       });
-
       if (wooRes.ok && wooRes.data?.id) {
         wpOrderId = wooRes.data.id;
         wpSynced = true;
+        syncError = undefined;
       } else if (!wooRes.ok) {
         syncError = wooRes.message;
       }
@@ -574,96 +843,80 @@ async function startServer() {
     res.status(201).json({
       ok: true,
       order: createdOrder,
-      wooPayloadPreview: wooPayload,
     });
   });
 
   app.post('/api/store/orders/:id/sync', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+
+    const session = readVerifiedSession(req);
     const order = localOrders.find((o) => o.id === req.params.id);
-    if (!order) {
+    if (!order || (session?.phone && order.customerPhone !== session.phone)) {
       res.status(404).json({ ok: false, message: 'سفارش یافت نشد.' });
       return;
     }
 
-    if (
-      wpConfig.mode !== 'live' ||
-      !wpConfig.siteUrl ||
-      !wpConfig.consumerKey ||
-      !wpConfig.consumerSecret
-    ) {
-      res.status(400).json({
-        ok: false,
-        message: 'ابتدا در تنظیمات، اتصال زنده به سایت وردپرسی را فعال کنید.',
-      });
-      return;
-    }
-
-    const wooPayload = buildWooOrderPayload({
-      customerName: order.customerName,
-      customerPhone: order.customerPhone,
-      address: {
-        id: 'sync',
-        label: order.addressLabel,
-        addressLine: order.addressLine,
-        city: 'رامسر',
-      },
-      deliverySlot: {
-        id: 'sync',
-        dayLabel: order.deliveryWindowLabel,
-        timeLabel: '',
-      },
-      paymentMethod: order.paymentMethod,
-      customerNote: order.customerNote,
-      couponCode: order.couponCode,
-      items: order.items.map((it) => ({
-        product: {
-          id: it.productId,
-          wpProductId: it.wpProductId,
-          name: it.name,
-          subtitle: '',
-          categoryId: 'dairy',
-          categoryName: 'فروشگاه',
-          price: it.unitPrice,
-          rating: 5,
-          reviewCount: 0,
-          salesCount: 0,
-          inStock: true,
-          stockQuantity: 10,
-          visualKey: it.visualKey,
-          description: '',
-          specs: {
-            brand: 'زبیلو',
-            productType: '',
-            weight: '',
-            origin: 'ایران',
-            expiry: '',
-            storage: '',
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session?.wpToken) {
+      try {
+        const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/orders`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.wpToken}`,
           },
-        },
-        quantity: it.quantity,
-      })),
-      shippingFee: order.shippingFee,
-      discountAmount: order.discountAmount,
-    });
-
-    const wooRes = await fetchFromWoo<WooOrderRaw>('/orders', wpConfig, {
-      method: 'POST',
-      body: JSON.stringify(wooPayload),
-    });
-
-    if (!wooRes.ok) {
-      order.syncError = wooRes.message;
-      writeJsonSafe(ORDERS_FILE, localOrders);
-      res.status(502).json({ ok: false, message: wooRes.message, order });
-      return;
+          body: JSON.stringify({
+            customerName: order.customerName,
+            address: {
+              id: 'sync',
+              label: order.addressLabel,
+              addressLine: order.addressLine,
+              city: '',
+            },
+            deliverySlot: {
+              id: 'sync',
+              dayLabel: order.deliveryWindowLabel,
+              timeLabel: '',
+            },
+            shippingMethod: order.shippingMethod || 'standard',
+            paymentMethod: order.paymentMethod,
+            customerNote: order.customerNote,
+            couponCode: order.couponCode,
+            items: order.items.map((it) => ({
+              productId: it.wpProductId || it.productId,
+              quantity: it.quantity,
+            })),
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (bridgeRes.ok) {
+          const data = (await bridgeRes.json()) as {
+            ok?: boolean;
+            order?: WooOrderRaw;
+          };
+          if (data.ok && data.order) {
+            const mapped = mapWooOrderToAppOrder(data.order);
+            const idx = localOrders.findIndex((o) => o.id === order.id);
+            if (idx !== -1) {
+              localOrders[idx] = mapped;
+              writeJsonSafe(ORDERS_FILE, localOrders);
+            }
+            res.json({ ok: true, order: mapped });
+            return;
+          }
+        }
+      } catch {
+        // Fall through
+      }
     }
 
-    order.wpOrderId = wooRes.data.id;
-    order.wpSynced = true;
-    order.syncError = undefined;
-    writeJsonSafe(ORDERS_FILE, localOrders);
-
-    res.json({ ok: true, order });
+    res.status(401).json({
+      ok: false,
+      message: 'برای همگام‌سازی سفارش با فروشگاه، لطفاً مجدداً با کد پیامکی وارد شوید.',
+    });
   });
 
   app.post('/api/store/coupons/validate', async (req, res) => {
@@ -675,12 +928,54 @@ async function startServer() {
       return;
     }
 
-    if (
-      wpConfig.mode === 'live' &&
-      wpConfig.siteUrl &&
-      wpConfig.consumerKey &&
-      wpConfig.consumerSecret
-    ) {
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/coupons/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (bridgeRes.status !== 404) {
+        const data = (await bridgeRes.json()) as {
+          ok?: boolean;
+          message?: string;
+          coupon?: {
+            code: string;
+            discount_type: string;
+            amount: string;
+            free_shipping: boolean;
+            description?: string;
+          };
+        };
+        if (bridgeRes.ok && data.ok && data.coupon) {
+          const c = data.coupon;
+          res.json({
+            ok: true,
+            coupon: {
+              code: c.code.toUpperCase(),
+              type: c.free_shipping
+                ? 'free_shipping'
+                : c.discount_type === 'percent'
+                  ? 'percent'
+                  : 'fixed',
+              amount: Number(c.amount || 0),
+              description: c.description || `کد تخفیف ${c.code}`,
+            },
+          });
+          return;
+        }
+        res.status(bridgeRes.status).json({
+          ok: false,
+          message: data.message || 'کد تخفیف معتبر نیست.',
+        });
+        return;
+      }
+    } catch {
+      // Fallback to server WC keys if configured
+    }
+
+    if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret) {
       const wooCouponRes = await fetchFromWoo<
         Array<{
           code: string;
@@ -708,16 +1003,10 @@ async function startServer() {
       }
     }
 
-    const found = SEED_COUPONS.find((c) => c.code === code);
-    if (!found) {
-      res.status(404).json({
-        ok: false,
-        message: 'کد تخفیف معتبر نیست. (کدهای نمونه: ZABILO20، WELCOME10، FREESHIP)',
-      });
-      return;
-    }
-
-    res.json({ ok: true, coupon: found });
+    res.status(404).json({
+      ok: false,
+      message: 'کد تخفیف وارد شده معتبر نیست یا یافت نشد.',
+    });
   });
 
   app.post('/api/store/product-request', async (req, res) => {
@@ -728,17 +1017,15 @@ async function startServer() {
       return;
     }
 
-    if (wpConfig.mode === 'live' && wpConfig.siteUrl) {
-      try {
-        await fetch(`${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/product-request`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, phone: body.phone }),
-          signal: AbortSignal.timeout(5000),
-        });
-      } catch {
-        // Store locally even if companion plugin is not installed yet
-      }
+    try {
+      await fetch(`${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/product-request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, phone: body.phone }),
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      // Store locally even if companion plugin is temporarily unreachable
     }
 
     const entry: ProductRequestEntry = {
@@ -768,43 +1055,43 @@ async function startServer() {
       return;
     }
 
-    if (wpConfig.siteUrl) {
-      try {
-        const remote = await fetch(
-          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/otp/send`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone }),
-            signal: AbortSignal.timeout(9000),
-          }
-        );
-        const data = (await remote.json()) as {
-          ok?: boolean;
-          demo?: boolean;
-          message?: string;
-        };
-        if (remote.ok && data.ok) {
-          res.json({ ok: true, demo: false, message: data.message });
-          return;
-        }
-        if (!data.demo && remote.status !== 404) {
-          res.status(remote.status).json({
-            ok: false,
-            message: data.message || 'خطا در ارسال پیامک تایید.',
-          });
-          return;
-        }
-      } catch {
-        // Fallback cleanly to demo mode if plugin isn't installed yet
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/otp/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (remote.status === 404) {
+        res.status(404).json({
+          ok: false,
+          message:
+            'سرویس ارسال پیامک زبیلو روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را در وردپرس نصب و فعال کنید.',
+        });
+        return;
       }
+      const data = (await remote.json()) as {
+        ok?: boolean;
+        message?: string;
+      };
+      if (remote.ok && data.ok) {
+        res.json({
+          ok: true,
+          message: data.message || 'کد تایید ۶ رقمی از طریق سامانه پیامکی ارسال شد.',
+        });
+        return;
+      }
+      res.status(remote.status >= 400 ? remote.status : 400).json({
+        ok: false,
+        message: data.message || 'خطا در ارسال پیامک از سامانه فراز اس‌ام‌اس.',
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'ارتباط با سایت وردپرسی برای ارسال پیامک برقرار نشد.',
+      });
     }
-
-    res.json({
-      ok: true,
-      demo: true,
-      message: 'حالت آزمایشی فعال است. کد ۱۲۳۴۵۶ برای ورود آماده است.',
-    });
   });
 
   app.post('/api/auth/otp/verify', async (req, res) => {
@@ -816,36 +1103,51 @@ async function startServer() {
       return;
     }
 
-    if (wpConfig.siteUrl) {
-      try {
-        const remote = await fetch(
-          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/otp/verify`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone, code }),
-            signal: AbortSignal.timeout(9000),
-          }
-        );
-        if (remote.status !== 404) {
-          const data = (await remote.json()) as {
-            ok?: boolean;
-            message?: string;
-            customer?: { name?: string; phone?: string };
-          };
-          res.status(remote.status).json(data);
-          return;
-        }
-      } catch {
-        // Fall through to demo verification when bridge plugin is absent
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/otp/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, code }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (remote.status === 404) {
+        res.status(404).json({
+          ok: false,
+          message:
+            'مسیر تایید پیامکی روی سایت وردپرس یافت نشد. لطفاً افزونه zabilo-wp-bridge.php را نصب کنید.',
+        });
+        return;
       }
+      const data = (await remote.json()) as {
+        ok?: boolean;
+        message?: string;
+        token?: string;
+        customer?: { name?: string; phone?: string };
+      };
+      if (remote.ok && data.ok) {
+        writeSessionCookie(res, {
+          phone: data.customer?.phone || phone,
+          name: data.customer?.name || 'کاربر زبیلو',
+          wpToken: data.token,
+          exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        });
+        res.json({
+          ok: true,
+          customer: data.customer,
+        });
+        return;
+      }
+      res.status(remote.status >= 400 ? remote.status : 401).json({
+        ok: false,
+        message: data.message || 'کد تایید اشتباه یا منقضی شده است.',
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'ارتباط با سایت وردپرسی برای بررسی کد تایید برقرار نشد.',
+      });
     }
-
-    res.json({
-      ok: true,
-      demo: true,
-      customer: { name: '', phone },
-    });
   });
 
   app.get('/api/wp/plugin-snippet', (_req, res) => {

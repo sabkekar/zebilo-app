@@ -41,20 +41,52 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   onQuickCheckout,
   onOpenCart,
 }) => {
-  const [frequentIds, setFrequentIds] = useState<number[]>(() =>
-    products.filter((p) => p.isFrequent).map((p) => p.id)
-  );
+  const [frequentIds, setFrequentIds] = useState<number[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('zabilo_quickbuy_ids_v1');
+        if (raw) return JSON.parse(raw) as number[];
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return [];
+  });
   const [manageMode, setManageMode] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  const recentProducts = products.filter((p) => p.isRecent).slice(0, 4);
-  const frequentProducts = products.filter((p) => frequentIds.includes(p.id));
-  const addableProducts = products.filter((p) => !frequentIds.includes(p.id));
+  const effectiveFrequentIds =
+    frequentIds.length > 0
+      ? frequentIds
+      : products.slice(0, 6).map((p) => p.id);
+
+  const flaggedRecent = products.filter((p) => p.isRecent);
+  const recentProducts = (flaggedRecent.length > 0 ? flaggedRecent : products).slice(
+    0,
+    4
+  );
+  const frequentProducts = products.filter((p) =>
+    effectiveFrequentIds.includes(p.id)
+  );
+  const addableProducts = products.filter(
+    (p) => !effectiveFrequentIds.includes(p.id)
+  );
 
   const toggleFrequentItem = (id: number) => {
-    setFrequentIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setFrequentIds((prev) => {
+      const base = prev.length > 0 ? prev : products.slice(0, 6).map((p) => p.id);
+      const next = base.includes(id)
+        ? base.filter((x) => x !== id)
+        : [...base, id];
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('zabilo_quickbuy_ids_v1', JSON.stringify(next));
+        } catch {
+          // Ignore quota error
+        }
+      }
+      return next;
+    });
   };
 
   return (

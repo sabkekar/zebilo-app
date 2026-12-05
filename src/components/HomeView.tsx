@@ -32,7 +32,7 @@ interface HomeViewProps {
   banners: AppPromoBanner[];
   cartQuantities: Record<number, number>;
   favoriteIds: Set<number>;
-  catalogSource: 'wordpress' | 'demo' | 'demo-fallback';
+  catalogSource: 'wordpress' | 'unconfigured' | 'error';
   isSyncing: boolean;
   onSyncCatalog: () => void;
   onOpenSearch: (initialQuery?: string, categoryId?: string) => void;
@@ -42,17 +42,16 @@ interface HomeViewProps {
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
   onOpenNotifications: () => void;
-  onOpenWpSettings: () => void;
 }
 
 const FALLBACK_BANNER: AppPromoBanner = {
   id: 'default',
-  title: 'تخفیف ویژه امروز',
-  highlight: 'تا ۳۰٪ تخفیف',
-  subtitle: 'میوه و صیفی‌جات تازه مزرعه',
-  ctaText: 'مشاهده',
+  title: 'فروشگاه اینترنتی زبیلو',
+  highlight: 'خرید آنلاین سریع',
+  subtitle: 'محصولات منتخب فروشگاه با ارسال مستقیم',
+  ctaText: 'مشاهده محصولات',
   imageUrl: '/src/assets/images/hero_veggie_basket_1796286039427.jpg',
-  targetCategoryId: 'fruits',
+  targetCategoryId: '',
 };
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -72,14 +71,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleFavorite,
   onOpenCart,
   onOpenNotifications,
-  onOpenWpSettings,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [bannerImgFailed, setBannerImgFailed] = useState(false);
 
-  const firstName = userName.split(' ')[0] || 'احمد';
+  const firstName = userName.split(' ')[0] || 'کاربر';
 
   const visibleProducts =
     activeCategory === 'all'
@@ -121,16 +119,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onOpenWpSettings}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DCEADF] bg-white text-xs font-semibold text-[#0F7B33] hover:bg-[#EFF7F1] transition whitespace-nowrap"
-          >
-            <span>
-              {catalogSource === 'wordpress' ? 'متصل به وردپرس' : 'حالت دمو / اتصال وردپرس'}
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={onSyncCatalog}
             aria-label="بروزرسانی محصولات از سرور"
             title="بروزرسانی محصولات"
@@ -146,9 +134,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
           >
             <Bell className="w-5 h-5" />
-            <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#0F7B33] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-              {toPersianDigits(2)}
-            </span>
           </button>
 
           <div className="md:hidden">
@@ -183,8 +168,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => onOpenSearch('شیر')}
-          aria-label="جستجوی سریع شیر"
+          onClick={() => onOpenSearch(searchInput.trim())}
+          aria-label="باز کردن صفحه جستجو"
           className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
         >
           <Mic className="w-5 h-5" />
@@ -193,11 +178,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* Horizontal Category Strip */}
       <section aria-label="دسته‌بندی‌های سریع">
-        <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
+        <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar pb-1">
           <button
             type="button"
             onClick={() => setActiveCategory('all')}
-            className="flex flex-col items-center gap-1.5 shrink-0 min-w-[66px]"
+            className="flex flex-col items-center gap-1.5 shrink-0 w-[82px]"
           >
             <div
               className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
@@ -209,7 +194,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <ShoppingBasket className="w-7 h-7 text-[#0F7B33]" />
             </div>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+              className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 ${
                 activeCategory === 'all'
                   ? 'bg-[#0F7B33] text-white'
                   : 'text-slate-700'
@@ -226,7 +211,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 key={cat.id}
                 type="button"
                 onClick={() => setActiveCategory(isActive ? 'all' : cat.id)}
-                className="flex flex-col items-center gap-1.5 shrink-0 min-w-[66px]"
+                className="flex flex-col items-center gap-1.5 shrink-0 w-[82px]"
               >
                 <div
                   className={`w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition ${
@@ -243,7 +228,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   />
                 </div>
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+                  className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 break-words ${
                     isActive ? 'bg-[#0F7B33] text-white' : 'text-slate-700'
                   }`}
                 >
@@ -329,6 +314,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
+        {visibleProducts.length === 0 ? (
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
+            <p className="text-sm font-bold text-slate-800">
+              {isSyncing
+                ? 'در حال دریافت محصولات از فروشگاه وردپرس...'
+                : catalogSource === 'wordpress'
+                  ? 'محصولی در این دسته‌بندی یافت نشد.'
+                  : 'محصولات فروشگاه بارگذاری نشدند.'}
+            </p>
+            {!isSyncing && catalogSource !== 'wordpress' && (
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onSyncCatalog}
+                  className="px-4 py-2 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
+                >
+                  تلاش مجدد برای دریافت محصولات
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
           {visibleProducts.map((product) => {
             const qty = cartQuantities[product.id] || 0;
@@ -449,6 +456,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             );
           })}
         </div>
+        )}
       </section>
     </div>
   );

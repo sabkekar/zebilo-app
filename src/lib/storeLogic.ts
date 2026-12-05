@@ -168,6 +168,8 @@ export interface WordPressConfigStatus {
   consumerKeyMasked: string;
   hasSecret: boolean;
   mode: 'live' | 'demo';
+  connectedByDefault?: boolean;
+  pluginDetected?: boolean;
   lastSyncAt?: string;
   lastError?: string;
 }
@@ -472,6 +474,15 @@ export interface WooProductRaw {
   attributes?: Array<{ name: string; options?: string[] }>;
 }
 
+export function sanitizeSafeAssetUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 export function stripHtml(html: string | undefined): string {
   if (!html) return '';
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -490,7 +501,7 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
   const findAttr = (keyword: string, fallback: string) =>
     wc.attributes?.find((a) => a.name.includes(keyword))?.options?.[0] ?? fallback;
   const gallery = (wc.images || [])
-    .map((img) => img?.src)
+    .map((img) => sanitizeSafeAssetUrl(img?.src))
     .filter((src): src is string => Boolean(src));
 
   return {
@@ -522,6 +533,76 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
       origin: findAttr('کشور', 'ایران'),
       expiry: findAttr('انقضا', 'تازه‌تولید'),
       storage: findAttr('نگهداری', 'در جای خشک و خنک'),
+    },
+    isRecommended: true,
+  };
+}
+
+export interface WooStoreProductRaw {
+  id: number;
+  name: string;
+  slug?: string;
+  short_description?: string;
+  description?: string;
+  is_in_stock?: boolean;
+  average_rating?: string;
+  review_count?: number;
+  prices?: {
+    price?: string;
+    regular_price?: string;
+    sale_price?: string;
+    currency_minor_unit?: number;
+  };
+  images?: Array<{ src?: string; alt?: string }>;
+  categories?: Array<{ id: number; name: string; slug?: string }>;
+}
+
+export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProduct {
+  const minorUnit = wc.prices?.currency_minor_unit ?? 0;
+  const divisor = minorUnit > 0 ? Math.pow(10, minorUnit) : 1;
+  const rawSale = Number(wc.prices?.sale_price || wc.prices?.price || 0) / divisor;
+  const rawRegular = Number(wc.prices?.regular_price || rawSale) / divisor;
+  const price = rawSale > 0 ? Math.round(rawSale) : Math.round(rawRegular);
+  const regular = Math.round(rawRegular);
+  const hasDiscount = regular > price && price > 0;
+  const discountPercent = hasDiscount
+    ? Math.round(((regular - price) / regular) * 100)
+    : undefined;
+
+  const primaryCat = wc.categories?.[0];
+  const gallery = (wc.images || [])
+    .map((img) => sanitizeSafeAssetUrl(img?.src))
+    .filter((src): src is string => Boolean(src));
+
+  return {
+    id: wc.id,
+    wpProductId: wc.id,
+    name: wc.name,
+    subtitle: 'بسته‌بندی استاندارد',
+    categoryId: primaryCat?.slug || String(primaryCat?.id || 'store'),
+    categoryName: primaryCat?.name || 'فروشگاه',
+    price,
+    originalPrice: hasDiscount ? regular : undefined,
+    discountPercent,
+    rating: Number(wc.average_rating || 4.8) || 4.8,
+    reviewCount: wc.review_count || 18,
+    salesCount: 45,
+    inStock: wc.is_in_stock !== false,
+    stockQuantity: wc.is_in_stock === false ? 0 : 25,
+    image: gallery[0],
+    images: gallery,
+    visualKey: primaryCat?.slug || 'store',
+    description:
+      stripHtml(wc.description) ||
+      stripHtml(wc.short_description) ||
+      'محصول تازه و باکیفیت تامین‌شده مستقیم از فروشگاه زبیلو.',
+    specs: {
+      brand: 'زبیلو',
+      productType: primaryCat?.name || 'کالای فروشگاه',
+      weight: 'استاندارد',
+      origin: 'ایران',
+      expiry: 'تازه',
+      storage: 'در جای خشک و خنک',
     },
     isRecommended: true,
   };
@@ -600,7 +681,7 @@ export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCat
     productCount: wc.count ?? 0,
     wpCategoryId: wc.id,
     visualKey: inferCategoryVisualKey(wc.slug || '', wc.name || '', idx),
-    image: wc.image?.src || undefined,
+    image: sanitizeSafeAssetUrl(wc.image?.src),
   };
 }
 

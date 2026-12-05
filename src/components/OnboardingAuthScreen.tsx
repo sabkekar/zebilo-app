@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Delete,
@@ -6,7 +6,6 @@ import {
   Pencil,
   Phone,
   ShieldCheck,
-  User,
 } from 'lucide-react';
 import {
   formatIranPhoneDisplay,
@@ -27,21 +26,21 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 }) => {
   const [phase, setPhase] = useState<'splash' | 'auth' | 'otp'>('splash');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
-  const [phoneInput, setPhoneInput] = useState('09121234567');
-  const [fullName, setFullName] = useState('احمد رضایی');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [fullName, setFullName] = useState('');
   const [phoneError, setPhoneError] = useState('');
-  const [otpDigits, setOtpDigits] = useState<string[]>(['1', '2', '3', '4', '5', '6']);
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpError, setOtpError] = useState('');
   const [otpNotice, setOtpNotice] = useState('');
-  const [isDemoOtp, setIsDemoOtp] = useState(true);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState(105);
+  const [secondsLeft, setSecondsLeft] = useState(120);
   const [helpOpen, setHelpOpen] = useState(false);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
     if (phase !== 'splash') return;
-    const timer = window.setTimeout(() => setPhase('auth'), 1300);
+    const timer = window.setTimeout(() => setPhase('auth'), 900);
     return () => window.clearTimeout(timer);
   }, [phase]);
 
@@ -60,25 +59,20 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     try {
       const res = await sendOtpCode(phoneInput);
       if (!res.ok) {
-        setPhoneError(res.message || 'خطا در ارسال کد تایید.');
-        setIsSendingOtp(false);
+        setPhoneError(res.message || 'خطا در ارسال پیامک کد تایید.');
         return false;
       }
-      const demoMode = Boolean(res.demo);
-      setIsDemoOtp(demoMode);
-      setOtpNotice(res.message);
-      setOtpDigits(
-        demoMode ? ['1', '2', '3', '4', '5', '6'] : ['', '', '', '', '', '']
+      setOtpNotice(
+        res.message || 'کد تایید ۶ رقمی از طریق سامانه پیامکی برای شما ارسال شد.'
       );
-      setSecondsLeft(105);
+      setOtpDigits(['', '', '', '', '', '']);
+      setSecondsLeft(120);
       setPhase('otp');
+      window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
       return true;
     } catch {
-      setIsDemoOtp(true);
-      setOtpDigits(['1', '2', '3', '4', '5', '6']);
-      setSecondsLeft(105);
-      setPhase('otp');
-      return true;
+      setPhoneError('خطا در برقراری ارتباط با سرویس پیامکی. لطفاً دوباره تلاش کنید.');
+      return false;
     } finally {
       setIsSendingOtp(false);
     }
@@ -86,6 +80,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
   const handleSubmitPhone = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authTab === 'register' && fullName.trim().length < 2) {
+      setPhoneError('لطفاً نام و نام خانوادگی خود را وارد کنید.');
+      return;
+    }
     if (!isValidIranPhone(phoneInput)) {
       setPhoneError('لطفاً یک شماره موبایل معتبر ۱۱ رقمی (مانند ۰۹۱۲۱۲۳۴۵۶۷) وارد کنید.');
       return;
@@ -96,7 +94,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const handleVerifyOtp = async () => {
     const code = otpDigits.join('');
     if (code.length < 6) {
-      setOtpError('لطفاً هر ۶ رقم کد تایید را وارد کنید.');
+      setOtpError('لطفاً هر ۶ رقم کد پیامک‌شده را وارد کنید.');
       return;
     }
     setOtpError('');
@@ -108,14 +106,38 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
         return;
       }
       const resolvedName =
-        res.customer?.name?.trim() ||
-        (authTab === 'register' && fullName.trim() ? fullName.trim() : 'احمد رضایی');
+        res.customer?.name?.trim() || fullName.trim() || 'کاربر زبیلو';
       onAuthenticated({
         name: resolvedName,
         phone: res.customer?.phone || normalizeIranPhone(phoneInput),
       });
+    } catch {
+      setOtpError('ارتباط با سرور برای تایید کد برقرار نشد.');
     } finally {
       setIsVerifyingOtp(false);
+    }
+  };
+
+  const handleOtpInputChange = (idx: number, rawVal: string) => {
+    const clean = toEnglishDigits(rawVal).replace(/\D/g, '');
+    setOtpError('');
+    if (clean.length > 1) {
+      const chars = clean.slice(0, 6).split('');
+      const next = ['', '', '', '', '', ''];
+      chars.forEach((ch, i) => {
+        next[i] = ch;
+      });
+      setOtpDigits(next);
+      const focusIdx = Math.min(chars.length, 5);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const val = clean.slice(-1);
+    const next = [...otpDigits];
+    next[idx] = val;
+    setOtpDigits(next);
+    if (val && idx < 5) {
+      otpRefs.current[idx + 1]?.focus();
     }
   };
 
@@ -166,7 +188,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
           <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
           <span className="w-2.5 h-2.5 rounded-full bg-[#D8E9DD]" />
           <span className="w-2.5 h-2.5 rounded-full bg-[#D8E9DD]" />
-          <span className="w-2.5 h-2.5 rounded-full bg-[#D8E9DD]" />
         </div>
       </div>
     );
@@ -180,7 +201,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
           {phase === 'otp' ? (
             <button
               type="button"
-              onClick={() => setPhase('auth')}
+              onClick={() => {
+                setOtpError('');
+                setPhase('auth');
+              }}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F7B33] hover:text-[#0A5F26] min-h-[44px]"
             >
               <ArrowRight className="w-4 h-4" />
@@ -194,24 +218,15 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F7B33] hover:text-[#0A5F26] min-h-[44px]"
             >
               <Headphones className="w-4 h-4" />
-              <span>نیاز به راهنما دارید؟</span>
+              <span>راهنمای ورود</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() =>
-              onAuthenticated({ name: 'احمد رضایی', phone: '09121234567' })
-            }
-            className="text-xs font-medium text-slate-500 hover:text-[#0F7B33] min-h-[44px] px-2"
-          >
-            ورود مهمان
-          </button>
+          <span />
         </div>
 
-        {helpOpen && (
+        {helpOpen && phase === 'auth' && (
           <div className="mx-5 mb-3 rounded-2xl bg-[#EFF7F1] p-3 text-xs text-[#18522B] leading-6">
-            برای ورود آزمایشی، شماره پیش‌فرض ۰۹۱۲۱۲۳۴۵۶۷ و کد ۶ رقمی ۱۲۳۴۵۶ آماده است. همچنین می‌توانید با هر شماره موبایل ایران وارد شوید.
+            شماره موبایل ۱۱ رقمی خود را با ۰۹ وارد کنید. کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس برای شما ارسال می‌شود.
           </div>
         )}
 
@@ -226,7 +241,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               <div className="grid grid-cols-2 border-b border-slate-200 mb-6">
                 <button
                   type="button"
-                  onClick={() => setAuthTab('login')}
+                  onClick={() => {
+                    setAuthTab('login');
+                    setPhoneError('');
+                  }}
                   className={`py-3 text-sm font-bold border-b-2 transition ${
                     authTab === 'login'
                       ? 'border-[#0F7B33] text-[#0F7B33]'
@@ -237,7 +255,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthTab('register')}
+                  onClick={() => {
+                    setAuthTab('register');
+                    setPhoneError('');
+                  }}
                   className={`py-3 text-sm font-bold border-b-2 transition ${
                     authTab === 'register'
                       ? 'border-[#0F7B33] text-[#0F7B33]'
@@ -251,11 +272,11 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               <div className="text-center mb-5">
                 <h1 className="text-lg font-extrabold text-slate-900">
                   {authTab === 'login'
-                    ? 'ورود یا ثبت‌نام با موبایل'
+                    ? 'ورود با شماره موبایل'
                     : 'ساخت حساب کاربری زبیلو'}
                 </h1>
                 <p className="text-xs text-slate-500 mt-1">
-                  برای ادامه، شماره موبایل خود را وارد کنید.
+                  کد تایید از طریق پیامک برای شما ارسال خواهد شد.
                 </p>
               </div>
 
@@ -269,8 +290,11 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                       id="zabilo-name"
                       type="text"
                       value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="نام و نام خانوادگی (مثلاً احمد رضایی)"
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        setPhoneError('');
+                      }}
+                      placeholder="نام و نام خانوادگی"
                       className="w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm text-slate-900 focus:outline-none focus:border-[#0F7B33]"
                     />
                   </div>
@@ -296,7 +320,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                         setPhoneInput(e.target.value);
                         setPhoneError('');
                       }}
-                      placeholder="0912 123 4567"
+                      placeholder="09123456789"
                       className="flex-1 px-3 py-2 text-center text-sm font-medium text-slate-900 focus:outline-none tabular-nums"
                     />
                     <span className="px-2.5 text-sm font-semibold text-slate-600 border-l border-slate-200">
@@ -304,7 +328,12 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                     </span>
                   </div>
                   {phoneError && (
-                    <p className="text-xs text-red-600 mt-1.5 text-center">{phoneError}</p>
+                    <p
+                      role="alert"
+                      className="text-xs text-red-600 mt-2 text-center leading-5"
+                    >
+                      {phoneError}
+                    </p>
                   )}
                 </div>
 
@@ -313,54 +342,23 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                   disabled={isSendingOtp}
                   className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 active:scale-[0.99] transition"
                 >
-                  {isSendingOtp ? 'در حال ارسال کد تایید...' : 'ادامه'}
+                  {isSendingOtp ? 'در حال ارسال پیامک...' : 'دریافت کد تایید پیامکی'}
                 </button>
               </form>
 
-              <div className="flex items-center justify-center gap-2 text-xs text-slate-500 mt-4">
+              <div className="flex items-center justify-center gap-2 text-xs text-slate-500 mt-5">
                 <ShieldCheck className="w-4 h-4 text-[#0F7B33] shrink-0" />
-                <span>شماره موبایل شما محفوظ و محرمانه خواهد ماند.</span>
-              </div>
-
-              <div className="flex items-center gap-3 my-5">
-                <div className="h-px flex-1 bg-slate-200" />
-                <span className="text-xs text-slate-400">یا با حساب کاربری</span>
-                <div className="h-px flex-1 bg-slate-200" />
-              </div>
-
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAuthenticated({ name: 'احمد رضایی', phone: '09121234567' })
-                  }
-                  className="w-full h-11 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center gap-2.5 text-sm font-medium text-slate-800 transition"
-                >
-                  <User className="w-4 h-4 text-[#0F7B33]" />
-                  <span>ادامه با حساب کاربری</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAuthenticated({ name: 'احمد رضایی', phone: '09121234567' })
-                  }
-                  className="w-full h-11 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center gap-2.5 text-sm font-medium text-slate-800 transition"
-                >
-                  <span className="w-5 h-5 rounded-full bg-slate-100 text-[#0F7B33] font-bold text-xs flex items-center justify-center">
-                    G
-                  </span>
-                  <span>ادامه با گوگل</span>
-                </button>
+                <span>احراز هویت امن از طریق سامانه پیامکی</span>
               </div>
             </>
           ) : (
             <>
               <div className="text-center mb-5">
                 <h1 className="text-lg font-extrabold text-slate-900">
-                  کد تایید را وارد کنید
+                  کد تایید پیامکی را وارد کنید
                 </h1>
                 <p className="text-xs text-slate-500 mt-1">
-                  کد ۶ رقمی ارسال شده به شماره
+                  کد ۶ رقمی ارسال‌شده به شماره
                 </p>
                 <button
                   type="button"
@@ -379,17 +377,19 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 {otpDigits.map((digit, idx) => (
                   <input
                     key={idx}
+                    ref={(el) => {
+                      otpRefs.current[idx] = el;
+                    }}
                     type="text"
                     inputMode="numeric"
-                    maxLength={1}
+                    maxLength={6}
                     aria-label={`رقم ${toPersianDigits(idx + 1)} کد تایید`}
                     value={digit}
-                    onChange={(e) => {
-                      const val = toEnglishDigits(e.target.value).replace(/\D/g, '').slice(-1);
-                      const next = [...otpDigits];
-                      next[idx] = val;
-                      setOtpDigits(next);
-                      setOtpError('');
+                    onChange={(e) => handleOtpInputChange(idx, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Backspace' && !digit && idx > 0) {
+                        otpRefs.current[idx - 1]?.focus();
+                      }
                     }}
                     className={`h-12 text-center text-lg font-bold rounded-xl border bg-white focus:outline-none tabular-nums ${
                       digit
@@ -401,7 +401,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               </div>
 
               {otpError && (
-                <p className="text-xs text-red-600 text-center mb-3">{otpError}</p>
+                <p role="alert" className="text-xs text-red-600 text-center mb-3 leading-5">
+                  {otpError}
+                </p>
               )}
 
               <div className="text-center text-xs text-slate-500 mb-4 tabular-nums">
@@ -431,22 +433,17 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 {isVerifyingOtp ? 'در حال بررسی کد...' : 'تایید و ورود به زبیلو'}
               </button>
 
-              <div className="rounded-2xl bg-[#F3F8F4] p-3.5 flex items-center justify-between gap-3 mb-4">
-                <div className="text-xs leading-5">
-                  <p className="font-bold text-[#0F7B33]">
-                    {isDemoOtp ? 'کد آزمایشی آماده است' : 'پیامک تایید ارسال شد'}
-                  </p>
-                  <p className="text-slate-600">
-                    {otpNotice ||
-                      (isDemoOtp
-                        ? 'حالت آزمایشی فعال است. کد ۱۲۳۴۵۶ برای ورود آماده است.'
-                        : 'کد ۶ رقمی ارسال‌شده به شماره موبایل خود را وارد کنید.')}
-                  </p>
+              {otpNotice && (
+                <div className="rounded-2xl bg-[#F3F8F4] p-3.5 flex items-center justify-between gap-3 mb-4">
+                  <div className="text-xs leading-5">
+                    <p className="font-bold text-[#0F7B33]">پیامک تایید ارسال شد</p>
+                    <p className="text-slate-600">{otpNotice}</p>
+                  </div>
+                  <ShieldCheck className="w-7 h-7 text-[#0F7B33] shrink-0" />
                 </div>
-                <ShieldCheck className="w-8 h-8 text-[#0F7B33] shrink-0" />
-              </div>
+              )}
 
-              {/* Touch Keypad matching screenshot */}
+              {/* Touch Keypad */}
               <div dir="ltr" className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">
                 {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((num) => (
                   <button

@@ -4,17 +4,17 @@ import {
   Copy,
   Download,
   Globe,
-  KeyRound,
   RefreshCw,
   Server,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type { WordPressConfigStatus } from '../lib/storeLogic';
 import {
+  DEFAULT_WP_SITE_URL,
   getWpConfig,
   getWpPluginSnippet,
-  saveWpConfig,
   testWpConnection,
 } from '../lib/zabiloApi';
 
@@ -30,26 +30,18 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
   onSynced,
 }) => {
   const [config, setConfig] = useState<WordPressConfigStatus | null>(null);
-  const [siteUrl, setSiteUrl] = useState('');
-  const [consumerKey, setConsumerKey] = useState('');
-  const [consumerSecret, setConsumerSecret] = useState('');
-  const [mode, setMode] = useState<'live' | 'demo'>('demo');
   const [snippet, setSnippet] = useState('');
   const [showSnippet, setShowSnippet] = useState(false);
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setFeedback(null);
     getWpConfig()
-      .then((data) => {
-        setConfig(data);
-        setSiteUrl(data.siteUrl || '');
-        setConsumerKey(data.consumerKeyMasked || '');
-        setMode(data.mode);
-      })
+      .then((data) => setConfig(data))
       .catch(() => undefined);
 
     getWpPluginSnippet()
@@ -59,52 +51,34 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
 
   if (!open) return null;
 
+  const displaySiteUrl = config?.siteUrl || DEFAULT_WP_SITE_URL;
+
   const handleTest = async () => {
     setTesting(true);
     setFeedback(null);
     try {
-      const data = await testWpConnection({
-        siteUrl,
-        consumerKey: consumerKey.includes('••••') ? undefined : consumerKey,
-        consumerSecret: consumerSecret || undefined,
-      });
+      const data = await testWpConnection();
       setFeedback({ ok: data.ok, text: data.message });
     } catch {
-      setFeedback({ ok: false, text: 'خطا در تست ارتباط با سایت وردپرسی.' });
+      setFeedback({ ok: false, text: 'خطا در بررسی ارتباط با سایت وردپرسی.' });
     } finally {
       setTesting(false);
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
+  const handleResync = async () => {
+    setSyncing(true);
     setFeedback(null);
     try {
-      const data = await saveWpConfig({
-        mode,
-        siteUrl,
-        consumerKey,
-        consumerSecret,
-      });
-      if (!data.ok) {
-        setFeedback({ ok: false, text: data.message || 'ذخیره تنظیمات ناموفق بود.' });
-        setSaving(false);
-        return;
-      }
-      if (data.config) setConfig(data.config);
       await onSynced();
       setFeedback({
         ok: true,
-        text:
-          mode === 'live'
-            ? 'اتصال زنده به وردپرس ذخیره شد و محصولات و سفارش‌ها همگام‌سازی شدند.'
-            : 'حالت آزمایشی فعال شد و کاتالوگ فروشگاه بارگذاری گردید.',
+        text: 'اطلاعات محصولات، دسته‌بندی‌ها، بنرها و قوانین ارسال با موفقیت همگام‌سازی شدند.',
       });
     } catch {
-      setFeedback({ ok: false, text: 'خطا در ذخیره تنظیمات.' });
+      setFeedback({ ok: false, text: 'خطا در همگام‌سازی مجدد فروشگاه.' });
     } finally {
-      setSaving(false);
+      setSyncing(false);
     }
   };
 
@@ -138,10 +112,10 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-extrabold text-slate-900">
-                اتصال اپلیکیشن به وردپرس و ووکامرس
+                وضعیت اتصال خودکار فروشگاه و افزونه وردپرس
               </h2>
               <p className="text-xs text-slate-500">
-                دریافت محصولات از سایت و ثبت مستقیم سفارش‌ها در ووکامرس
+                اتصال پیش‌فرض و ایمن بدون نیاز به وارد کردن کلید توسط کاربر
               </p>
             </div>
           </div>
@@ -155,148 +129,81 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
           </button>
         </div>
 
-        {/* Mode Switch */}
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100">
-          <button
-            type="button"
-            onClick={() => setMode('demo')}
-            className={`py-2.5 rounded-xl text-xs font-bold transition ${
-              mode === 'demo'
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-500 hover:text-slate-800'
+        {/* Security & Default Connection Summary */}
+        <div className="rounded-2xl bg-[#EBF7EE] border border-[#CBE5D2] p-3.5 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F7B33]">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>اتصال خودکار و امن فعال است</span>
+          </div>
+          <p className="text-xs text-slate-700 leading-5">
+            اپلیکیشن به‌صورت پیش‌فرض و از طریق پل ارتباطی اختصاصی افزونه وردپرس متصل است و هیچ کلید مدیریتی ووکامرس (Consumer Key / Secret) داخل گوشی ذخیره نمی‌شود.
+          </p>
+          <div className="flex items-center justify-between gap-2 bg-white/80 rounded-xl px-3 py-2 border border-[#D9EDE0]">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Globe className="w-3.5 h-3.5 text-[#0F7B33]" />
+              <span>سرور فروشگاه:</span>
+            </span>
+            <span dir="ltr" className="text-xs font-mono font-bold text-[#0F7B33]">
+              {displaySiteUrl}
+            </span>
+          </div>
+        </div>
+
+        {feedback && (
+          <div
+            className={`rounded-2xl p-3 text-xs flex items-start gap-2 ${
+              feedback.ok
+                ? 'bg-[#EBF7EE] text-[#0F7B33]'
+                : 'bg-rose-50 text-rose-700'
             }`}
           >
-            حالت دمو (فروشگاه پیش‌فرض)
+            {feedback.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-5">{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={testing}
+            onClick={handleTest}
+            className="px-4 h-11 rounded-xl border border-[#0F7B33] text-[#0F7B33] text-xs font-bold hover:bg-[#EFF7F1] disabled:opacity-50"
+          >
+            {testing ? 'در حال بررسی...' : 'بررسی وضعیت اتصال'}
           </button>
           <button
             type="button"
-            onClick={() => setMode('live')}
-            className={`py-2.5 rounded-xl text-xs font-bold transition ${
-              mode === 'live'
-                ? 'bg-[#0F7B33] text-white shadow-2xs'
-                : 'text-slate-500 hover:text-slate-800'
-            }`}
+            disabled={syncing}
+            onClick={handleResync}
+            className="flex-1 h-11 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] disabled:opacity-50"
           >
-            اتصال زنده به سایت وردپرسی
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+            <span>همگام‌سازی مجدد فروشگاه</span>
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="space-y-3">
-          <div>
-            <label
-              htmlFor="wp-site-url"
-              className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1"
-            >
-              <Globe className="w-3.5 h-3.5 text-[#0F7B33]" />
-              <span>آدرس سایت وردپرسی (دارای ووکامرس)</span>
-            </label>
-            <input
-              id="wp-site-url"
-              type="url"
-              dir="ltr"
-              value={siteUrl}
-              onChange={(e) => setSiteUrl(e.target.value)}
-              placeholder="https://yourstore.ir"
-              className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-[#0F7B33]"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="wc-ck"
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#0F7B33]" />
-                <span>Consumer Key</span>
-              </label>
-              <input
-                id="wc-ck"
-                type="text"
-                dir="ltr"
-                value={consumerKey}
-                onChange={(e) => setConsumerKey(e.target.value)}
-                placeholder="ck_xxxxxxxxxxxxxxxx"
-                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-xs font-mono focus:outline-none focus:border-[#0F7B33]"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="wc-cs"
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#0F7B33]" />
-                <span>Consumer Secret</span>
-              </label>
-              <input
-                id="wc-cs"
-                type="password"
-                dir="ltr"
-                value={consumerSecret}
-                onChange={(e) => setConsumerSecret(e.target.value)}
-                placeholder={config?.hasSecret ? '•••••••• (ذخیره شده)' : 'cs_xxxxxxxxxxxxxxxx'}
-                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-xs font-mono focus:outline-none focus:border-[#0F7B33]"
-              />
-            </div>
-          </div>
-
-          {feedback && (
-            <div
-              className={`rounded-2xl p-3 text-xs flex items-start gap-2 ${
-                feedback.ok
-                  ? 'bg-[#EBF7EE] text-[#0F7B33]'
-                  : 'bg-rose-50 text-rose-700'
-              }`}
-            >
-              {feedback.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              ) : (
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-              )}
-              <span className="leading-5">{feedback.text}</span>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              disabled={testing}
-              onClick={handleTest}
-              className="px-4 h-11 rounded-xl border border-[#0F7B33] text-[#0F7B33] text-xs font-bold hover:bg-[#EFF7F1] disabled:opacity-50"
-            >
-              {testing ? 'در حال تست...' : 'تست اتصال به ووکامرس'}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex-1 h-11 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${saving ? 'animate-spin' : ''}`} />
-              <span>ذخیره و همگام‌سازی فروشگاه</span>
-            </button>
-          </div>
-        </form>
-
-        {/* Guide & Companion Plugin */}
+        {/* Companion Plugin Download */}
         <div className="rounded-2xl bg-[#F7FAF8] border border-slate-200/80 p-3.5 space-y-2.5 text-xs text-slate-600 leading-5">
           <p className="font-bold text-slate-900">
-            راهنمای دریافت کلید REST API و نصب افزونه اختصاصی وردپرس:
+            افزونه اختصاصی وردپرس زبیلو (نسخه ۱.۲.۰ - بدون نیاز به کلید API ووکامرس):
           </p>
           <p>
-            ۱. در پیشخوان وردپرس: <strong>ووکامرس ← پیکربندی ← پیشرفته ← REST API</strong>{' '}
-            کلید <strong>Read/Write</strong> بسازید و در بالا وارد کنید.
-          </p>
-          <p>
-            ۲. برای مدیریت <strong>بنرهای اپ، قوانین زمان تحویل، ارسال پیامک با فراز اس‌ام‌اس و رفع CORS</strong>، فایل افزونه{' '}
+            با نصب و فعال‌سازی فایل{' '}
             <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
               zabilo-wp-bridge.php
             </code>{' '}
-            را دانلود و در پوشه{' '}
-            <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
+            در پوشه{' '}
+            <code
+              dir="ltr"
+              className="inline-block px-1.5 py-0.5 rounded bg-white border border-slate-200"
+            >
               wp-content/plugins/zabilo-wp-bridge/
             </code>{' '}
-            قرار داده و فعال کنید.
+            تمام امکانات شامل کاتالوگ محصولات، کد تخفیف، ثبت و پیگیری سفارش با توکن پیامکی، بنرها، قوانین ارسال و فراز اس‌ام‌اس به‌صورت خودکار و ایمن فعال می‌شوند.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">

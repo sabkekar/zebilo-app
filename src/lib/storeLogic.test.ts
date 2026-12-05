@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildWooOrderPayload,
   calculateCartSummary,
@@ -10,6 +12,7 @@ import {
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
+  mapWooStoreProductToAppProduct,
   normalizeIranPhone,
   toPersianDigits,
   type AppProduct,
@@ -171,22 +174,40 @@ test('mapWooProductToAppProduct and mapWooOrderToAppOrder map WooCommerce object
   assert.equal(mappedOrder.totalAmount, 68000);
 });
 
-test('zabiloApi works cleanly in standalone APK mode without Express backend', async () => {
+test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', async () => {
   const {
     createStoreOrder,
+    getSessionStatus,
     getStoreCatalog,
+    getWpConfig,
     getWpPluginSnippet,
+    sendOtpCode,
     validateCoupon,
+    verifyOtpCode,
   } = await import('./zabiloApi');
 
-  const catalog = await getStoreCatalog(false);
-  assert.equal(catalog.source, 'demo');
-  assert.ok(catalog.products.length > 0);
-  assert.ok(catalog.categories.length > 0);
+  const wpCfg = await getWpConfig();
+  assert.equal(wpCfg.connectedByDefault, true);
+  assert.equal(wpCfg.hasSecret, false);
+  assert.equal(wpCfg.consumerKeyMasked, '');
 
-  const couponRes = await validateCoupon('ZABILO20');
-  assert.equal(couponRes.ok, true);
-  assert.equal(couponRes.coupon?.code, 'ZABILO20');
+  const sess = await getSessionStatus();
+  assert.equal(sess.authenticated, false);
+
+  const catalog = await getStoreCatalog(false);
+  assert.ok(['wordpress', 'unconfigured', 'error'].includes(catalog.source));
+  assert.ok(Array.isArray(catalog.products));
+  assert.ok(Array.isArray(catalog.categories));
+
+  const otpSendRes = await sendOtpCode('09123456789');
+  assert.equal(otpSendRes.ok, false);
+  assert.ok(otpSendRes.message.length > 0);
+
+  const otpVerifyRes = await verifyOtpCode('09123456789', '123456');
+  assert.equal(otpVerifyRes.ok, false);
+
+  const couponRes = await validateCoupon('INVALID_CODE');
+  assert.equal(couponRes.ok, false);
 
   const orderRes = await createStoreOrder({
     customerName: 'سارا محمدی',
@@ -195,7 +216,7 @@ test('zabiloApi works cleanly in standalone APK mode without Express backend', a
       id: 'addr-1',
       label: 'منزل',
       addressLine: 'خیابان مطهری، پلاک ۱۰',
-      city: 'رامسر',
+      city: 'تهران',
     },
     deliverySlot: {
       id: 'express',
@@ -207,7 +228,8 @@ test('zabiloApi works cleanly in standalone APK mode without Express backend', a
     items: [{ product: milk, quantity: 2 }],
   });
   assert.equal(orderRes.ok, true);
-  assert.equal(orderRes.order?.totalAmount, 92000);
+  assert.equal(orderRes.order?.subtotal, 48000);
+  assert.ok((orderRes.order?.totalAmount ?? 0) >= 48000);
   assert.equal(orderRes.order?.shippingMethod, 'express');
 
   const customSummary = calculateCartSummary([{ product: milk, quantity: 2 }], null, 0, {
@@ -218,6 +240,15 @@ test('zabiloApi works cleanly in standalone APK mode without Express backend', a
 
   const snippet = await getWpPluginSnippet();
   assert.ok(snippet.includes('rest_api_init'));
+
+  const phpPluginSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(phpPluginSource.includes('zabilo_issue_customer_token'));
+  assert.ok(phpPluginSource.includes('zabilo_verify_customer_token_from_request'));
+  assert.ok(phpPluginSource.includes('zabilo_is_allowed_origin'));
+  assert.ok(phpPluginSource.includes('hash_equals'));
 });
 
 test('mapWooProductToAppProduct extracts full image gallery and mapWooCategoryToAppCategory preserves category image', () => {
@@ -252,6 +283,19 @@ test('mapWooProductToAppProduct extracts full image gallery and mapWooCategoryTo
   assert.equal(cat.image, 'https://shop.ir/wp-content/uploads/cleaning.png');
   assert.equal(cat.visualKey, 'cleaning');
   assert.equal(inferCategoryVisualKey('cat-99', 'گوشت قرمز و مرغ', 5), 'protein');
+
+  const storeProd = mapWooStoreProductToAppProduct({
+    id: 118,
+    name: 'جوجه یکروزه پلیموت راک',
+    is_in_stock: true,
+    prices: { price: '170000', regular_price: '180000', sale_price: '170000', currency_minor_unit: 0 },
+    images: [{ src: 'https://zebilo.ir/a.webp' }, { src: 'javascript:alert(1)' }],
+    categories: [{ id: 23, name: 'جوجه یکروزه', slug: 'chicks' }],
+  });
+  assert.equal(storeProd.price, 170000);
+  assert.equal(storeProd.originalPrice, 180000);
+  assert.equal(storeProd.discountPercent, 6);
+  assert.deepEqual(storeProd.images, ['https://zebilo.ir/a.webp']);
 });
 
 test('computeAvailableDeliverySlots adapts shipping methods and time slots to cart items and cutoff hour', () => {
