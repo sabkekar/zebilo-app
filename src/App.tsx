@@ -19,7 +19,6 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { ProfileView } from './components/ProfileView';
 import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
-import { WordPressSyncModal } from './components/WordPressSyncModal';
 import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
 import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -135,7 +134,6 @@ export default function App() {
     return [];
   });
 
-  const [wpModalOpen, setWpModalOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   useEffect(() => {
@@ -528,13 +526,11 @@ export default function App() {
             favoritesCount={favoriteIds.size}
             addresses={addresses}
             cartUnits={cartSummary.totalUnits}
-            catalogSource={catalogSource}
             onOpenCart={() => navigateTo('cart')}
             onOpenOrdersWithFilter={(status) => {
               setOrdersFilter(status);
               navigateTo('orders');
             }}
-            onOpenWpSettings={() => setWpModalOpen(true)}
             onOpenNotifications={() => setNotificationsOpen(true)}
             onUpdateUserName={(name) => {
               setUserName(name);
@@ -609,15 +605,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* WordPress / WooCommerce Sync Settings Modal */}
-      <WordPressSyncModal
-        open={wpModalOpen}
-        onClose={() => setWpModalOpen(false)}
-        onSynced={async () => {
-          await loadCatalogAndOrders(true);
-        }}
-      />
     </div>
   );
 }

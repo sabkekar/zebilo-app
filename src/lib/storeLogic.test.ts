@@ -14,6 +14,7 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  sanitizeIranMobileLocalInput,
   toPersianDigits,
   type AppProduct,
   type CouponInfo,
@@ -62,9 +63,16 @@ test('toPersianDigits and formatToman format numbers cleanly', () => {
   assert.equal(formatToman(24000), '۲۴,۰۰۰ تومان');
 });
 
-test('Iranian phone normalization and validation handle +98 and Persian digits', () => {
+test('Iranian phone normalization, local sanitization, and validation handle +98, leading 0, and length cap', () => {
+  assert.equal(sanitizeIranMobileLocalInput('0'), '');
+  assert.equal(sanitizeIranMobileLocalInput('0009123456789'), '9123456789');
+  assert.equal(sanitizeIranMobileLocalInput('۰۹۱۲۱۲۳۴۵۶۷۸۹'), '9121234567');
+  assert.equal(sanitizeIranMobileLocalInput('+989123456789'), '9123456789');
+  assert.equal(sanitizeIranMobileLocalInput('00989123456789'), '9123456789');
+  assert.equal(normalizeIranPhone('9121234567'), '09121234567');
   assert.equal(normalizeIranPhone('۰۹۱۲ ۱۲۳ ۴۵۶۷'), '09121234567');
   assert.equal(normalizeIranPhone('+989121234567'), '09121234567');
+  assert.equal(isValidIranPhone('9121234567'), true);
   assert.equal(isValidIranPhone('09121234567'), true);
   assert.equal(isValidIranPhone('۰۹۱۲۱۲۳۴۵۶۷'), true);
   assert.equal(isValidIranPhone('12345'), false);
@@ -249,6 +257,12 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   assert.ok(phpPluginSource.includes('zabilo_verify_customer_token_from_request'));
   assert.ok(phpPluginSource.includes('zabilo_is_allowed_origin'));
   assert.ok(phpPluginSource.includes('hash_equals'));
+  assert.ok(phpPluginSource.includes('https://api.iranpayamak.com/ws/v1/sms/pattern'));
+  assert.ok(phpPluginSource.includes("'Api-Key'"));
+  assert.ok(phpPluginSource.includes("'attributes'"));
+  assert.ok(phpPluginSource.includes("'line_number'"));
+  assert.ok(phpPluginSource.includes("'number_format' => 'english'"));
+  assert.equal(phpPluginSource.includes('api2.ippanel.com'), false);
 });
 
 test('mapWooProductToAppProduct extracts full image gallery and mapWooCategoryToAppCategory preserves category image', () => {

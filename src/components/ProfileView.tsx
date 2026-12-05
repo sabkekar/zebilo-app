@@ -13,16 +13,14 @@ import {
   LogOut,
   MapPin,
   Pencil,
-  Server,
   ShoppingBasket,
-  Smartphone,
   Tag,
   Truck,
   User,
   UserPlus,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { AndroidApkModal } from './AndroidApkModal';
+import { isNativeCapacitorRuntime } from '../lib/zabiloApi';
 import {
   formatIranPhoneDisplay,
   toPersianDigits,
@@ -39,10 +37,8 @@ interface ProfileViewProps {
   favoritesCount: number;
   addresses: DeliveryAddress[];
   cartUnits: number;
-  catalogSource: 'wordpress' | 'unconfigured' | 'error';
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
-  onOpenWpSettings: () => void;
   onOpenNotifications: () => void;
   onUpdateUserName: (newName: string) => void;
   onLogout: () => void;
@@ -55,10 +51,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   favoritesCount,
   addresses,
   cartUnits,
-  catalogSource,
   onOpenCart,
   onOpenOrdersWithFilter,
-  onOpenWpSettings,
   onOpenNotifications,
   onUpdateUserName,
   onLogout,
@@ -68,7 +62,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [nameDraft, setNameDraft] = useState(userName);
   const [infoModal, setInfoModal] = useState<{ title: string; body: string } | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
-  const [apkModalOpen, setApkModalOpen] = useState(false);
 
   const processingCount = orders.filter((o) => o.status === 'processing').length;
   const shippingCount = orders.filter((o) => o.status === 'shipping').length;
@@ -308,50 +301,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* Menu List Card */}
       <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100">
-        {/* WordPress Integration Row */}
-        <button
-          type="button"
-          onClick={onOpenWpSettings}
-          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7FBF8] transition"
-        >
-          <div className="flex items-center gap-3">
-            <Server className="w-5 h-5 text-[#0F7B33]" />
-            <div className="text-right">
-              <p className="text-sm font-bold text-slate-900">
-                وضعیت اتصال فروشگاه و افزونه وردپرس
-              </p>
-              <p className="text-[11px] text-[#0F7B33]">
-                {catalogSource === 'wordpress'
-                  ? 'متصل خودکار و ایمن به فروشگاه زبیلو'
-                  : 'بررسی وضعیت اتصال و دانلود افزونه پل وردپرس'}
-              </p>
-            </div>
-          </div>
-          <ChevronLeft className="w-4 h-4 text-slate-400" />
-        </button>
-
-        {/* Android APK Export Row */}
-        <button
-          type="button"
-          onClick={() => setApkModalOpen(true)}
-          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F7FBF8] transition"
-        >
-          <div className="flex items-center gap-3">
-            <Smartphone className="w-5 h-5 text-[#0F7B33]" />
-            <div className="text-right">
-              <p className="text-sm font-bold text-slate-900">
-                دریافت خروجی APK اندروید
-              </p>
-              <p className="text-[11px] text-slate-500">
-                فایل‌های Capacitor، GitHub Actions و راهنمای ساخت .apk
-              </p>
-            </div>
-          </div>
-          <ChevronLeft className="w-4 h-4 text-slate-400" />
-        </button>
-
         {/* Android PWA Install Row */}
-        {!isInstalled && (
+        {!isInstalled && !isNativeCapacitorRuntime() && (
           <button
             type="button"
             onClick={() => {
@@ -516,11 +467,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
       )}
-
-      <AndroidApkModal
-        open={apkModalOpen}
-        onClose={() => setApkModalOpen(false)}
-      />
     </div>
   );
 };

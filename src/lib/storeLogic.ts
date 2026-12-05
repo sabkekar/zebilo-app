@@ -199,6 +199,17 @@ export function formatNumericFa(amount: number): string {
   return toPersianDigits(safe.toLocaleString('en-US'));
 }
 
+export function sanitizeIranMobileLocalInput(raw: string): string {
+  let digits = toEnglishDigits(raw).replace(/\D/g, '');
+  if (digits.startsWith('0098')) {
+    digits = digits.slice(4);
+  } else if (digits.startsWith('98') && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  digits = digits.replace(/^0+/, '');
+  return digits.slice(0, 10);
+}
+
 export function normalizeIranPhone(raw: string): string {
   const digits = toEnglishDigits(raw).replace(/\D/g, '');
   if (digits.startsWith('98') && digits.length === 12) {

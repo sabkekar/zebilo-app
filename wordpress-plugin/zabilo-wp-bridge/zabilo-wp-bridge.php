@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.2.0
+ * Version: 1.2.1
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -20,7 +20,7 @@ function zabilo_default_settings() {
   return array(
     'otp_enabled'              => false,
     'faraz_api_key'            => '',
-    'faraz_originator'         => '+983000505',
+    'faraz_originator'         => '3000505',
     'faraz_pattern_code'       => '',
     'faraz_pattern_var'        => 'code',
     'support_phone'            => '02100000000',
@@ -475,21 +475,25 @@ add_action('rest_api_init', function () {
 
       $otp = (string) random_int(100000, 999999);
       $var_name = !empty($s['faraz_pattern_var']) ? sanitize_text_field($s['faraz_pattern_var']) : 'code';
-      $recipient = '+98' . substr($phone, 1);
+      $api_key = trim((string) $s['faraz_api_key']);
+      $line_number = trim((string) $s['faraz_originator']);
+      $pattern_code = trim((string) $s['faraz_pattern_code']);
 
-      $response = wp_remote_post('https://api2.ippanel.com/api/v1/sms/pattern/normal/send', array(
+      $response = wp_remote_post('https://api.iranpayamak.com/ws/v1/sms/pattern', array(
         'timeout' => 15,
         'headers' => array(
           'Content-Type' => 'application/json',
-          'apikey'       => trim((string) $s['faraz_api_key']),
+          'Accept'       => 'application/json',
+          'Api-Key'      => $api_key,
         ),
         'body' => wp_json_encode(array(
-          'code'      => trim((string) $s['faraz_pattern_code']),
-          'sender'    => trim((string) $s['faraz_originator']),
-          'recipient' => $recipient,
-          'variable'  => array(
+          'code'          => $pattern_code,
+          'recipient'     => $phone,
+          'attributes'    => array(
             $var_name => $otp,
           ),
+          'line_number'   => $line_number,
+          'number_format' => 'english',
         )),
       ));
 
@@ -500,17 +504,22 @@ add_action('rest_api_init', function () {
         ), 502);
       }
 
-      $code = wp_remote_retrieve_response_code($response);
+      $code = (int) wp_remote_retrieve_response_code($response);
       $raw_body = wp_remote_retrieve_body($response);
       $parsed_body = json_decode((string) $raw_body, true);
-      if ($code < 200 || $code >= 300) {
+      $api_status = is_array($parsed_body) && isset($parsed_body['status'])
+        ? strtolower((string) $parsed_body['status'])
+        : '';
+      $is_status_failure = $api_status !== '' && !in_array($api_status, array('success', 'ok', 'true', '1'), true);
+
+      if ($code < 200 || $code >= 300 || $is_status_failure) {
         $provider_msg = '';
         if (is_array($parsed_body)) {
-          $provider_msg = (string) ($parsed_body['message'] ?? $parsed_body['error_message'] ?? '');
+          $provider_msg = (string) ($parsed_body['message'] ?? $parsed_body['error_message'] ?? ($parsed_body['meta']['message'] ?? ''));
         }
         return new WP_REST_Response(array(
           'ok'      => false,
-          'message' => 'پاسخ نامعتبر از فراز اس‌ام‌اس (کد ' . $code . ')' . ($provider_msg ? ': ' . $provider_msg : '. تنظیمات API Key، پترن و خط ارسال‌کننده را بررسی کنید.'),
+          'message' => 'پاسخ نامعتبر از فراز اس‌ام‌اس (کد ' . $code . ')' . ($provider_msg ? ': ' . $provider_msg : '. کلید دسترسی (Api-Key)، کد پترن و شماره خط ارسال‌کننده را بررسی کنید.'),
         ), 502);
       }
 
@@ -892,13 +901,13 @@ function zabilo_render_admin_page() {
       );
     }
 
-    $new_key = trim((string) ($_POST['faraz_api_key'] ?? ''));
+    $new_key = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['faraz_api_key'] ?? ''))));
     $updated = array(
       'otp_enabled'               => !empty($_POST['otp_enabled']),
-      'faraz_api_key'             => $new_key !== '' ? sanitize_text_field($new_key) : $current['faraz_api_key'],
-      'faraz_originator'          => sanitize_text_field($_POST['faraz_originator'] ?? ''),
-      'faraz_pattern_code'        => sanitize_text_field($_POST['faraz_pattern_code'] ?? ''),
-      'faraz_pattern_var'         => sanitize_text_field($_POST['faraz_pattern_var'] ?? 'code'),
+      'faraz_api_key'             => $new_key !== '' ? $new_key : $current['faraz_api_key'],
+      'faraz_originator'          => sanitize_text_field(wp_unslash($_POST['faraz_originator'] ?? '')),
+      'faraz_pattern_code'        => sanitize_text_field(wp_unslash($_POST['faraz_pattern_code'] ?? '')),
+      'faraz_pattern_var'         => sanitize_text_field(wp_unslash($_POST['faraz_pattern_var'] ?? 'code')),
       'support_phone'             => sanitize_text_field($_POST['support_phone'] ?? ''),
       'express_banner_title'      => sanitize_text_field($_POST['express_banner_title'] ?? ''),
       'express_banner_subtitle'   => sanitize_text_field($_POST['express_banner_subtitle'] ?? ''),
@@ -923,7 +932,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۲.۰):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۲.۱):</strong>
       کاربران موبایل بدون نیاز به وارد کردن کلید ووکامرس (Consumer Key/Secret) به صورت پیش‌فرض به فروشگاه متصل هستند. سفارش‌ها پس از احراز هویت پیامکی با توکن امضاشده و قیمت‌گذاری سمت سرور ثبت می‌شوند.
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -937,21 +946,24 @@ function zabilo_render_admin_page() {
       <?php wp_nonce_field('zabilo_save_settings'); ?>
 
       <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
-        <h2>۱. سامانه پیامکی فراز اس‌ام‌اس (OTP ورود به اپلیکیشن)</h2>
+        <h2>۱. سامانه پیامکی فراز اس‌ام‌اس / ایران‌پیامک (OTP ورود به اپلیکیشن)</h2>
         <table class="form-table">
           <tr>
             <th>فعال‌سازی کد تایید واقعی با فراز اس‌ام‌اس</th>
             <td><label><input type="checkbox" name="otp_enabled" value="1" <?php checked(!empty($s['otp_enabled'])); ?> /> ارسال کد تایید پیامکی واقعی هنگام ورود در اپ</label></td>
           </tr>
           <tr>
-            <th>کلید دسترسی (API Key)</th>
+            <th>کلید دسترسی (Api-Key)</th>
             <td>
-              <input type="password" dir="ltr" class="regular-text" name="faraz_api_key" value="" placeholder="<?php echo !empty($s['faraz_api_key']) ? '•••••••• (ذخیره شده - برای تغییر وارد کنید)' : 'API Key فراز اس‌ام‌اس'; ?>" />
+              <input type="password" dir="ltr" class="regular-text" name="faraz_api_key" value="" placeholder="<?php echo !empty($s['faraz_api_key']) ? '•••••••• (ذخیره شده - برای تغییر وارد کنید)' : 'Api-Key از بخش خدمات و وب‌سرویس پنل'; ?>" />
             </td>
           </tr>
           <tr>
-            <th>شماره خط ارسال‌کننده (Originator)</th>
-            <td><input type="text" dir="ltr" class="regular-text" name="faraz_originator" value="<?php echo esc_attr($s['faraz_originator']); ?>" placeholder="+983000505" /></td>
+            <th>شماره خط ارسال‌کننده (line_number)</th>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="faraz_originator" value="<?php echo esc_attr($s['faraz_originator']); ?>" placeholder="3000505" />
+              <p class="description">شماره خط خدماتی بدون فاصله (مثلاً <code>3000505</code> یا <code>90008361</code> یا خط اختصاصی شما).</p>
+            </td>
           </tr>
           <tr>
             <th>کد پترن (Pattern Code)</th>

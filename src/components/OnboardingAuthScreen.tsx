@@ -11,6 +11,7 @@ import {
   formatIranPhoneDisplay,
   isValidIranPhone,
   normalizeIranPhone,
+  sanitizeIranMobileLocalInput,
   toEnglishDigits,
   toPersianDigits,
 } from '../lib/storeLogic';
@@ -85,7 +86,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       return;
     }
     if (!isValidIranPhone(phoneInput)) {
-      setPhoneError('لطفاً یک شماره موبایل معتبر ۱۱ رقمی (مانند ۰۹۱۲۱۲۳۴۵۶۷) وارد کنید.');
+      setPhoneError('لطفاً شماره موبایل معتبر ۱۰ رقمی بدون صفر اول (مانند 9123456789) وارد کنید.');
       return;
     }
     await dispatchOtp();
@@ -226,7 +227,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
         {helpOpen && phase === 'auth' && (
           <div className="mx-5 mb-3 rounded-2xl bg-[#EFF7F1] p-3 text-xs text-[#18522B] leading-6">
-            شماره موبایل ۱۱ رقمی خود را با ۰۹ وارد کنید. کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس برای شما ارسال می‌شود.
+            شماره موبایل خود را بدون صفر اول (مانند 9123456789) وارد کنید. کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس برای شما ارسال می‌شود.
           </div>
         )}
 
@@ -308,23 +309,25 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                     dir="ltr"
                     className="flex items-center rounded-2xl border border-slate-200 bg-white px-2.5 py-2 focus-within:border-[#0F7B33] focus-within:ring-2 focus-within:ring-[#0F7B33]/15"
                   >
-                    <span className="w-10 h-10 rounded-xl bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center shrink-0">
-                      <Phone className="w-4 h-4" />
+                    <span className="px-2.5 text-sm font-semibold text-slate-600 border-r border-slate-200 shrink-0">
+                      +98
                     </span>
                     <input
                       id="zabilo-phone"
                       type="tel"
-                      inputMode="tel"
+                      inputMode="numeric"
+                      dir="ltr"
+                      autoComplete="tel-national"
                       value={phoneInput}
                       onChange={(e) => {
-                        setPhoneInput(e.target.value);
+                        setPhoneInput(sanitizeIranMobileLocalInput(e.target.value));
                         setPhoneError('');
                       }}
-                      placeholder="09123456789"
-                      className="flex-1 px-3 py-2 text-center text-sm font-medium text-slate-900 focus:outline-none tabular-nums"
+                      placeholder="9123456789"
+                      className="flex-1 min-w-0 px-3 py-2 text-center text-sm font-medium text-slate-900 focus:outline-none tabular-nums"
                     />
-                    <span className="px-2.5 text-sm font-semibold text-slate-600 border-l border-slate-200">
-                      +98
+                    <span className="w-10 h-10 rounded-xl bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center shrink-0">
+                      <Phone className="w-4 h-4" />
                     </span>
                   </div>
                   {phoneError && (
