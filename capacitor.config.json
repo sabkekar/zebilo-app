@@ -1,0 +1,15 @@
+{
+  "appId": "ir.zabilo.shop",
+  "appName": "زبیلو",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "url": "https://ais-pre-pae5ki6idlejlj3onn3lc2-487010142333.europe-west2.run.app",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#FFFFFF"
+  }
+}

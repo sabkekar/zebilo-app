@@ -1,0 +1,6 @@
+{
+  "name": "زبیلو - خرید آسان، تازه و سریع",
+  "description": "اپلیکیشن فروشگاه آنلاین زبیلو با دریافت مستقیم محصولات از سایت وردپرسی و ثبت سفارش در ووکامرس",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

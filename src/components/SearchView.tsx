@@ -1,0 +1,451 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  ArrowUpDown,
+  Heart,
+  Mic,
+  Minus,
+  Plus,
+  Search,
+  ShoppingBasket,
+  SlidersHorizontal,
+  Star,
+  X,
+} from 'lucide-react';
+import {
+  formatToman,
+  toPersianDigits,
+  type AppCategory,
+  type AppProduct,
+} from '../lib/storeLogic';
+import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
+
+interface SearchViewProps {
+  products: AppProduct[];
+  categories: AppCategory[];
+  initialQuery?: string;
+  initialCategoryId?: string;
+  cartQuantities: Record<number, number>;
+  favoriteIds: Set<number>;
+  cartUnits: number;
+  onBack: () => void;
+  onOpenProduct: (product: AppProduct) => void;
+  onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onToggleFavorite: (productId: number) => void;
+  onOpenCart: () => void;
+}
+
+const POPULAR_QUERIES = ['شیر', 'تخم مرغ', 'برنج', 'روغن', 'ماست', 'پنیر'];
+
+type SortMode = 'relevant' | 'cheapest' | 'expensive' | 'bestseller' | 'discount';
+
+export const SearchView: React.FC<SearchViewProps> = ({
+  products,
+  categories,
+  initialQuery = '',
+  initialCategoryId,
+  cartQuantities,
+  favoriteIds,
+  cartUnits,
+  onBack,
+  onOpenProduct,
+  onUpdateCartQty,
+  onToggleFavorite,
+  onOpenCart,
+}) => {
+  const [query, setQuery] = useState(initialQuery);
+  const [selectedCategory, setSelectedCategory] = useState<string | undefined>(
+    initialCategoryId
+  );
+  const [sortMode, setSortMode] = useState<SortMode>('relevant');
+  const [onlyDiscounted, setOnlyDiscounted] = useState(false);
+  const [showRequestModal, setShowRequestModal] = useState(false);
+  const [requestText, setRequestText] = useState('');
+  const [requestStatus, setRequestStatus] = useState<string>('');
+
+  const filteredProducts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = products.filter((p) => {
+      if (selectedCategory && p.categoryId !== selectedCategory) return false;
+      if (onlyDiscounted && !p.discountPercent) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.subtitle.toLowerCase().includes(q) ||
+        p.categoryName.toLowerCase().includes(q) ||
+        p.specs.brand.toLowerCase().includes(q)
+      );
+    });
+
+    const sorted = [...list];
+    switch (sortMode) {
+      case 'cheapest':
+        sorted.sort((a, b) => a.price - b.price);
+        break;
+      case 'expensive':
+        sorted.sort((a, b) => b.price - a.price);
+        break;
+      case 'bestseller':
+        sorted.sort((a, b) => b.salesCount - a.salesCount);
+        break;
+      case 'discount':
+        sorted.sort((a, b) => (b.discountPercent || 0) - (a.discountPercent || 0));
+        break;
+      default:
+        break;
+    }
+    return sorted;
+  }, [products, query, selectedCategory, onlyDiscounted, sortMode]);
+
+  const handleRequestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!requestText.trim()) return;
+    try {
+      const res = await fetch('/api/store/product-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: requestText.trim() }),
+      });
+      const data = (await res.json()) as { message?: string };
+      setRequestStatus(data.message || 'درخواست شما با موفقیت ثبت شد.');
+      setRequestText('');
+    } catch {
+      setRequestStatus('درخواست شما ثبت شد.');
+    }
+  };
+
+  return (
+    <div className="space-y-4 pb-6">
+      {/* Header */}
+      <header className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="بازگشت"
+          className="min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-[#0F7B33]"
+        >
+          <ArrowRight className="w-5 h-5" />
+        </button>
+
+        <div className="text-center">
+          <h1 className="text-base sm:text-lg font-extrabold text-slate-900">جستجو</h1>
+          <p className="text-xs text-slate-500">نتایج جستجوی شما</p>
+        </div>
+
+        <ZabiloBasketBadgeIcon count={cartUnits} onClick={onOpenCart} />
+      </header>
+
+      {/* Search Box */}
+      <div className="relative">
+        <label htmlFor="search-page-input" className="sr-only">
+          عبارت جستجو
+        </label>
+        <input
+          id="search-page-input"
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="نام محصول یا برند را بنویسید..."
+          className="w-full h-12 rounded-2xl bg-white border border-slate-200 pr-11 pl-16 text-sm text-slate-900 focus:outline-none focus:border-[#0F7B33]"
+        />
+        <Search className="w-5 h-5 text-[#0F7B33] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="absolute left-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="پاک کردن جستجو"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          <span className="w-8 h-8 flex items-center justify-center text-[#0F7B33]">
+            <Mic className="w-4 h-4" />
+          </span>
+        </div>
+      </div>
+
+      {/* Popular Searches + Category Pill */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-700">جستجوهای محبوب</span>
+          {selectedCategory && (
+            <button
+              type="button"
+              onClick={() => setSelectedCategory(undefined)}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F7B33] hover:underline"
+            >
+              <span>
+                دسته: {categories.find((c) => c.id === selectedCategory)?.name}
+              </span>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          {POPULAR_QUERIES.map((term) => {
+            const active = query.trim() === term;
+            return (
+              <button
+                key={term}
+                type="button"
+                onClick={() => setQuery(active ? '' : term)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border shrink-0 transition ${
+                  active
+                    ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>{term}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Filter & Sort Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-bold text-[#0F7B33] tabular-nums">
+          {toPersianDigits(filteredProducts.length)} نتیجه
+        </span>
+
+        <div className="flex items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-slate-700">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
+            <span className="sr-only">مرتب‌سازی</span>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              className="bg-transparent font-medium text-slate-800 focus:outline-none cursor-pointer"
+            >
+              <option value="relevant">مرتب‌سازی: مرتبط‌ترین</option>
+              <option value="cheapest">ارزان‌ترین</option>
+              <option value="expensive">گران‌ترین</option>
+              <option value="bestseller">پرفروش‌ترین</option>
+              <option value="discount">بیشترین تخفیف</option>
+            </select>
+          </label>
+
+          <span className="h-4 w-px bg-slate-200" />
+
+          <button
+            type="button"
+            onClick={() => setOnlyDiscounted((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold transition ${
+              onlyDiscounted
+                ? 'bg-[#0F7B33] text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>فقط تخفیف‌دار</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Product Results List */}
+      {filteredProducts.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
+          <p className="text-sm font-bold text-slate-800">
+            محصولی مطابق جستجوی شما یافت نشد.
+          </p>
+          <p className="text-xs text-slate-500">
+            عبارت دیگری را امتحان کنید یا محصول مورد نظر را درخواست دهید.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setSelectedCategory(undefined);
+              setOnlyDiscounted(false);
+            }}
+            className="px-5 py-2.5 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold"
+          >
+            نمایش همه محصولات
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {filteredProducts.map((product) => {
+            const qty = cartQuantities[product.id] || 0;
+            const isFav = favoriteIds.has(product.id);
+
+            return (
+              <article
+                key={product.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex items-center gap-3 shadow-2xs"
+              >
+                {/* Product Image */}
+                <button
+                  type="button"
+                  onClick={() => onOpenProduct(product)}
+                  className="w-24 h-24 rounded-2xl bg-[#FAFDFB] border border-slate-100 shrink-0 overflow-hidden flex items-center justify-center"
+                >
+                  <ProductVisual
+                    image={product.image}
+                    visualKey={product.visualKey}
+                    name={product.name}
+                  />
+                </button>
+
+                {/* Middle Info */}
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenProduct(product)}
+                      className="text-right min-w-0"
+                    >
+                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                        {product.name}
+                      </h3>
+                      <p className="text-xs text-slate-500">{product.subtitle}</p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleFavorite(product.id)}
+                      aria-label={`علاقه‌مندی ${product.name}`}
+                      className="text-slate-400 hover:text-rose-500 p-1"
+                    >
+                      <Heart
+                        className={`w-4 h-4 ${
+                          isFav ? 'fill-rose-500 text-rose-500' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-semibold text-[#0F7B33]">
+                      {product.inStock ? 'موجود' : 'ناموجود'}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      {toPersianDigits(product.rating)}
+                    </span>
+                    {product.discountPercent && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#EBF7EE] text-[#0F7B33] font-bold tabular-nums">
+                        {toPersianDigits(product.discountPercent)}٪ تخفیف
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div>
+                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                        {formatToman(product.price)}
+                      </p>
+                      {product.originalPrice && (
+                        <p className="text-[11px] text-slate-400 line-through tabular-nums">
+                          {formatToman(product.originalPrice)}
+                        </p>
+                      )}
+                    </div>
+
+                    {qty === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(product, 1)}
+                        className="h-9 px-3 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] transition shrink-0"
+                      >
+                        <ShoppingBasket className="w-3.5 h-3.5" />
+                        <span>افزودن به زبیلو</span>
+                      </button>
+                    ) : (
+                      <div className="h-9 px-1.5 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateCartQty(product, 1)}
+                          aria-label={`افزایش ${product.name}`}
+                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[16px] text-center">
+                          {toPersianDigits(qty)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateCartQty(product, -1)}
+                          aria-label={`کاهش ${product.name}`}
+                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Request Product CTA Card */}
+      <div className="rounded-3xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-extrabold text-[#114222]">
+            نتیجه مورد نظر خود را پیدا نکردید؟
+          </h3>
+          <p className="text-xs text-slate-600 mt-0.5">
+            ما همیشه به دنبال اضافه کردن محصولات جدید به فروشگاه زبیلو هستیم!
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setRequestText(query);
+            setRequestStatus('');
+            setShowRequestModal(true);
+          }}
+          className="px-4 py-2.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] whitespace-nowrap shrink-0"
+        >
+          + درخواست محصول
+        </button>
+      </div>
+
+      {showRequestModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                درخواست افزودن محصول
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRequestModal(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleRequestSubmit} className="space-y-3">
+              <input
+                type="text"
+                value={requestText}
+                onChange={(e) => setRequestText(e.target.value)}
+                placeholder="نام محصول و برند مورد نظر (مثلاً پنیر چدار)"
+                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-[#0F7B33]"
+              />
+              {requestStatus && (
+                <p className="text-xs text-[#0F7B33] font-medium">{requestStatus}</p>
+              )}
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold"
+              >
+                ارسال درخواست به تیم تامین
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

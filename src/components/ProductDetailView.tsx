@@ -1,0 +1,334 @@
+import React, { useState } from 'react';
+import {
+  ArrowRight,
+  BadgeCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Headphones,
+  Heart,
+  Minus,
+  Plus,
+  Share2,
+  ShieldCheck,
+  ShoppingBasket,
+  Star,
+  Truck,
+} from 'lucide-react';
+import {
+  formatToman,
+  toPersianDigits,
+  type AppProduct,
+} from '../lib/storeLogic';
+import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
+
+interface ProductDetailViewProps {
+  product: AppProduct;
+  cartQty: number;
+  cartSubtotal: number;
+  cartUnits: number;
+  isFavorite: boolean;
+  onBack: () => void;
+  onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onSetCartQty: (product: AppProduct, qty: number) => void;
+  onToggleFavorite: (productId: number) => void;
+  onOpenCart: () => void;
+}
+
+export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
+  product,
+  cartQty,
+  cartSubtotal,
+  cartUnits,
+  isFavorite,
+  onBack,
+  onUpdateCartQty,
+  onSetCartQty,
+  onToggleFavorite,
+  onOpenCart,
+}) => {
+  const [pendingQty, setPendingQty] = useState(Math.max(1, cartQty || 1));
+  const [descOpen, setDescOpen] = useState(true);
+  const [specsOpen, setSpecsOpen] = useState(true);
+  const [shareNote, setShareNote] = useState('');
+
+  const handleShare = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: product.name,
+          text: `${product.name} - ${formatToman(product.price)} در زبیلو`,
+        });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(
+          `${product.name} (${formatToman(product.price)})`
+        );
+        setShareNote('مشخصات محصول کپی شد');
+        window.setTimeout(() => setShareNote(''), 2000);
+      }
+    } catch {
+      // User dismissed share
+    }
+  };
+
+  return (
+    <div className="space-y-4 pb-24">
+      {/* Top Bar */}
+      <header className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="بازگشت"
+          className="min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-[#0F7B33]"
+        >
+          <ArrowRight className="w-5 h-5" />
+        </button>
+
+        <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+          جزئیات محصول
+        </h1>
+
+        <ZabiloBasketBadgeIcon count={cartUnits} onClick={onOpenCart} />
+      </header>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Gallery Card */}
+        <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/80 p-5 relative">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(product.id)}
+                aria-label="علاقه‌مندی"
+                className="w-10 h-10 rounded-full bg-[#F6FAF7] border border-slate-200/70 flex items-center justify-center text-slate-600 hover:text-rose-500"
+              >
+                <Heart
+                  className={`w-5 h-5 ${
+                    isFavorite ? 'fill-rose-500 text-rose-500' : ''
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={handleShare}
+                aria-label="اشتراک‌گذاری محصول"
+                className="w-10 h-10 rounded-full bg-[#F6FAF7] border border-slate-200/70 flex items-center justify-center text-slate-600 hover:text-[#0F7B33]"
+              >
+                <Share2 className="w-5 h-5" />
+              </button>
+            </div>
+            {shareNote && (
+              <span className="text-xs font-semibold text-[#0F7B33]">{shareNote}</span>
+            )}
+          </div>
+
+          <div className="w-full max-w-[280px] mx-auto aspect-square rounded-full bg-[#F2F9F4] flex items-center justify-center p-6">
+            <ProductVisual
+              image={product.image}
+              visualKey={product.visualKey}
+              name={product.name}
+              className="w-full h-full"
+            />
+          </div>
+
+          <div className="flex items-center justify-center gap-1.5 mt-4">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+            <span className="w-2 h-2 rounded-full bg-slate-200" />
+            <span className="w-2 h-2 rounded-full bg-slate-200" />
+          </div>
+        </div>
+
+        {/* Purchase & Info Column */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900">
+                  {product.name}
+                </h2>
+                <p className="text-sm text-slate-500 mt-0.5">{product.subtitle}</p>
+              </div>
+              {product.discountPercent && (
+                <span className="px-3 py-1 rounded-xl bg-[#FFE8E6] text-[#D9382E] text-xs font-bold tabular-nums shrink-0">
+                  {toPersianDigits(product.discountPercent)}٪ تخفیف
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xl font-black text-[#0F7B33] tabular-nums">
+                  {formatToman(product.price)}
+                </p>
+                {product.originalPrice && (
+                  <p className="text-xs text-slate-400 line-through tabular-nums">
+                    {formatToman(product.originalPrice)}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
+                <span className="inline-flex items-center gap-1 font-bold text-slate-800">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  {toPersianDigits(product.rating)}
+                </span>
+                <span>({toPersianDigits(product.reviewCount)} نظر)</span>
+                <span className="text-slate-300">|</span>
+                <span>{toPersianDigits(product.salesCount)} فروش</span>
+              </div>
+            </div>
+
+            {/* Stepper + Add to Cart */}
+            <div className="flex items-center gap-3 pt-2">
+              <div className="h-12 px-2 rounded-2xl bg-[#F4F9F5] border border-[#D4EAD9] flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = pendingQty + 1;
+                    setPendingQty(next);
+                    if (cartQty > 0) onUpdateCartQty(product, 1);
+                  }}
+                  aria-label="افزایش تعداد"
+                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+                <span className="text-base font-extrabold text-slate-900 min-w-[20px] text-center tabular-nums">
+                  {toPersianDigits(cartQty > 0 ? cartQty : pendingQty)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (cartQty > 0) {
+                      onUpdateCartQty(product, -1);
+                    } else {
+                      setPendingQty((q) => Math.max(1, q - 1));
+                    }
+                  }}
+                  aria-label="کاهش تعداد"
+                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onSetCartQty(product, cartQty > 0 ? cartQty : pendingQty)}
+                className="flex-1 h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
+              >
+                <ShoppingBasket className="w-5 h-5" />
+                <span>
+                  {cartQty > 0 ? 'موجود در زنبیل شما' : 'افزودن به زبیلو'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-1.5 text-xs font-bold text-[#0F7B33]">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{product.inStock ? 'موجود در انبار' : 'ناموجود'}</span>
+            </div>
+          </div>
+
+          {/* Trust Badges */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 grid grid-cols-4 gap-2 text-center">
+            {[
+              { icon: Truck, title: 'ارسال سریع', sub: 'در کمتر از ۲ ساعت' },
+              { icon: BadgeCheck, title: 'ضمانت کیفیت', sub: 'تازگی و اصالت' },
+              { icon: ShieldCheck, title: 'پرداخت امن', sub: 'درگاه معتبر' },
+              { icon: Headphones, title: 'پشتیبانی ۲۴/۷', sub: 'همیشه کنار شما' },
+            ].map((badge) => (
+              <div key={badge.title} className="space-y-1">
+                <badge.icon className="w-5 h-5 text-[#0F7B33] mx-auto" />
+                <p className="text-[11px] font-bold text-slate-900">{badge.title}</p>
+                <p className="text-[10px] text-slate-500 hidden sm:block">
+                  {badge.sub}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {/* Description Accordion */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+            <button
+              type="button"
+              onClick={() => setDescOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
+            >
+              <span>توضیحات محصول</span>
+              {descOpen ? (
+                <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+              )}
+            </button>
+            {descOpen && (
+              <p className="text-xs sm:text-sm text-slate-600 leading-6 mt-2.5">
+                {product.description}
+              </p>
+            )}
+          </div>
+
+          {/* Specifications Accordion */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+            <button
+              type="button"
+              onClick={() => setSpecsOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
+            >
+              <span>مشخصات محصول</span>
+              {specsOpen ? (
+                <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+              )}
+            </button>
+            {specsOpen && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 text-xs">
+                {[
+                  ['برند', product.specs.brand],
+                  ['نوع محصول', product.specs.productType],
+                  ['وزن / حجم', product.specs.weight],
+                  ['کشور تولید کننده', product.specs.origin],
+                  ['تاریخ انقضا', product.specs.expiry],
+                  ['شرایط نگهداری', product.specs.storage],
+                ].map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="flex items-center justify-between bg-[#F7FBF8] rounded-xl px-3 py-2"
+                  >
+                    <span className="text-slate-500">{label}</span>
+                    <span className="font-bold text-slate-800">{val}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Sticky Bottom Summary */}
+      <div className="fixed bottom-16 md:bottom-4 left-0 right-0 z-30 px-4 pointer-events-none">
+        <div className="max-w-4xl mx-auto bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3 shadow-lg flex items-center justify-between gap-3 pointer-events-auto">
+          <div>
+            <p className="text-[11px] text-slate-500">
+              جمع سبد خرید ({toPersianDigits(cartUnits)} قلم کالا)
+            </p>
+            <p className="text-base font-black text-[#0F7B33] tabular-nums">
+              {formatToman(cartSubtotal)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCart}
+            className="px-5 h-11 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26]"
+          >
+            <span>مشاهده سبد خرید</span>
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

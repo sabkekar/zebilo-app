@@ -1,0 +1,879 @@
+import React, { useState } from 'react';
+import {
+  ArrowRight,
+  Banknote,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  Clock,
+  CreditCard,
+  MapPin,
+  MessageSquare,
+  Minus,
+  Plus,
+  ShoppingBasket,
+  Tag,
+  Trash2,
+  Truck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  calculateCartSummary,
+  formatNumericFa,
+  formatToman,
+  FREE_SHIPPING_THRESHOLD,
+  toPersianDigits,
+  type AppOrder,
+  type CartItem,
+  type CouponInfo,
+  type DeliveryAddress,
+  type DeliverySlot,
+  type PaymentMethodId,
+} from '../lib/storeLogic';
+import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
+
+interface CartCheckoutViewProps {
+  items: CartItem[];
+  addresses: DeliveryAddress[];
+  deliverySlots: DeliverySlot[];
+  appliedCoupon: CouponInfo | null;
+  customerName: string;
+  customerPhone: string;
+  walletBalance: number;
+  initialStep?: 'cart' | 'checkout';
+  onBack: () => void;
+  onUpdateQty: (productId: number, delta: number) => void;
+  onRemoveItem: (productId: number) => void;
+  onClearCart: () => void;
+  onApplyCoupon: (coupon: CouponInfo | null) => void;
+  onAddAddress: (addr: DeliveryAddress) => void;
+  onOrderCreated: (order: AppOrder) => void;
+  onAddMoreProducts: () => void;
+  onGoToOrders: () => void;
+}
+
+export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
+  items,
+  addresses,
+  deliverySlots,
+  appliedCoupon,
+  customerName,
+  customerPhone,
+  walletBalance,
+  initialStep = 'cart',
+  onBack,
+  onUpdateQty,
+  onRemoveItem,
+  onClearCart,
+  onApplyCoupon,
+  onAddAddress,
+  onOrderCreated,
+  onAddMoreProducts,
+  onGoToOrders,
+}) => {
+  const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>(initialStep);
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [couponCodeInput, setCouponCodeInput] = useState('');
+  const [couponMessage, setCouponMessage] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+
+  const [selectedAddressId, setSelectedAddressId] = useState<string>(
+    addresses.find((a) => a.isDefault)?.id || addresses[0]?.id || ''
+  );
+  const [selectedSlotId, setSelectedSlotId] = useState<string>(
+    deliverySlots.find((s) => s.isExpress)?.id || deliverySlots[0]?.id || ''
+  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('online');
+  const [orderNote, setOrderNote] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [createdOrder, setCreatedOrder] = useState<AppOrder | null>(null);
+
+  const [newAddressOpen, setNewAddressOpen] = useState(false);
+  const [newAddrLabel, setNewAddrLabel] = useState('');
+  const [newAddrLine, setNewAddrLine] = useState('');
+
+  const activeSlot =
+    deliverySlots.find((s) => s.id === selectedSlotId) || deliverySlots[0];
+  const activeAddress =
+    addresses.find((a) => a.id === selectedAddressId) || addresses[0];
+
+  const summary = calculateCartSummary(items, appliedCoupon, activeSlot?.extraFee ?? 0);
+
+  const handleValidateCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!couponCodeInput.trim()) return;
+    try {
+      const res = await fetch('/api/store/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: couponCodeInput.trim() }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        coupon?: CouponInfo;
+        message?: string;
+      };
+      if (!data.ok || !data.coupon) {
+        setCouponMessage({ ok: false, text: data.message || 'کد تخفیف معتبر نیست.' });
+        return;
+      }
+      onApplyCoupon(data.coupon);
+      setCouponMessage({ ok: true, text: data.coupon.description });
+      setCouponCodeInput('');
+    } catch {
+      setCouponMessage({ ok: false, text: 'خطا در بررسی کد تخفیف.' });
+    }
+  };
+
+  const handleSaveAddress = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAddrLabel.trim() || !newAddrLine.trim()) return;
+    const addr: DeliveryAddress = {
+      id: `addr-${Date.now()}`,
+      label: newAddrLabel.trim(),
+      addressLine: newAddrLine.trim(),
+      city: 'رامسر',
+      isDefault: false,
+    };
+    onAddAddress(addr);
+    setSelectedAddressId(addr.id);
+    setNewAddrLabel('');
+    setNewAddrLine('');
+    setNewAddressOpen(false);
+  };
+
+  const handleSubmitOrder = async () => {
+    if (!activeAddress || !activeSlot || items.length === 0) return;
+    setIsSubmitting(true);
+    setSubmitError('');
+
+    try {
+      const res = await fetch('/api/store/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName,
+          customerPhone,
+          address: activeAddress,
+          deliverySlot: activeSlot,
+          paymentMethod,
+          customerNote: orderNote.trim() || undefined,
+          couponCode: appliedCoupon?.code,
+          items,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        order?: AppOrder;
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !data.order) {
+        setSubmitError(data.message || 'خطا در ثبت سفارش');
+        setIsSubmitting(false);
+        return;
+      }
+
+      setCreatedOrder(data.order);
+      onOrderCreated(data.order);
+      onClearCart();
+      setStep('confirmed');
+    } catch {
+      setSubmitError('ارتباط با سرور برقرار نشد. لطفاً دوباره تلاش کنید.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Step 4: Order Confirmation View
+  if (step === 'confirmed' && createdOrder) {
+    return (
+      <div className="max-w-lg mx-auto py-8 space-y-5">
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-6 text-center space-y-4 shadow-sm">
+          <div className="w-16 h-16 rounded-full bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-9 h-9" />
+          </div>
+          <h1 className="text-xl font-extrabold text-slate-900">
+            سفارش شما با موفقیت ثبت شد!
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 leading-6">
+            شماره سفارش:{' '}
+            <strong className="text-[#0F7B33] tabular-nums">
+              #{toPersianDigits(createdOrder.orderNumber)}
+            </strong>
+          </p>
+
+          <div
+            className={`rounded-2xl p-3.5 text-xs leading-6 ${
+              createdOrder.wpSynced
+                ? 'bg-[#EBF7EE] text-[#114222]'
+                : 'bg-amber-50 text-amber-900'
+            }`}
+          >
+            {createdOrder.wpSynced ? (
+              <p>
+                سفارش با شناسه ووکامرس{' '}
+                <strong className="tabular-nums">
+                  #{toPersianDigits(createdOrder.wpOrderId ?? '')}
+                </strong>{' '}
+                مستقیماً در پنل وردپرس شما ثبت شد.
+              </p>
+            ) : (
+              <p>
+                سفارش در سیستم فروشگاه ذخیره شد (حالت دمو). با اتصال سایت وردپرسی در بخش پروفایل، سفارش‌ها خودکار روی ووکامرس ثبت می‌شوند.
+              </p>
+            )}
+          </div>
+
+          <div className="bg-[#F7FAF8] rounded-2xl p-4 text-xs space-y-2 text-right">
+            <div className="flex justify-between">
+              <span className="text-slate-500">تحویل در آدرس</span>
+              <span className="font-bold text-slate-800">{createdOrder.addressLabel}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">بازه زمانی ارسال</span>
+              <span className="font-bold text-slate-800">
+                {createdOrder.deliveryWindowLabel}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">روش پرداخت</span>
+              <span className="font-bold text-slate-800">
+                {createdOrder.paymentMethodTitle}
+              </span>
+            </div>
+            <div className="flex justify-between pt-2 border-t border-slate-200">
+              <span className="font-bold text-slate-700">مبلغ کل</span>
+              <span className="font-extrabold text-[#0F7B33] tabular-nums">
+                {formatToman(createdOrder.totalAmount)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onGoToOrders}
+              className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26]"
+            >
+              پیگیری سفارش
+            </button>
+            <button
+              type="button"
+              onClick={onAddMoreProducts}
+              className="h-12 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] text-sm font-bold hover:bg-[#E1F1E5]"
+            >
+              بازگشت به خانه
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 pb-28">
+      {/* Header */}
+      <header className="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => (step === 'checkout' ? setStep('cart') : onBack())}
+          aria-label="بازگشت"
+          className="min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-[#0F7B33]"
+        >
+          <ArrowRight className="w-5 h-5" />
+        </button>
+
+        <div className="text-center">
+          <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
+            {step === 'cart' ? 'زنبیل خرید' : 'تسویه حساب'}
+          </h1>
+          <p className="text-xs text-slate-500 tabular-nums">
+            {step === 'cart'
+              ? `${toPersianDigits(summary.itemCount)} محصول در سبد شما`
+              : 'اطلاعات سفارش و پرداخت خود را تکمیل کنید'}
+          </p>
+        </div>
+
+        <ZabiloBasketBadgeIcon count={summary.totalUnits} />
+      </header>
+
+      {/* Checkout 4-Step Progress Bar */}
+      {step === 'checkout' && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5">
+          <div className="grid grid-cols-4 gap-2 text-center">
+            {[
+              { n: '۱', label: 'زنبیل خرید', active: true },
+              { n: '۲', label: 'اطلاعات ارسال', active: true },
+              { n: '۳', label: 'پرداخت', active: true },
+              { n: '۴', label: 'تایید سفارش', active: false },
+            ].map((st, idx) => (
+              <div key={st.n} className="flex flex-col items-center gap-1">
+                <div
+                  className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold ${
+                    idx === 1
+                      ? 'bg-[#E9F5EC] text-[#0F7B33] ring-2 ring-[#0F7B33]'
+                      : st.active
+                        ? 'bg-[#0F7B33] text-white'
+                        : 'bg-slate-100 text-slate-400'
+                  }`}
+                >
+                  {idx === 0 ? <ShoppingBasket className="w-4 h-4" /> : st.n}
+                </div>
+                <span
+                  className={`text-[11px] font-semibold ${
+                    st.active ? 'text-[#0F7B33]' : 'text-slate-400'
+                  }`}
+                >
+                  {st.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {items.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-10 text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center mx-auto">
+            <ShoppingBasket className="w-8 h-8" />
+          </div>
+          <h2 className="text-base font-extrabold text-slate-900">
+            زنبیل خرید شما خالی است
+          </h2>
+          <p className="text-xs text-slate-500">
+            برای ثبت سفارش، محصولات تازه را از فروشگاه به زنبیل خود اضافه کنید.
+          </p>
+          <button
+            type="button"
+            onClick={onAddMoreProducts}
+            className="px-6 py-3 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26]"
+          >
+            مشاهده محصولات فروشگاه
+          </button>
+        </div>
+      ) : step === 'cart' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Cart Items Column */}
+          <div className="lg:col-span-7 space-y-3">
+            {/* Free Shipping Progress */}
+            <div className="rounded-2xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex items-center justify-between gap-3">
+              <div className="flex-1 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#114222]">
+                  <Truck className="w-4 h-4 text-[#0F7B33] shrink-0" />
+                  <span>
+                    ارسال رایگان برای خرید بالای {formatToman(FREE_SHIPPING_THRESHOLD)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 tabular-nums">
+                  {summary.remainingForFreeShipping === 0
+                    ? 'تبریک! ارسال این سفارش برای شما رایگان است.'
+                    : `برای رسیدن به ارسال رایگان ${formatToman(
+                        summary.remainingForFreeShipping
+                      )} دیگر خرید کنید.`}
+                </p>
+                <div className="h-2 rounded-full bg-white overflow-hidden">
+                  <div
+                    className="h-full bg-[#0F7B33] rounded-full transition-all"
+                    style={{ width: `${summary.freeShippingProgress}%` }}
+                  />
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-[#CBE5D2] px-3 py-2 text-center shrink-0">
+                <p className="text-sm font-black text-[#0F7B33] tabular-nums">
+                  {formatNumericFa(summary.remainingForFreeShipping)}
+                </p>
+                <p className="text-[10px] text-slate-500">تومان باقی مانده</p>
+              </div>
+            </div>
+
+            {/* Item Rows */}
+            <div className="space-y-2.5">
+              {items.map(({ product, quantity }) => (
+                <div
+                  key={product.id}
+                  className="bg-white rounded-2xl border border-slate-200/80 p-3 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-16 h-16 rounded-2xl bg-[#FAFDFB] border border-slate-100 shrink-0 flex items-center justify-center overflow-hidden">
+                      <ProductVisual
+                        image={product.image}
+                        visualKey={product.visualKey}
+                        name={product.name}
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                        {product.name}
+                      </h3>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {toPersianDigits(quantity)} عدد ·{' '}
+                        <span className="text-[#0F7B33] font-semibold">موجود</span>
+                      </p>
+                      <p className="text-xs text-slate-400 tabular-nums">
+                        (هر عدد {formatToman(product.price)})
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-end gap-2 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <div className="h-9 px-1 rounded-xl bg-[#F4F9F5] border border-[#D4EAD9] flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateQty(product.id, 1)}
+                          aria-label={`افزایش ${product.name}`}
+                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                          {toPersianDigits(quantity)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateQty(product.id, -1)}
+                          aria-label={`کاهش ${product.name}`}
+                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(product.id)}
+                        aria-label={`حذف ${product.name}`}
+                        className="w-9 h-9 rounded-xl bg-slate-50 text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                      {formatToman(product.price * quantity)}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onAddMoreProducts}
+              className="w-full h-11 rounded-2xl border-2 border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-xs font-bold text-[#0F7B33] hover:bg-[#EFF7F1]"
+            >
+              + افزودن محصول بیشتر
+            </button>
+          </div>
+
+          {/* Coupon & Summary Column */}
+          <div className="lg:col-span-5 space-y-3">
+            {/* Coupon Card */}
+            <div className="bg-[#EBF7EE] border border-[#D4EAD9] rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Tag className="w-5 h-5 text-[#0F7B33]" />
+                  <div>
+                    <p className="text-xs font-extrabold text-[#114222]">
+                      کد تخفیف دارید؟
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {appliedCoupon
+                        ? `کد ${appliedCoupon.code} اعمال شد`
+                        : 'کد نمونه: ZABILO20 یا FREESHIP'}
+                    </p>
+                  </div>
+                </div>
+
+                {appliedCoupon ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyCoupon(null);
+                      setCouponMessage(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white text-rose-600 text-xs font-bold border border-rose-200"
+                  >
+                    حذف کد
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCouponOpen((v) => !v)}
+                    className="px-3 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-bold border border-[#CBE5D2]"
+                  >
+                    افزودن کد تخفیف
+                  </button>
+                )}
+              </div>
+
+              {couponOpen && !appliedCoupon && (
+                <form onSubmit={handleValidateCoupon} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={couponCodeInput}
+                    onChange={(e) => setCouponCodeInput(e.target.value)}
+                    placeholder="مثلاً ZABILO20"
+                    className="flex-1 h-10 rounded-xl bg-white border border-slate-200 px-3 text-xs uppercase focus:outline-none focus:border-[#0F7B33]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold"
+                  >
+                    اعمال
+                  </button>
+                </form>
+              )}
+
+              {couponMessage && (
+                <p
+                  className={`text-xs font-medium ${
+                    couponMessage.ok ? 'text-[#0F7B33]' : 'text-rose-600'
+                  }`}
+                >
+                  {couponMessage.text}
+                </p>
+              )}
+            </div>
+
+            {/* Summary */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-3">
+              <h2 className="text-sm font-extrabold text-slate-900">خلاصه سفارش</h2>
+              <div className="space-y-2 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>جمع جزئیات ({toPersianDigits(summary.itemCount)} کالا)</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {formatToman(summary.subtotal)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>هزینه ارسال</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {summary.shippingFee === 0
+                      ? 'رایگان'
+                      : formatToman(summary.shippingFee)}
+                  </span>
+                </div>
+                {summary.discountAmount > 0 && (
+                  <div className="flex justify-between text-rose-600">
+                    <span>تخفیف</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.discountAmount)}
+                    </span>
+                  </div>
+                )}
+                <div className="pt-2.5 border-t border-slate-100 flex justify-between text-sm">
+                  <span className="font-extrabold text-slate-900">مبلغ قابل پرداخت</span>
+                  <span className="font-black text-[#0F7B33] tabular-nums">
+                    {formatToman(summary.totalPayable)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setStep('checkout')}
+                  className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26]"
+                >
+                  <span>ادامه و ثبت سفارش</span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearCart}
+                  className="h-12 rounded-2xl bg-slate-100 text-slate-700 text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-slate-200"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>پاک کردن سبد</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Checkout Form */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-7 space-y-4">
+            {/* Delivery Address */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                  <MapPin className="w-4 h-4 text-[#0F7B33]" />
+                  <span>آدرس ارسال</span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {addresses.map((addr) => {
+                  const selected = addr.id === selectedAddressId;
+                  return (
+                    <button
+                      key={addr.id}
+                      type="button"
+                      onClick={() => setSelectedAddressId(addr.id)}
+                      className={`w-full text-right rounded-2xl border p-3.5 flex items-start justify-between gap-3 transition ${
+                        selected
+                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-slate-900">
+                            {addr.label}
+                          </span>
+                          {addr.isDefault && (
+                            <span className="text-xs font-semibold text-[#0F7B33]">
+                              (پیش‌فرض)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 leading-5">
+                          {addr.addressLine}
+                        </p>
+                      </div>
+                      <span
+                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                          selected ? 'border-[#0F7B33]' : 'border-slate-300'
+                        }`}
+                      >
+                        {selected && (
+                          <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setNewAddressOpen(true)}
+                className="w-full h-11 rounded-2xl border-2 border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-xs font-bold text-[#0F7B33]"
+              >
+                + افزودن آدرس جدید
+              </button>
+            </div>
+
+            {/* Delivery Time */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <Clock className="w-4 h-4 text-[#0F7B33]" />
+                <span>زمان ارسال</span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {deliverySlots.map((slot) => {
+                  const selected = slot.id === selectedSlotId;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => setSelectedSlotId(slot.id)}
+                      className={`relative rounded-2xl border p-3 text-center transition ${
+                        selected
+                          ? 'border-[#0F7B33] bg-[#EFF7F1] text-[#0F7B33]'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold">{slot.dayLabel}</p>
+                      <p className="text-[11px] mt-0.5 tabular-nums">{slot.timeLabel}</p>
+                      {selected && (
+                        <span className="absolute -bottom-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-2xl bg-[#F2F8F4] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <p className="font-bold text-[#0F7B33]">ارسال سریع در دسترس شماست.</p>
+                  <p className="text-slate-600">
+                    سفارش شما در سریع‌ترین زمان ممکن ارسال خواهد شد.
+                  </p>
+                </div>
+                <Truck className="w-6 h-6 text-[#0F7B33] shrink-0" />
+              </div>
+            </div>
+
+            {/* Order Note */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
+              <label
+                htmlFor="checkout-note"
+                className="flex items-center gap-2 text-sm font-extrabold text-slate-900"
+              >
+                <MessageSquare className="w-4 h-4 text-[#0F7B33]" />
+                <span>یادداشت سفارش (اختیاری)</span>
+              </label>
+              <input
+                id="checkout-note"
+                type="text"
+                value={orderNote}
+                onChange={(e) => setOrderNote(e.target.value)}
+                placeholder="مثلاً: زنگ بزنید، درب ساختمان قفل است..."
+                className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
+              />
+            </div>
+          </div>
+
+          {/* Payment & Summary Column */}
+          <div className="lg:col-span-5 space-y-4">
+            {/* Order Summary */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
+              <h2 className="text-sm font-extrabold text-slate-900">خلاصه سفارش</h2>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>جمع جزئیات ({toPersianDigits(summary.itemCount)} کالا)</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {formatToman(summary.subtotal)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>هزینه ارسال</span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {summary.shippingFee === 0
+                      ? 'رایگان'
+                      : formatToman(summary.shippingFee)}
+                  </span>
+                </div>
+                {summary.discountAmount > 0 && (
+                  <div className="flex justify-between text-rose-600">
+                    <span>تخفیف</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.discountAmount)}
+                    </span>
+                  </div>
+                )}
+                <div className="pt-2 border-t border-slate-100 flex justify-between text-sm">
+                  <span className="font-extrabold text-slate-900">مبلغ قابل پرداخت</span>
+                  <span className="font-black text-[#0F7B33] tabular-nums">
+                    {formatToman(summary.totalPayable)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Payment Method */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
+              <h2 className="text-sm font-extrabold text-slate-900">روش پرداخت</h2>
+              {[
+                {
+                  id: 'online' as PaymentMethodId,
+                  title: 'پرداخت آنلاین',
+                  sub: 'کلیه کارت‌های بانکی شتاب',
+                  icon: CreditCard,
+                },
+                {
+                  id: 'cod' as PaymentMethodId,
+                  title: 'پرداخت درب منزل',
+                  sub: 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
+                  icon: Banknote,
+                },
+                {
+                  id: 'wallet' as PaymentMethodId,
+                  title: 'کیف پول زبیلو',
+                  sub: `موجودی کیف پول شما: ${formatToman(walletBalance)}`,
+                  icon: Wallet,
+                },
+              ].map((method) => {
+                const selected = paymentMethod === method.id;
+                return (
+                  <button
+                    key={method.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(method.id)}
+                    className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
+                      selected
+                        ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <method.icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">{method.title}</p>
+                        <p className="text-[11px] text-slate-500">{method.sub}</p>
+                      </div>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        selected ? 'border-[#0F7B33]' : 'border-slate-300'
+                      }`}
+                    >
+                      {selected && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {submitError && (
+              <p className="text-xs text-rose-600 font-semibold text-center">
+                {submitError}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleSubmitOrder}
+              className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 transition"
+            >
+              <span>{isSubmitting ? 'در حال ثبت سفارش...' : 'ثبت سفارش و پرداخت'}</span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Add Address Modal */}
+      {newAddressOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">افزودن آدرس جدید</h3>
+              <button
+                type="button"
+                onClick={() => setNewAddressOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveAddress} className="space-y-3">
+              <input
+                type="text"
+                value={newAddrLabel}
+                onChange={(e) => setNewAddrLabel(e.target.value)}
+                placeholder="عنوان آدرس (مثلاً منزل پدر)"
+                className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm"
+              />
+              <textarea
+                rows={3}
+                value={newAddrLine}
+                onChange={(e) => setNewAddrLine(e.target.value)}
+                placeholder="آدرس کامل پستی، پلاک و واحد..."
+                className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+              />
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold"
+              >
+                ذخیره آدرس
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

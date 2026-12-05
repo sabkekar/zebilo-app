@@ -1,0 +1,567 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ClipboardList,
+  Home,
+  LayoutGrid,
+  Search,
+  Server,
+  ShoppingBasket,
+  User,
+  WifiOff,
+  X,
+  Zap,
+} from 'lucide-react';
+import { CartCheckoutView } from './components/CartCheckoutView';
+import { CategoriesView } from './components/CategoriesView';
+import { HomeView } from './components/HomeView';
+import { OnboardingAuthScreen } from './components/OnboardingAuthScreen';
+import { OrdersView } from './components/OrdersView';
+import { ProductDetailView } from './components/ProductDetailView';
+import { ProfileView } from './components/ProfileView';
+import { QuickBuyView } from './components/QuickBuyView';
+import { SearchView } from './components/SearchView';
+import { WordPressSyncModal } from './components/WordPressSyncModal';
+import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
+import {
+  SEED_ADDRESSES,
+  SEED_CATEGORIES,
+  SEED_COUPONS,
+  SEED_DELIVERY_SLOTS,
+  SEED_ORDERS,
+  SEED_PRODUCTS,
+} from './data/seedCatalog';
+import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  calculateCartSummary,
+  toPersianDigits,
+  type AppCategory,
+  type AppOrder,
+  type AppProduct,
+  type CartItem,
+  type CouponInfo,
+  type DeliveryAddress,
+  type OrderStatus,
+} from './lib/storeLogic';
+
+type ActiveRoute =
+  | 'home'
+  | 'categories'
+  | 'search'
+  | 'quick-buy'
+  | 'cart'
+  | 'checkout'
+  | 'orders'
+  | 'profile'
+  | 'product-detail';
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') return true;
+      return window.localStorage.getItem('zabilo_auth') === '1';
+    }
+    return false;
+  });
+
+  const [userName, setUserName] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return window.localStorage.getItem('zabilo_user_name') || 'احمد رضایی';
+    }
+    return 'احمد رضایی';
+  });
+
+  const [userPhone, setUserPhone] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return window.localStorage.getItem('zabilo_user_phone') || '09121234567';
+    }
+    return '09121234567';
+  });
+
+  const [route, setRoute] = useState<ActiveRoute>('home');
+  const [previousRoute, setPreviousRoute] = useState<ActiveRoute>('home');
+  const [selectedProduct, setSelectedProduct] = useState<AppProduct | null>(null);
+  const [searchInitQuery, setSearchInitQuery] = useState('');
+  const [searchInitCategory, setSearchInitCategory] = useState<string | undefined>(
+    undefined
+  );
+  const [ordersFilter, setOrdersFilter] = useState<OrderStatus | 'all'>('all');
+
+  const [products, setProducts] = useState<AppProduct[]>(SEED_PRODUCTS);
+  const [categories, setCategories] = useState<AppCategory[]>(SEED_CATEGORIES);
+  const [catalogSource, setCatalogSource] = useState<
+    'wordpress' | 'demo' | 'demo-fallback'
+  >('demo');
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const [orders, setOrders] = useState<AppOrder[]>(SEED_ORDERS);
+  const [addresses, setAddresses] = useState<DeliveryAddress[]>(SEED_ADDRESSES);
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponInfo | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<Set<number>>(
+    () => new Set([1, 2, 5])
+  );
+
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => [
+    { product: SEED_PRODUCTS[0], quantity: 2 },
+    { product: SEED_PRODUCTS[1], quantity: 1 },
+  ]);
+
+  const [wpModalOpen, setWpModalOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  const loadCatalogAndOrders = useCallback(async (forceSync = false) => {
+    setIsSyncing(true);
+    try {
+      const [catRes, ordRes] = await Promise.all([
+        fetch(`/api/store/catalog${forceSync ? '?sync=1' : ''}`),
+        fetch('/api/store/orders'),
+      ]);
+
+      if (catRes.ok) {
+        const catData = (await catRes.json()) as {
+          source: 'wordpress' | 'demo' | 'demo-fallback';
+          products: AppProduct[];
+          categories: AppCategory[];
+        };
+        if (Array.isArray(catData.products) && catData.products.length > 0) {
+          setProducts(catData.products);
+        }
+        if (Array.isArray(catData.categories) && catData.categories.length > 0) {
+          setCategories(catData.categories);
+        }
+        setCatalogSource(catData.source);
+      }
+
+      if (ordRes.ok) {
+        const ordData = (await ordRes.json()) as { orders: AppOrder[] };
+        if (Array.isArray(ordData.orders)) {
+          setOrders(ordData.orders);
+        }
+      }
+    } catch {
+      // Keep cached/seed data on transient network errors
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCatalogAndOrders(false);
+  }, [loadCatalogAndOrders]);
+
+  const cartQuantities = useMemo(() => {
+    const map: Record<number, number> = {};
+    for (const item of cartItems) {
+      map[item.product.id] = item.quantity;
+    }
+    return map;
+  }, [cartItems]);
+
+  const cartSummary = useMemo(
+    () => calculateCartSummary(cartItems, appliedCoupon),
+    [cartItems, appliedCoupon]
+  );
+
+  const handleUpdateCartQty = (product: AppProduct, delta: number) => {
+    setCartItems((prev) => {
+      const idx = prev.findIndex((x) => x.product.id === product.id);
+      if (idx === -1) {
+        if (delta <= 0) return prev;
+        return [...prev, { product, quantity: delta }];
+      }
+      const nextQty = prev[idx].quantity + delta;
+      if (nextQty <= 0) {
+        return prev.filter((x) => x.product.id !== product.id);
+      }
+      const copy = [...prev];
+      copy[idx] = { ...copy[idx], quantity: nextQty };
+      return copy;
+    });
+  };
+
+  const handleSetCartQty = (product: AppProduct, qty: number) => {
+    setCartItems((prev) => {
+      if (qty <= 0) return prev.filter((x) => x.product.id !== product.id);
+      const idx = prev.findIndex((x) => x.product.id === product.id);
+      if (idx === -1) return [...prev, { product, quantity: qty }];
+      const copy = [...prev];
+      copy[idx] = { ...copy[idx], quantity: qty };
+      return copy;
+    });
+  };
+
+  const handleToggleFavorite = (productId: number) => {
+    setFavoriteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+      } else {
+        next.add(productId);
+      }
+      return next;
+    });
+  };
+
+  const navigateTo = (next: ActiveRoute) => {
+    setPreviousRoute(route);
+    setRoute(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenSearch = (query = '', categoryId?: string) => {
+    setSearchInitQuery(query);
+    setSearchInitCategory(categoryId);
+    navigateTo('search');
+  };
+
+  const handleOpenProduct = (product: AppProduct) => {
+    setSelectedProduct(product);
+    navigateTo('product-detail');
+  };
+
+  const handleSyncOrderToWp = async (orderId: string) => {
+    const res = await fetch(`/api/store/orders/${orderId}/sync`, {
+      method: 'POST',
+    });
+    const data = (await res.json()) as { ok: boolean; order?: AppOrder };
+    if (data.order) {
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? data.order! : o))
+      );
+    }
+  };
+
+  if (!isAuthenticated) {
+    return (
+      <OnboardingAuthScreen
+        onAuthenticated={({ name, phone }) => {
+          setUserName(name);
+          setUserPhone(phone);
+          setIsAuthenticated(true);
+          window.localStorage.setItem('zabilo_auth', '1');
+          window.localStorage.setItem('zabilo_user_name', name);
+          window.localStorage.setItem('zabilo_user_phone', phone);
+        }}
+      />
+    );
+  }
+
+  const navItems: Array<{
+    id: ActiveRoute;
+    label: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'home', label: 'خانه', Icon: Home },
+    { id: 'categories', label: 'دسته‌بندی', Icon: LayoutGrid },
+    { id: 'quick-buy', label: 'خرید سریع', Icon: Zap },
+    { id: 'orders', label: 'سفارش‌ها', Icon: ClipboardList },
+    { id: 'profile', label: 'پروفایل', Icon: User },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F6FAF7] text-[#1A241E]">
+      {/* Desktop Top Navigation Bar */}
+      <header className="hidden md:block sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E3EDE6]">
+        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            className="text-xl font-black text-[#0F7B33] whitespace-nowrap shrink-0"
+          >
+            زبیلو
+          </button>
+
+          <nav
+            aria-label="منوی اصلی دسکتاپ"
+            className="flex items-center gap-6 text-sm font-semibold"
+          >
+            {navItems.map((item) => {
+              const active = route === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateTo(item.id)}
+                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition ${
+                    active
+                      ? 'border-[#0F7B33] text-[#0F7B33]'
+                      : 'border-transparent text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => handleOpenSearch('')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 inline-flex items-center gap-1 transition ${
+                route === 'search'
+                  ? 'border-[#0F7B33] text-[#0F7B33]'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Search className="w-4 h-4" />
+              <span>جستجو</span>
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setWpModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4EAD9] bg-[#F4F9F5] text-xs font-bold text-[#0F7B33] hover:bg-[#E7F4EB] whitespace-nowrap"
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>
+                {catalogSource === 'wordpress' ? 'متصل به وردپرس' : 'اتصال به وردپرس'}
+              </span>
+            </button>
+            <ZabiloBasketBadgeIcon
+              count={cartSummary.totalUnits}
+              onClick={() => navigateTo('cart')}
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Main Responsive Viewport Container */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-3 pb-24 md:pb-10">
+        {route === 'home' && (
+          <HomeView
+            userName={userName}
+            products={products}
+            categories={categories}
+            cartQuantities={cartQuantities}
+            favoriteIds={favoriteIds}
+            catalogSource={catalogSource}
+            isSyncing={isSyncing}
+            onSyncCatalog={() => void loadCatalogAndOrders(true)}
+            onOpenSearch={handleOpenSearch}
+            onSelectCategory={(catId) => handleOpenSearch('', catId)}
+            onOpenProduct={handleOpenProduct}
+            onUpdateCartQty={handleUpdateCartQty}
+            onToggleFavorite={handleToggleFavorite}
+            onOpenCart={() => navigateTo('cart')}
+            onOpenNotifications={() => setNotificationsOpen(true)}
+            onOpenWpSettings={() => setWpModalOpen(true)}
+          />
+        )}
+
+        {route === 'categories' && (
+          <CategoriesView
+            categories={categories}
+            cartUnits={cartSummary.totalUnits}
+            onBack={() => navigateTo('home')}
+            onSelectCategory={(catId) => handleOpenSearch('', catId)}
+            onOpenSearch={(q) => handleOpenSearch(q)}
+            onOpenCart={() => navigateTo('cart')}
+          />
+        )}
+
+        {route === 'search' && (
+          <SearchView
+            key={`${searchInitQuery}-${searchInitCategory ?? ''}`}
+            products={products}
+            categories={categories}
+            initialQuery={searchInitQuery}
+            initialCategoryId={searchInitCategory}
+            cartQuantities={cartQuantities}
+            favoriteIds={favoriteIds}
+            cartUnits={cartSummary.totalUnits}
+            onBack={() => navigateTo('home')}
+            onOpenProduct={handleOpenProduct}
+            onUpdateCartQty={handleUpdateCartQty}
+            onToggleFavorite={handleToggleFavorite}
+            onOpenCart={() => navigateTo('cart')}
+          />
+        )}
+
+        {route === 'product-detail' && selectedProduct && (
+          <ProductDetailView
+            product={selectedProduct}
+            cartQty={cartQuantities[selectedProduct.id] || 0}
+            cartSubtotal={cartSummary.subtotal}
+            cartUnits={cartSummary.totalUnits}
+            isFavorite={favoriteIds.has(selectedProduct.id)}
+            onBack={() =>
+              navigateTo(
+                previousRoute === 'product-detail' ? 'home' : previousRoute
+              )
+            }
+            onUpdateCartQty={handleUpdateCartQty}
+            onSetCartQty={handleSetCartQty}
+            onToggleFavorite={handleToggleFavorite}
+            onOpenCart={() => navigateTo('cart')}
+          />
+        )}
+
+        {route === 'quick-buy' && (
+          <QuickBuyView
+            products={products}
+            cartQuantities={cartQuantities}
+            cartSubtotal={cartSummary.subtotal}
+            cartUnits={cartSummary.totalUnits}
+            onBack={() => navigateTo('home')}
+            onOpenProduct={handleOpenProduct}
+            onUpdateCartQty={handleUpdateCartQty}
+            onQuickCheckout={() => navigateTo('checkout')}
+            onOpenCart={() => navigateTo('cart')}
+          />
+        )}
+
+        {(route === 'cart' || route === 'checkout') && (
+          <CartCheckoutView
+            key={route}
+            items={cartItems}
+            addresses={addresses}
+            deliverySlots={SEED_DELIVERY_SLOTS}
+            appliedCoupon={appliedCoupon}
+            customerName={userName}
+            customerPhone={userPhone}
+            walletBalance={24000}
+            initialStep={route === 'checkout' ? 'checkout' : 'cart'}
+            onBack={() => navigateTo('home')}
+            onUpdateQty={(productId, delta) => {
+              const found = cartItems.find((i) => i.product.id === productId);
+              if (found) handleUpdateCartQty(found.product, delta);
+            }}
+            onRemoveItem={(productId) =>
+              setCartItems((prev) =>
+                prev.filter((i) => i.product.id !== productId)
+              )
+            }
+            onClearCart={() => {
+              setCartItems([]);
+              setAppliedCoupon(null);
+            }}
+            onApplyCoupon={setAppliedCoupon}
+            onAddAddress={(addr) => setAddresses((prev) => [...prev, addr])}
+            onOrderCreated={(order) => setOrders((prev) => [order, ...prev])}
+            onAddMoreProducts={() => navigateTo('home')}
+            onGoToOrders={() => {
+              setOrdersFilter('all');
+              navigateTo('orders');
+            }}
+          />
+        )}
+
+        {route === 'orders' && (
+          <OrdersView
+            key={ordersFilter}
+            orders={orders}
+            cartUnits={cartSummary.totalUnits}
+            initialFilter={ordersFilter}
+            onOpenCart={() => navigateTo('cart')}
+            onSyncOrderToWp={handleSyncOrderToWp}
+            onRefreshOrders={() => void loadCatalogAndOrders(true)}
+          />
+        )}
+
+        {route === 'profile' && (
+          <ProfileView
+            userName={userName}
+            userPhone={userPhone}
+            orders={orders}
+            favoritesCount={favoriteIds.size}
+            addressesCount={addresses.length}
+            couponsCount={SEED_COUPONS.length}
+            cartUnits={cartSummary.totalUnits}
+            catalogSource={catalogSource}
+            onOpenCart={() => navigateTo('cart')}
+            onOpenOrdersWithFilter={(status) => {
+              setOrdersFilter(status);
+              navigateTo('orders');
+            }}
+            onOpenWpSettings={() => setWpModalOpen(true)}
+            onOpenNotifications={() => setNotificationsOpen(true)}
+            onUpdateUserName={(name) => {
+              setUserName(name);
+              window.localStorage.setItem('zabilo_user_name', name);
+            }}
+            onLogout={() => {
+              window.localStorage.removeItem('zabilo_auth');
+              setIsAuthenticated(false);
+            }}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs) */}
+      <nav
+        aria-label="ناوبری پایین موبایل"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 h-16 grid grid-cols-5 items-center"
+      >
+        {navItems.map((item) => {
+          const active = route === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTo(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-2xl transition ${
+                active ? 'text-[#0F7B33] bg-[#EBF7EE]' : 'text-slate-500'
+              }`}
+            >
+              <item.Icon className="w-5 h-5" />
+              <span className="text-[10px] font-bold">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Offline Banner */}
+      {!isOnline && (
+        <div className="fixed bottom-20 right-4 z-50 rounded-xl bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-lg flex items-center gap-2">
+          <WifiOff className="w-4 h-4" />
+          <span>حالت آفلاین — نمایش اطلاعات ذخیره‌شده</span>
+        </div>
+      )}
+
+      {/* Notifications Drawer */}
+      {notificationsOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h2 className="text-base font-extrabold text-slate-900">اعلان‌های زبیلو</h2>
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-2.5 text-xs">
+              <div className="rounded-2xl bg-[#F4F9F5] p-3 space-y-1">
+                <p className="font-bold text-[#0F7B33]">تخفیف ۳۰٪ میوه و سبزیجات</p>
+                <p className="text-slate-600">
+                  تنها تا پایان امروز با کد تخفیف ZABILO20 از تخفیف ویژه بهره‌مند شوید.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 p-3 space-y-1">
+                <p className="font-bold text-slate-900">وضعیت اتصال به وردپرس</p>
+                <p className="text-slate-600">
+                  {catalogSource === 'wordpress'
+                    ? 'کاتالوگ و سفارش‌ها مستقیماً با سایت وردپرسی شما همگام هستند.'
+                    : 'برای اتصال به سایت وردپرسی خود، وارد بخش تنظیمات ووکامرس در پروفایل شوید.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* WordPress / WooCommerce Sync Settings Modal */}
+      <WordPressSyncModal
+        open={wpModalOpen}
+        onClose={() => setWpModalOpen(false)}
+        onSynced={async () => {
+          await loadCatalogAndOrders(true);
+        }}
+      />
+    </div>
+  );
+}

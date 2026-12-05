@@ -1,0 +1,443 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Bell,
+  Heart,
+  Mic,
+  Minus,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingBasket,
+  Star,
+} from 'lucide-react';
+import {
+  formatToman,
+  toPersianDigits,
+  type AppCategory,
+  type AppProduct,
+} from '../lib/storeLogic';
+import {
+  CategoryVisual,
+  ProductVisual,
+  UserAvatarGraphic,
+  ZabiloBasketBadgeIcon,
+} from './ZabiloVisuals';
+
+interface HomeViewProps {
+  userName: string;
+  products: AppProduct[];
+  categories: AppCategory[];
+  cartQuantities: Record<number, number>;
+  favoriteIds: Set<number>;
+  catalogSource: 'wordpress' | 'demo' | 'demo-fallback';
+  isSyncing: boolean;
+  onSyncCatalog: () => void;
+  onOpenSearch: (initialQuery?: string, categoryId?: string) => void;
+  onSelectCategory: (categoryId: string) => void;
+  onOpenProduct: (product: AppProduct) => void;
+  onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onToggleFavorite: (productId: number) => void;
+  onOpenCart: () => void;
+  onOpenNotifications: () => void;
+  onOpenWpSettings: () => void;
+}
+
+const PROMO_SLIDES = [
+  {
+    id: 0,
+    title: 'تخفیف ویژه امروز',
+    highlight: 'تا ۳۰٪ تخفیف',
+    subtitle: 'میوه و صیفی‌جات تازه مزرعه',
+    filterCategory: 'fruits',
+  },
+  {
+    id: 1,
+    title: 'لبنیات تازه روزانه',
+    highlight: 'ارسال زیر ۳۰ دقیقه',
+    subtitle: 'شیر، پنیر و ماست مستقیم از کارخانه',
+    filterCategory: 'dairy',
+  },
+  {
+    id: 2,
+    title: 'تامین کالاهای اساسی',
+    highlight: 'ارسال رایگان بالای ۵۰۰ هزار تومان',
+    subtitle: 'برنج ایرانی، روغن و خواربار درجه یک',
+    filterCategory: 'bread',
+  },
+];
+
+export const HomeView: React.FC<HomeViewProps> = ({
+  userName,
+  products,
+  categories,
+  cartQuantities,
+  favoriteIds,
+  catalogSource,
+  isSyncing,
+  onSyncCatalog,
+  onOpenSearch,
+  onSelectCategory,
+  onOpenProduct,
+  onUpdateCartQty,
+  onToggleFavorite,
+  onOpenCart,
+  onOpenNotifications,
+  onOpenWpSettings,
+}) => {
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [slideIdx, setSlideIdx] = useState(0);
+
+  const firstName = userName.split(' ')[0] || 'احمد';
+
+  const visibleProducts =
+    activeCategory === 'all'
+      ? products
+      : products.filter((p) => p.categoryId === activeCategory);
+
+  const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
+  const currentSlide = PROMO_SLIDES[slideIdx];
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onOpenSearch(searchInput.trim());
+  };
+
+  return (
+    <div className="space-y-5 pb-6">
+      {/* Mobile & Compact Header */}
+      <header className="flex items-center justify-between gap-3 pt-1">
+        <div className="flex items-center gap-3 min-w-0">
+          <UserAvatarGraphic size="sm" />
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+              سلام {firstName}
+            </h1>
+            <p className="text-xs text-slate-500">امروز چی لازم داری؟</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenWpSettings}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DCEADF] bg-white text-xs font-semibold text-[#0F7B33] hover:bg-[#EFF7F1] transition whitespace-nowrap"
+          >
+            <span>
+              {catalogSource === 'wordpress' ? 'متصل به وردپرس' : 'حالت دمو / اتصال وردپرس'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSyncCatalog}
+            aria-label="بروزرسانی محصولات از سرور"
+            title="بروزرسانی محصولات"
+            className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-600 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-[#0F7B33]' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            aria-label="اعلان‌ها"
+            className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
+          >
+            <Bell className="w-5 h-5" />
+            <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#0F7B33] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+              {toPersianDigits(2)}
+            </span>
+          </button>
+
+          <div className="md:hidden">
+            <ZabiloBasketBadgeIcon
+              count={totalCartUnits}
+              onClick={onOpenCart}
+              ariaLabel="مشاهده زنبیل خرید"
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Search Bar */}
+      <form onSubmit={handleSearchSubmit} className="relative">
+        <label htmlFor="home-search-input" className="sr-only">
+          جستجوی محصول
+        </label>
+        <input
+          id="home-search-input"
+          type="text"
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+          placeholder="دنبال چه محصولی هستید؟"
+          className="w-full h-12 rounded-2xl bg-white border border-slate-200/90 shadow-xs pr-12 pl-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33]"
+        />
+        <button
+          type="submit"
+          aria-label="جستجو"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
+        >
+          <Search className="w-5 h-5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenSearch('شیر')}
+          aria-label="جستجوی سریع شیر"
+          className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
+        >
+          <Mic className="w-5 h-5" />
+        </button>
+      </form>
+
+      {/* Horizontal Category Strip */}
+      <section aria-label="دسته‌بندی‌های سریع">
+        <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
+          <button
+            type="button"
+            onClick={() => setActiveCategory('all')}
+            className="flex flex-col items-center gap-1.5 shrink-0 min-w-[66px]"
+          >
+            <div
+              className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
+                activeCategory === 'all'
+                  ? 'bg-[#E9F5EC] border-[#0F7B33]'
+                  : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
+              }`}
+            >
+              <ShoppingBasket className="w-7 h-7 text-[#0F7B33]" />
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+                activeCategory === 'all'
+                  ? 'bg-[#0F7B33] text-white'
+                  : 'text-slate-700'
+              }`}
+            >
+              همه
+            </span>
+          </button>
+
+          {categories.slice(0, 8).map((cat) => {
+            const isActive = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setActiveCategory(isActive ? 'all' : cat.id)}
+                className="flex flex-col items-center gap-1.5 shrink-0 min-w-[66px]"
+              >
+                <div
+                  className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
+                    isActive
+                      ? 'bg-[#E9F5EC] border-[#0F7B33]'
+                      : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
+                  }`}
+                >
+                  <CategoryVisual visualKey={cat.visualKey} size="sm" />
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
+                    isActive ? 'bg-[#0F7B33] text-white' : 'text-slate-700'
+                  }`}
+                >
+                  {cat.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Promotional Hero Banner */}
+      <section className="rounded-3xl bg-gradient-to-l from-[#E6F4EA] via-[#EDF8F0] to-[#F7FCF8] border border-[#D9EDE0] p-4 sm:p-6 overflow-hidden relative">
+        <div className="grid grid-cols-12 items-center gap-4">
+          <div className="col-span-7 sm:col-span-7 space-y-2.5">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-[#114222] leading-snug">
+              {currentSlide.title}
+            </h2>
+            <p className="text-lg sm:text-xl font-black text-[#0F7B33]">
+              {currentSlide.highlight}
+            </p>
+            <p className="text-xs text-[#2D623F] hidden sm:block">
+              {currentSlide.subtitle}
+            </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => onSelectCategory(currentSlide.filterCategory)}
+                className="px-6 py-2.5 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold shadow-sm hover:bg-[#0A5F26] transition"
+              >
+                مشاهده
+              </button>
+            </div>
+          </div>
+
+          <div className="col-span-5 sm:col-span-5 flex justify-center">
+            <img
+              src="/src/assets/images/hero_veggie_basket_1796286039427.jpg"
+              alt="سبد سبزیجات و میوه تازه زبیلو"
+              referrerPolicy="no-referrer"
+              className="w-full max-w-[210px] aspect-[4/3] object-cover rounded-2xl mix-blend-multiply"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-center gap-1.5 mt-3">
+          {PROMO_SLIDES.map((s, idx) => (
+            <button
+              key={s.id}
+              type="button"
+              aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+              onClick={() => setSlideIdx(idx)}
+              className={`h-2 rounded-full transition-all ${
+                idx === slideIdx ? 'w-5 bg-[#0F7B33]' : 'w-2 bg-[#B5D9C0]'
+              }`}
+            />
+          ))}
+        </div>
+      </section>
+
+      {/* Recommended / Filtered Products Section */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+            {activeCategory === 'all'
+              ? 'محصولات پیشنهادی'
+              : `محصولات ${categories.find((c) => c.id === activeCategory)?.name ?? ''}`}
+          </h2>
+          <button
+            type="button"
+            onClick={() => onOpenSearch('', activeCategory === 'all' ? undefined : activeCategory)}
+            className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26]"
+          >
+            <span>مشاهده همه</span>
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          {visibleProducts.map((product) => {
+            const qty = cartQuantities[product.id] || 0;
+            const isFav = favoriteIds.has(product.id);
+            return (
+              <article
+                key={product.id}
+                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col justify-between shadow-2xs hover:shadow-md transition-shadow"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    {product.discountPercent ? (
+                      <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[11px] font-bold tabular-nums">
+                        {toPersianDigits(product.discountPercent)}٪
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onToggleFavorite(product.id)}
+                      aria-label={`افزودن ${product.name} به علاقه‌مندی‌ها`}
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-500 transition"
+                    >
+                      <Heart
+                        className={`w-4 h-4 ${
+                          isFav ? 'fill-rose-500 text-rose-500' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct(product)}
+                    className="w-full aspect-square rounded-xl bg-white overflow-hidden flex items-center justify-center mb-2 focus-visible:outline-2 focus-visible:outline-[#0F7B33]"
+                  >
+                    <ProductVisual
+                      image={product.image}
+                      visualKey={product.visualKey}
+                      name={product.name}
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct(product)}
+                    className="w-full text-right"
+                  >
+                    <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
+                      {product.name}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                      {product.subtitle}
+                    </p>
+                  </button>
+                </div>
+
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex items-end justify-between gap-1">
+                    <div>
+                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                        {formatToman(product.price)}
+                      </p>
+                      {product.originalPrice && (
+                        <p className="text-[11px] text-slate-400 line-through tabular-nums">
+                          {formatToman(product.originalPrice)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="text-left">
+                      <span className="block text-[11px] font-semibold text-[#0F7B33]">
+                        {product.inStock ? 'موجود' : 'ناموجود'}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
+                        {toPersianDigits(product.rating)}
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      </span>
+                    </div>
+                  </div>
+
+                  {qty === 0 ? (
+                    <button
+                      type="button"
+                      disabled={!product.inStock}
+                      onClick={() => onUpdateCartQty(product, 1)}
+                      className="w-full h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:opacity-50 transition"
+                    >
+                      <ShoppingBasket className="w-4 h-4" />
+                      <span>افزودن به زبیلو</span>
+                    </button>
+                  ) : (
+                    <div className="w-full h-10 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1.5 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(product, 1)}
+                        aria-label={`افزایش تعداد ${product.name}`}
+                        className="w-8 h-8 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white transition"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                        {toPersianDigits(qty)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(product, -1)}
+                        aria-label={`کاهش تعداد ${product.name}`}
+                        className="w-8 h-8 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-rose-50 hover:text-rose-600 transition"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+};

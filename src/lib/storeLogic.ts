@@ -1,0 +1,542 @@
+export type CategoryId =
+  | 'dairy'
+  | 'fruits'
+  | 'protein'
+  | 'beverages'
+  | 'bread'
+  | 'snacks'
+  | 'personal'
+  | 'cleaning'
+  | 'canned'
+  | 'baby'
+  | 'nuts'
+  | 'pets';
+
+export interface AppCategory {
+  id: string;
+  slug: string;
+  name: string;
+  productCount: number;
+  wpCategoryId?: number;
+  visualKey: CategoryId;
+  image?: string;
+}
+
+export interface ProductSpec {
+  brand: string;
+  productType: string;
+  weight: string;
+  origin: string;
+  expiry: string;
+  storage: string;
+}
+
+export interface AppProduct {
+  id: number;
+  wpProductId?: number;
+  name: string;
+  subtitle: string;
+  categoryId: string;
+  categoryName: string;
+  price: number;
+  originalPrice?: number;
+  discountPercent?: number;
+  rating: number;
+  reviewCount: number;
+  salesCount: number;
+  inStock: boolean;
+  stockQuantity: number;
+  image?: string;
+  visualKey: string;
+  description: string;
+  specs: ProductSpec;
+  isRecommended?: boolean;
+  isRecent?: boolean;
+  isFrequent?: boolean;
+}
+
+export interface CartItem {
+  product: AppProduct;
+  quantity: number;
+}
+
+export interface CouponInfo {
+  code: string;
+  type: 'fixed' | 'percent' | 'free_shipping';
+  amount: number;
+  maxDiscount?: number;
+  minSpend?: number;
+  description: string;
+}
+
+export interface DeliveryAddress {
+  id: string;
+  label: string;
+  addressLine: string;
+  city: string;
+  postalCode?: string;
+  isDefault?: boolean;
+}
+
+export interface DeliverySlot {
+  id: string;
+  dayLabel: string;
+  timeLabel: string;
+  isExpress?: boolean;
+  extraFee?: number;
+}
+
+export type PaymentMethodId = 'online' | 'cod' | 'wallet';
+
+export type OrderStatus = 'processing' | 'shipping' | 'completed' | 'cancelled';
+
+export interface OrderItemSummary {
+  productId: number;
+  wpProductId?: number;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  image?: string;
+  visualKey: string;
+}
+
+export interface AppOrder {
+  id: string;
+  orderNumber: string;
+  wpOrderId?: number;
+  wpSynced: boolean;
+  syncError?: string;
+  createdAtLabel: string;
+  createdAtIso: string;
+  status: OrderStatus;
+  deliveryWindowLabel: string;
+  paymentMethod: PaymentMethodId;
+  paymentMethodTitle: string;
+  addressLabel: string;
+  addressLine: string;
+  customerName: string;
+  customerPhone: string;
+  customerNote?: string;
+  couponCode?: string;
+  subtotal: number;
+  shippingFee: number;
+  discountAmount: number;
+  totalAmount: number;
+  items: OrderItemSummary[];
+}
+
+export interface WordPressConfigStatus {
+  siteUrl: string;
+  consumerKeyMasked: string;
+  hasSecret: boolean;
+  mode: 'live' | 'demo';
+  lastSyncAt?: string;
+  lastError?: string;
+}
+
+export const FREE_SHIPPING_THRESHOLD = 500_000;
+export const STANDARD_DELIVERY_FEE = 29_000;
+
+const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+
+export function toPersianDigits(input: string | number): string {
+  return String(input).replace(/\d/g, (d) => PERSIAN_DIGITS[Number(d)] ?? d);
+}
+
+export function toEnglishDigits(input: string): string {
+  return input
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+}
+
+export function formatToman(amount: number): string {
+  const safe = Math.max(0, Math.round(amount));
+  return `${toPersianDigits(safe.toLocaleString('en-US'))} تومان`;
+}
+
+export function formatNumericFa(amount: number): string {
+  const safe = Math.max(0, Math.round(amount));
+  return toPersianDigits(safe.toLocaleString('en-US'));
+}
+
+export function normalizeIranPhone(raw: string): string {
+  const digits = toEnglishDigits(raw).replace(/\D/g, '');
+  if (digits.startsWith('98') && digits.length === 12) {
+    return `0${digits.slice(2)}`;
+  }
+  if (digits.startsWith('9') && digits.length === 10) {
+    return `0${digits}`;
+  }
+  return digits;
+}
+
+export function isValidIranPhone(raw: string): boolean {
+  const normalized = normalizeIranPhone(raw);
+  return /^09\d{9}$/.test(normalized);
+}
+
+export function formatIranPhoneDisplay(raw: string): string {
+  const normalized = normalizeIranPhone(raw);
+  if (normalized.length === 11) {
+    return toPersianDigits(
+      `${normalized.slice(0, 4)} ${normalized.slice(4, 7)} ${normalized.slice(7)}`
+    );
+  }
+  return toPersianDigits(normalized);
+}
+
+export interface CartSummary {
+  subtotal: number;
+  itemCount: number;
+  totalUnits: number;
+  shippingFee: number;
+  discountAmount: number;
+  totalPayable: number;
+  remainingForFreeShipping: number;
+  freeShippingProgress: number;
+}
+
+export function calculateCartSummary(
+  items: CartItem[],
+  coupon: CouponInfo | null = null,
+  extraSlotFee = 0
+): CartSummary {
+  const validItems = items.filter((item) => item.quantity > 0);
+  const subtotal = validItems.reduce(
+    (sum, item) => sum + item.product.price * item.quantity,
+    0
+  );
+  const itemCount = validItems.length;
+  const totalUnits = validItems.reduce((sum, item) => sum + item.quantity, 0);
+
+  if (subtotal === 0) {
+    return {
+      subtotal: 0,
+      itemCount: 0,
+      totalUnits: 0,
+      shippingFee: 0,
+      discountAmount: 0,
+      totalPayable: 0,
+      remainingForFreeShipping: FREE_SHIPPING_THRESHOLD,
+      freeShippingProgress: 0,
+    };
+  }
+
+  const meetsFreeShipping =
+    subtotal >= FREE_SHIPPING_THRESHOLD || coupon?.type === 'free_shipping';
+  const shippingFee = meetsFreeShipping ? 0 : STANDARD_DELIVERY_FEE + extraSlotFee;
+
+  let discountAmount = 0;
+  if (coupon && (!coupon.minSpend || subtotal >= coupon.minSpend)) {
+    if (coupon.type === 'fixed') {
+      discountAmount = Math.min(subtotal, coupon.amount);
+    } else if (coupon.type === 'percent') {
+      const pct = Math.round((subtotal * coupon.amount) / 100);
+      discountAmount = coupon.maxDiscount ? Math.min(pct, coupon.maxDiscount) : pct;
+    }
+  }
+
+  const totalPayable = Math.max(0, subtotal + shippingFee - discountAmount);
+  const remainingForFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
+  const freeShippingProgress = Math.min(
+    100,
+    Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100)
+  );
+
+  return {
+    subtotal,
+    itemCount,
+    totalUnits,
+    shippingFee,
+    discountAmount,
+    totalPayable,
+    remainingForFreeShipping,
+    freeShippingProgress,
+  };
+}
+
+export interface WooProductRaw {
+  id: number;
+  name: string;
+  slug?: string;
+  price?: string | number;
+  regular_price?: string | number;
+  sale_price?: string | number;
+  short_description?: string;
+  description?: string;
+  stock_status?: string;
+  stock_quantity?: number | null;
+  average_rating?: string;
+  rating_count?: number;
+  total_sales?: number;
+  images?: Array<{ src: string; alt?: string }>;
+  categories?: Array<{ id: number; name: string; slug?: string }>;
+  attributes?: Array<{ name: string; options?: string[] }>;
+}
+
+export function stripHtml(html: string | undefined): string {
+  if (!html) return '';
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
+  const sale = Number(wc.sale_price || wc.price || 0);
+  const regular = Number(wc.regular_price || sale);
+  const price = sale > 0 ? sale : regular;
+  const hasDiscount = regular > price && price > 0;
+  const discountPercent = hasDiscount
+    ? Math.round(((regular - price) / regular) * 100)
+    : undefined;
+
+  const primaryCat = wc.categories?.[0];
+  const findAttr = (keyword: string, fallback: string) =>
+    wc.attributes?.find((a) => a.name.includes(keyword))?.options?.[0] ?? fallback;
+
+  return {
+    id: wc.id,
+    wpProductId: wc.id,
+    name: wc.name,
+    subtitle: findAttr('وزن', findAttr('حجم', 'بسته‌بندی استاندارد')),
+    categoryId: primaryCat?.slug || String(primaryCat?.id || 'dairy'),
+    categoryName: primaryCat?.name || 'فروشگاه',
+    price,
+    originalPrice: hasDiscount ? regular : undefined,
+    discountPercent,
+    rating: Number(wc.average_rating || 4.8) || 4.8,
+    reviewCount: wc.rating_count || 18,
+    salesCount: wc.total_sales || 45,
+    inStock: wc.stock_status !== 'outofstock',
+    stockQuantity: wc.stock_quantity ?? 25,
+    image: wc.images?.[0]?.src,
+    visualKey: primaryCat?.slug || 'dairy',
+    description:
+      stripHtml(wc.description) ||
+      stripHtml(wc.short_description) ||
+      'محصول تازه و باکیفیت تامین‌شده مستقیم از فروشگاه زبیلو.',
+    specs: {
+      brand: findAttr('برند', 'زبیلو'),
+      productType: primaryCat?.name || 'کالای سوپرمارکتی',
+      weight: findAttr('وزن', 'استاندارد'),
+      origin: findAttr('کشور', 'ایران'),
+      expiry: findAttr('انقضا', 'تازه‌تولید'),
+      storage: findAttr('نگهداری', 'در جای خشک و خنک'),
+    },
+    isRecommended: true,
+  };
+}
+
+export interface WooCategoryRaw {
+  id: number;
+  name: string;
+  slug: string;
+  count?: number;
+  image?: { src: string } | null;
+}
+
+export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCategory {
+  const visualOrder: CategoryId[] = [
+    'dairy',
+    'fruits',
+    'protein',
+    'beverages',
+    'bread',
+    'snacks',
+    'personal',
+    'cleaning',
+    'canned',
+    'baby',
+    'nuts',
+    'pets',
+  ];
+  return {
+    id: wc.slug || String(wc.id),
+    slug: wc.slug,
+    name: wc.name,
+    productCount: wc.count ?? 0,
+    wpCategoryId: wc.id,
+    visualKey: visualOrder[idx % visualOrder.length],
+    image: wc.image?.src,
+  };
+}
+
+export interface WooOrderCreateInput {
+  customerName: string;
+  customerPhone: string;
+  address: DeliveryAddress;
+  deliverySlot: DeliverySlot;
+  paymentMethod: PaymentMethodId;
+  customerNote?: string;
+  couponCode?: string;
+  items: CartItem[];
+  shippingFee: number;
+  discountAmount: number;
+}
+
+export function getPaymentMethodTitle(method: PaymentMethodId): string {
+  switch (method) {
+    case 'online':
+      return 'پرداخت آنلاین';
+    case 'cod':
+      return 'پرداخت درب منزل';
+    case 'wallet':
+      return 'کیف پول زبیلو';
+  }
+}
+
+export function buildWooOrderPayload(input: WooOrderCreateInput) {
+  const [firstName, ...rest] = input.customerName.trim().split(/\s+/);
+  const lastName = rest.join(' ') || 'کاربر زبیلو';
+  const paymentTitle = getPaymentMethodTitle(input.paymentMethod);
+
+  return {
+    payment_method: input.paymentMethod === 'cod' ? 'cod' : 'bacs',
+    payment_method_title: paymentTitle,
+    set_paid: input.paymentMethod !== 'cod',
+    status: 'processing',
+    billing: {
+      first_name: firstName || 'مشتری',
+      last_name: lastName,
+      address_1: input.address.addressLine,
+      city: input.address.city,
+      postcode: input.address.postalCode || '4691700000',
+      country: 'IR',
+      phone: normalizeIranPhone(input.customerPhone),
+    },
+    shipping: {
+      first_name: firstName || 'مشتری',
+      last_name: lastName,
+      address_1: input.address.addressLine,
+      city: input.address.city,
+      postcode: input.address.postalCode || '4691700000',
+      country: 'IR',
+    },
+    line_items: input.items.map((item) => ({
+      product_id: item.product.wpProductId ?? item.product.id,
+      name: item.product.name,
+      quantity: item.quantity,
+      total: String(item.product.price * item.quantity),
+    })),
+    shipping_lines:
+      input.shippingFee > 0
+        ? [
+            {
+              method_id: input.deliverySlot.isExpress ? 'express_zabilo' : 'flat_rate',
+              method_title: `${input.deliverySlot.dayLabel} (${input.deliverySlot.timeLabel})`,
+              total: String(input.shippingFee),
+            },
+          ]
+        : [],
+    coupon_lines: input.couponCode ? [{ code: input.couponCode }] : [],
+    customer_note: input.customerNote || '',
+    meta_data: [
+      { key: '_zabilo_app_source', value: 'zabilo-android-pwa' },
+      {
+        key: '_zabilo_delivery_window',
+        value: `${input.deliverySlot.dayLabel} - ${input.deliverySlot.timeLabel}`,
+      },
+      { key: '_zabilo_payment_channel', value: input.paymentMethod },
+    ],
+  };
+}
+
+export interface WooOrderRaw {
+  id: number;
+  number?: string;
+  status: string;
+  date_created?: string;
+  total: string;
+  shipping_total?: string;
+  discount_total?: string;
+  payment_method?: string;
+  payment_method_title?: string;
+  customer_note?: string;
+  billing?: {
+    first_name?: string;
+    last_name?: string;
+    address_1?: string;
+    city?: string;
+    phone?: string;
+  };
+  line_items?: Array<{
+    product_id: number;
+    name: string;
+    quantity: number;
+    total: string;
+    price?: number;
+    image?: { src?: string };
+  }>;
+  meta_data?: Array<{ key: string; value: string }>;
+}
+
+export function mapWooStatusToAppStatus(status: string): OrderStatus {
+  switch (status) {
+    case 'completed':
+      return 'completed';
+    case 'cancelled':
+    case 'refunded':
+    case 'failed':
+      return 'cancelled';
+    case 'on-hold':
+    case 'out-for-delivery':
+      return 'shipping';
+    default:
+      return 'processing';
+  }
+}
+
+export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
+  const totalAmount = Number(wc.total || 0);
+  const shippingFee = Number(wc.shipping_total || 0);
+  const discountAmount = Number(wc.discount_total || 0);
+  const subtotal = Math.max(0, totalAmount - shippingFee + discountAmount);
+  const windowMeta = wc.meta_data?.find((m) => m.key === '_zabilo_delivery_window')?.value;
+  const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
+    | PaymentMethodId
+    | undefined;
+
+  const dateObj = wc.date_created ? new Date(wc.date_created) : new Date();
+  let createdAtLabel = 'امروز';
+  try {
+    createdAtLabel = new Intl.DateTimeFormat('fa-IR', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(dateObj);
+  } catch {
+    createdAtLabel = 'هم‌اکنون';
+  }
+
+  return {
+    id: `wc-${wc.id}`,
+    orderNumber: wc.number || String(wc.id),
+    wpOrderId: wc.id,
+    wpSynced: true,
+    createdAtLabel,
+    createdAtIso: dateObj.toISOString(),
+    status: mapWooStatusToAppStatus(wc.status),
+    deliveryWindowLabel: windowMeta || 'ارسال هماهنگ‌شده',
+    paymentMethod: channelMeta || (wc.payment_method === 'cod' ? 'cod' : 'online'),
+    paymentMethodTitle: wc.payment_method_title || 'پرداخت آنلاین',
+    addressLabel: 'آدرس ثبت‌شده',
+    addressLine: [wc.billing?.city, wc.billing?.address_1].filter(Boolean).join('، ') || 'نامشخص',
+    customerName:
+      [wc.billing?.first_name, wc.billing?.last_name].filter(Boolean).join(' ') || 'کاربر زبیلو',
+    customerPhone: wc.billing?.phone || '',
+    customerNote: wc.customer_note,
+    subtotal,
+    shippingFee,
+    discountAmount,
+    totalAmount,
+    items: (wc.line_items || []).map((li) => ({
+      productId: li.product_id,
+      wpProductId: li.product_id,
+      name: li.name,
+      quantity: li.quantity,
+      unitPrice: li.price ?? Math.round(Number(li.total || 0) / Math.max(1, li.quantity)),
+      image: li.image?.src,
+      visualKey: 'dairy',
+    })),
+  };
+}
