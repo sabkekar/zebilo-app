@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Headphones,
   Heart,
@@ -52,6 +53,34 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [descOpen, setDescOpen] = useState(true);
   const [specsOpen, setSpecsOpen] = useState(true);
   const [shareNote, setShareNote] = useState('');
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const touchStartX = useRef<number | null>(null);
+
+  const galleryImages = useMemo(() => {
+    const list = [
+      ...(Array.isArray(product.images) ? product.images : []),
+      ...(product.image ? [product.image] : []),
+    ].filter((src): src is string => Boolean(src));
+    return Array.from(new Set(list));
+  }, [product.images, product.image]);
+
+  useEffect(() => {
+    setActiveSlideIdx(0);
+  }, [product.id]);
+
+  const safeSlideIdx =
+    galleryImages.length > 0 ? activeSlideIdx % galleryImages.length : 0;
+  const activeImage = galleryImages[safeSlideIdx] || product.image;
+
+  const goPrevSlide = () => {
+    if (galleryImages.length <= 1) return;
+    setActiveSlideIdx((i) => (i - 1 + galleryImages.length) % galleryImages.length);
+  };
+
+  const goNextSlide = () => {
+    if (galleryImages.length <= 1) return;
+    setActiveSlideIdx((i) => (i + 1) % galleryImages.length);
+  };
 
   const handleShare = async () => {
     try {
@@ -123,20 +152,95 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             )}
           </div>
 
-          <div className="w-full max-w-[280px] mx-auto aspect-square rounded-full bg-[#F2F9F4] flex items-center justify-center p-6">
-            <ProductVisual
-              image={product.image}
-              visualKey={product.visualKey}
-              name={product.name}
-              className="w-full h-full"
-            />
+          <div
+            className="relative w-full max-w-[300px] mx-auto"
+            onTouchStart={(e) => {
+              touchStartX.current = e.touches[0]?.clientX ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (touchStartX.current === null || galleryImages.length <= 1) return;
+              const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+              const diff = endX - touchStartX.current;
+              if (Math.abs(diff) > 36) {
+                if (diff > 0) goNextSlide();
+                else goPrevSlide();
+              }
+              touchStartX.current = null;
+            }}
+          >
+            <div className="w-full max-w-[280px] mx-auto aspect-square rounded-full bg-[#F2F9F4] flex items-center justify-center p-6 overflow-hidden">
+              <ProductVisual
+                image={activeImage}
+                visualKey={product.visualKey}
+                name={product.name}
+                className="w-full h-full transition-opacity duration-200"
+              />
+            </div>
+
+            {galleryImages.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={goPrevSlide}
+                  aria-label="تصویر قبلی محصول"
+                  className="absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/95 border border-slate-200 shadow-xs text-[#0F7B33] flex items-center justify-center hover:bg-[#EFF7F1] transition"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={goNextSlide}
+                  aria-label="تصویر بعدی محصول"
+                  className="absolute left-0 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/95 border border-slate-200 shadow-xs text-[#0F7B33] flex items-center justify-center hover:bg-[#EFF7F1] transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </>
+            )}
           </div>
 
-          <div className="flex items-center justify-center gap-1.5 mt-4">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
-            <span className="w-2 h-2 rounded-full bg-slate-200" />
-            <span className="w-2 h-2 rounded-full bg-slate-200" />
-          </div>
+          {galleryImages.length > 1 && (
+            <div className="space-y-2.5 mt-4">
+              <div className="flex items-center justify-center gap-1.5">
+                {galleryImages.map((imgUrl, idx) => (
+                  <button
+                    key={`${imgUrl}-${idx}`}
+                    type="button"
+                    aria-label={`نمایش تصویر ${toPersianDigits(idx + 1)}`}
+                    onClick={() => setActiveSlideIdx(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === safeSlideIdx
+                        ? 'w-5 bg-[#0F7B33]'
+                        : 'w-2 bg-slate-200 hover:bg-slate-300'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar pt-1">
+                {galleryImages.map((imgUrl, idx) => (
+                  <button
+                    key={`thumb-${imgUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setActiveSlideIdx(idx)}
+                    aria-label={`تصویر بندانگشتی ${toPersianDigits(idx + 1)}`}
+                    className={`w-12 h-12 rounded-xl border p-1 bg-white shrink-0 overflow-hidden transition ${
+                      idx === safeSlideIdx
+                        ? 'border-[#0F7B33] ring-2 ring-[#0F7B33]/20'
+                        : 'border-slate-200 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={imgUrl}
+                      alt={`${product.name} - ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Purchase & Info Column */}

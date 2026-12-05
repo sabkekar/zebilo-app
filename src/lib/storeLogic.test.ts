@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import {
   buildWooOrderPayload,
   calculateCartSummary,
+  computeAvailableDeliverySlots,
   formatToman,
+  inferCategoryVisualKey,
   isValidIranPhone,
+  mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
   normalizeIranPhone,
   toPersianDigits,
   type AppProduct,
   type CouponInfo,
+  type DeliveryRuleConfig,
 } from './storeLogic';
 
 const milk: AppProduct = {
@@ -166,3 +170,151 @@ test('mapWooProductToAppProduct and mapWooOrderToAppOrder map WooCommerce object
   assert.equal(mappedOrder.status, 'completed');
   assert.equal(mappedOrder.totalAmount, 68000);
 });
+
+test('zabiloApi works cleanly in standalone APK mode without Express backend', async () => {
+  const {
+    createStoreOrder,
+    getStoreCatalog,
+    getWpPluginSnippet,
+    validateCoupon,
+  } = await import('./zabiloApi');
+
+  const catalog = await getStoreCatalog(false);
+  assert.equal(catalog.source, 'demo');
+  assert.ok(catalog.products.length > 0);
+  assert.ok(catalog.categories.length > 0);
+
+  const couponRes = await validateCoupon('ZABILO20');
+  assert.equal(couponRes.ok, true);
+  assert.equal(couponRes.coupon?.code, 'ZABILO20');
+
+  const orderRes = await createStoreOrder({
+    customerName: 'سارا محمدی',
+    customerPhone: '09123456789',
+    address: {
+      id: 'addr-1',
+      label: 'منزل',
+      addressLine: 'خیابان مطهری، پلاک ۱۰',
+      city: 'رامسر',
+    },
+    deliverySlot: {
+      id: 'express',
+      dayLabel: 'ارسال سریع',
+      timeLabel: 'تا ۲ ساعت',
+      isExpress: true,
+    },
+    paymentMethod: 'online',
+    items: [{ product: milk, quantity: 2 }],
+  });
+  assert.equal(orderRes.ok, true);
+  assert.equal(orderRes.order?.totalAmount, 92000);
+  assert.equal(orderRes.order?.shippingMethod, 'express');
+
+  const customSummary = calculateCartSummary([{ product: milk, quantity: 2 }], null, 0, {
+    freeShippingThreshold: 40000,
+    standardDeliveryFee: 20000,
+  });
+  assert.equal(customSummary.shippingFee, 0);
+
+  const snippet = await getWpPluginSnippet();
+  assert.ok(snippet.includes('rest_api_init'));
+});
+
+test('mapWooProductToAppProduct extracts full image gallery and mapWooCategoryToAppCategory preserves category image', () => {
+  const product = mapWooProductToAppProduct({
+    id: 77,
+    name: 'پنیر لاکتیکی',
+    regular_price: '48000',
+    images: [
+      { src: 'https://shop.ir/wp-content/uploads/cheese-1.jpg' },
+      { src: 'https://shop.ir/wp-content/uploads/cheese-2.jpg' },
+      { src: 'https://shop.ir/wp-content/uploads/cheese-3.jpg' },
+    ],
+    categories: [{ id: 12, name: 'لبنیات تازه', slug: 'fresh-dairy' }],
+  });
+  assert.equal(product.image, 'https://shop.ir/wp-content/uploads/cheese-1.jpg');
+  assert.deepEqual(product.images, [
+    'https://shop.ir/wp-content/uploads/cheese-1.jpg',
+    'https://shop.ir/wp-content/uploads/cheese-2.jpg',
+    'https://shop.ir/wp-content/uploads/cheese-3.jpg',
+  ]);
+
+  const cat = mapWooCategoryToAppCategory(
+    {
+      id: 21,
+      name: 'شوینده و نظافت منزل',
+      slug: 'cat-21',
+      count: 14,
+      image: { src: 'https://shop.ir/wp-content/uploads/cleaning.png' },
+    },
+    0
+  );
+  assert.equal(cat.image, 'https://shop.ir/wp-content/uploads/cleaning.png');
+  assert.equal(cat.visualKey, 'cleaning');
+  assert.equal(inferCategoryVisualKey('cat-99', 'گوشت قرمز و مرغ', 5), 'protein');
+});
+
+test('computeAvailableDeliverySlots adapts shipping methods and time slots to cart items and cutoff hour', () => {
+  const rules: DeliveryRuleConfig = {
+    freeShippingThreshold: 500000,
+    standardDeliveryFee: 29000,
+    expressDeliveryFee: 15000,
+    expressEnabled: true,
+    coldChainCategories: ['dairy', 'protein'],
+    scheduledOnlyCategories: ['cleaning'],
+    sameDayCutoffHour: 20,
+    slots: [
+      {
+        id: 'express-2h',
+        dayLabel: 'ارسال سریع',
+        timeLabel: 'تا ۲ ساعت',
+        isExpress: true,
+        isSameDay: true,
+        allowedShippingMethods: ['express', 'cold_chain'],
+      },
+      {
+        id: 'today-eve',
+        dayLabel: 'امروز',
+        timeLabel: '۱۸:۰۰ - ۲۰:۰۰',
+        isExpress: false,
+        isSameDay: true,
+        allowedShippingMethods: ['standard', 'cold_chain'],
+      },
+      {
+        id: 'tomorrow-am',
+        dayLabel: 'فردا',
+        timeLabel: '۱۰:۰۰ - ۱۲:۰۰',
+        isExpress: false,
+        isSameDay: false,
+        allowedShippingMethods: ['standard', 'cold_chain'],
+      },
+    ],
+  };
+
+  // Cold-chain item recommends cold_chain
+  const coldEval = computeAvailableDeliverySlots([{ product: milk, quantity: 1 }], 'cold_chain', rules, 14);
+  assert.equal(coldEval.hasColdChainItems, true);
+  assert.equal(coldEval.recommendedShippingMethod, 'cold_chain');
+  assert.equal(coldEval.slots.every((s) => s.available), true);
+
+  // Scheduled-only item locks express shipping method
+  const cleaner: AppProduct = {
+    ...rice,
+    id: 300,
+    name: 'مایع ظرفشویی ۵ لیتری',
+    categoryId: 'cleaning',
+    categoryName: 'شوینده',
+  };
+  const schedEval = computeAvailableDeliverySlots([{ product: cleaner, quantity: 1 }], 'standard', rules, 14);
+  assert.equal(schedEval.hasScheduledOnlyItems, true);
+  assert.equal(schedEval.recommendedShippingMethod, 'standard');
+  assert.equal(schedEval.methods.find((m) => m.id === 'express')?.available, false);
+  assert.equal(schedEval.slots.find((s) => s.id === 'express-2h')?.available, false);
+  assert.equal(schedEval.slots.find((s) => s.id === 'today-eve')?.available, true);
+
+  // Past cutoff hour locks all same-day slots
+  const lateEval = computeAvailableDeliverySlots([{ product: rice, quantity: 1 }], 'standard', rules, 21);
+  assert.equal(lateEval.slots.find((s) => s.id === 'today-eve')?.available, false);
+  assert.equal(lateEval.slots.find((s) => s.id === 'tomorrow-am')?.available, true);
+});
+

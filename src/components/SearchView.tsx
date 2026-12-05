@@ -18,6 +18,7 @@ import {
   type AppCategory,
   type AppProduct,
 } from '../lib/storeLogic';
+import { submitProductRequest } from '../lib/zabiloApi';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface SearchViewProps {
@@ -101,12 +102,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     e.preventDefault();
     if (!requestText.trim()) return;
     try {
-      const res = await fetch('/api/store/product-request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: requestText.trim() }),
-      });
-      const data = (await res.json()) as { message?: string };
+      const data = await submitProductRequest(requestText.trim());
       setRequestStatus(data.message || 'درخواست شما با موفقیت ثبت شد.');
       setRequestText('');
     } catch {

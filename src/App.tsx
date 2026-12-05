@@ -26,9 +26,9 @@ import {
   SEED_ADDRESSES,
   SEED_CATEGORIES,
   SEED_COUPONS,
-  SEED_DELIVERY_SLOTS,
   SEED_ORDERS,
   SEED_PRODUCTS,
+  SEED_REMOTE_CONFIG,
 } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -41,7 +41,14 @@ import {
   type CouponInfo,
   type DeliveryAddress,
   type OrderStatus,
+  type ZabiloRemoteConfig,
 } from './lib/storeLogic';
+import {
+  getRemoteConfig,
+  getStoreCatalog,
+  getStoreOrders,
+  syncOrderToWp,
+} from './lib/zabiloApi';
 
 type ActiveRoute =
   | 'home'
@@ -91,6 +98,8 @@ export default function App() {
 
   const [products, setProducts] = useState<AppProduct[]>(SEED_PRODUCTS);
   const [categories, setCategories] = useState<AppCategory[]>(SEED_CATEGORIES);
+  const [remoteConfig, setRemoteConfig] =
+    useState<ZabiloRemoteConfig>(SEED_REMOTE_CONFIG);
   const [catalogSource, setCatalogSource] = useState<
     'wordpress' | 'demo' | 'demo-fallback'
   >('demo');
@@ -114,31 +123,25 @@ export default function App() {
   const loadCatalogAndOrders = useCallback(async (forceSync = false) => {
     setIsSyncing(true);
     try {
-      const [catRes, ordRes] = await Promise.all([
-        fetch(`/api/store/catalog${forceSync ? '?sync=1' : ''}`),
-        fetch('/api/store/orders'),
+      const [catData, loadedOrders, loadedRemoteConfig] = await Promise.all([
+        getStoreCatalog(forceSync),
+        getStoreOrders(),
+        getRemoteConfig(),
       ]);
 
-      if (catRes.ok) {
-        const catData = (await catRes.json()) as {
-          source: 'wordpress' | 'demo' | 'demo-fallback';
-          products: AppProduct[];
-          categories: AppCategory[];
-        };
-        if (Array.isArray(catData.products) && catData.products.length > 0) {
-          setProducts(catData.products);
-        }
-        if (Array.isArray(catData.categories) && catData.categories.length > 0) {
-          setCategories(catData.categories);
-        }
-        setCatalogSource(catData.source);
+      if (Array.isArray(catData.products) && catData.products.length > 0) {
+        setProducts(catData.products);
       }
+      if (Array.isArray(catData.categories) && catData.categories.length > 0) {
+        setCategories(catData.categories);
+      }
+      setCatalogSource(catData.source);
 
-      if (ordRes.ok) {
-        const ordData = (await ordRes.json()) as { orders: AppOrder[] };
-        if (Array.isArray(ordData.orders)) {
-          setOrders(ordData.orders);
-        }
+      if (Array.isArray(loadedOrders)) {
+        setOrders(loadedOrders);
+      }
+      if (loadedRemoteConfig) {
+        setRemoteConfig(loadedRemoteConfig);
       }
     } catch {
       // Keep cached/seed data on transient network errors
@@ -160,8 +163,12 @@ export default function App() {
   }, [cartItems]);
 
   const cartSummary = useMemo(
-    () => calculateCartSummary(cartItems, appliedCoupon),
-    [cartItems, appliedCoupon]
+    () =>
+      calculateCartSummary(cartItems, appliedCoupon, 0, {
+        freeShippingThreshold: remoteConfig.delivery.freeShippingThreshold,
+        standardDeliveryFee: remoteConfig.delivery.standardDeliveryFee,
+      }),
+    [cartItems, appliedCoupon, remoteConfig.delivery]
   );
 
   const handleUpdateCartQty = (product: AppProduct, delta: number) => {
@@ -222,10 +229,7 @@ export default function App() {
   };
 
   const handleSyncOrderToWp = async (orderId: string) => {
-    const res = await fetch(`/api/store/orders/${orderId}/sync`, {
-      method: 'POST',
-    });
-    const data = (await res.json()) as { ok: boolean; order?: AppOrder };
+    const data = await syncOrderToWp(orderId);
     if (data.order) {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? data.order! : o))
@@ -334,6 +338,7 @@ export default function App() {
             userName={userName}
             products={products}
             categories={categories}
+            banners={remoteConfig.banners}
             cartQuantities={cartQuantities}
             favoriteIds={favoriteIds}
             catalogSource={catalogSource}
@@ -354,6 +359,9 @@ export default function App() {
           <CategoriesView
             categories={categories}
             cartUnits={cartSummary.totalUnits}
+            expressBannerTitle={remoteConfig.expressBannerTitle}
+            expressBannerSubtitle={remoteConfig.expressBannerSubtitle}
+            freeShippingThreshold={remoteConfig.delivery.freeShippingThreshold}
             onBack={() => navigateTo('home')}
             onSelectCategory={(catId) => handleOpenSearch('', catId)}
             onOpenSearch={(q) => handleOpenSearch(q)}
@@ -417,7 +425,7 @@ export default function App() {
             key={route}
             items={cartItems}
             addresses={addresses}
-            deliverySlots={SEED_DELIVERY_SLOTS}
+            remoteConfig={remoteConfig}
             appliedCoupon={appliedCoupon}
             customerName={userName}
             customerPhone={userPhone}

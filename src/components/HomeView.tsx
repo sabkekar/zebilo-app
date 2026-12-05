@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -16,6 +16,7 @@ import {
   toPersianDigits,
   type AppCategory,
   type AppProduct,
+  type AppPromoBanner,
 } from '../lib/storeLogic';
 import {
   CategoryVisual,
@@ -28,6 +29,7 @@ interface HomeViewProps {
   userName: string;
   products: AppProduct[];
   categories: AppCategory[];
+  banners: AppPromoBanner[];
   cartQuantities: Record<number, number>;
   favoriteIds: Set<number>;
   catalogSource: 'wordpress' | 'demo' | 'demo-fallback';
@@ -43,34 +45,21 @@ interface HomeViewProps {
   onOpenWpSettings: () => void;
 }
 
-const PROMO_SLIDES = [
-  {
-    id: 0,
-    title: 'تخفیف ویژه امروز',
-    highlight: 'تا ۳۰٪ تخفیف',
-    subtitle: 'میوه و صیفی‌جات تازه مزرعه',
-    filterCategory: 'fruits',
-  },
-  {
-    id: 1,
-    title: 'لبنیات تازه روزانه',
-    highlight: 'ارسال زیر ۳۰ دقیقه',
-    subtitle: 'شیر، پنیر و ماست مستقیم از کارخانه',
-    filterCategory: 'dairy',
-  },
-  {
-    id: 2,
-    title: 'تامین کالاهای اساسی',
-    highlight: 'ارسال رایگان بالای ۵۰۰ هزار تومان',
-    subtitle: 'برنج ایرانی، روغن و خواربار درجه یک',
-    filterCategory: 'bread',
-  },
-];
+const FALLBACK_BANNER: AppPromoBanner = {
+  id: 'default',
+  title: 'تخفیف ویژه امروز',
+  highlight: 'تا ۳۰٪ تخفیف',
+  subtitle: 'میوه و صیفی‌جات تازه مزرعه',
+  ctaText: 'مشاهده',
+  imageUrl: '/src/assets/images/hero_veggie_basket_1796286039427.jpg',
+  targetCategoryId: 'fruits',
+};
 
 export const HomeView: React.FC<HomeViewProps> = ({
   userName,
   products,
   categories,
+  banners,
   cartQuantities,
   favoriteIds,
   catalogSource,
@@ -88,6 +77,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
+  const [bannerImgFailed, setBannerImgFailed] = useState(false);
 
   const firstName = userName.split(' ')[0] || 'احمد';
 
@@ -97,7 +87,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
       : products.filter((p) => p.categoryId === activeCategory);
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
-  const currentSlide = PROMO_SLIDES[slideIdx];
+  const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
+  const safeSlideIdx = slideIdx % activeBanners.length;
+  const currentSlide = activeBanners[safeSlideIdx];
+  const bannerImageSrc =
+    !bannerImgFailed && currentSlide.imageUrl
+      ? currentSlide.imageUrl
+      : '/src/assets/images/hero_veggie_basket_1796286039427.jpg';
+
+  useEffect(() => {
+    setBannerImgFailed(false);
+  }, [currentSlide.imageUrl]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,13 +229,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="flex flex-col items-center gap-1.5 shrink-0 min-w-[66px]"
               >
                 <div
-                  className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
+                  className={`w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition ${
                     isActive
                       ? 'bg-[#E9F5EC] border-[#0F7B33]'
                       : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
                   }`}
                 >
-                  <CategoryVisual visualKey={cat.visualKey} size="sm" />
+                  <CategoryVisual
+                    visualKey={cat.visualKey}
+                    image={cat.image}
+                    name={cat.name}
+                    size="sm"
+                  />
                 </div>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${
@@ -266,37 +271,44 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="pt-1">
               <button
                 type="button"
-                onClick={() => onSelectCategory(currentSlide.filterCategory)}
+                onClick={() =>
+                  currentSlide.targetCategoryId
+                    ? onSelectCategory(currentSlide.targetCategoryId)
+                    : onOpenSearch('')
+                }
                 className="px-6 py-2.5 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold shadow-sm hover:bg-[#0A5F26] transition"
               >
-                مشاهده
+                {currentSlide.ctaText || 'مشاهده'}
               </button>
             </div>
           </div>
 
           <div className="col-span-5 sm:col-span-5 flex justify-center">
             <img
-              src="/src/assets/images/hero_veggie_basket_1796286039427.jpg"
-              alt="سبد سبزیجات و میوه تازه زبیلو"
+              src={bannerImageSrc}
+              alt={currentSlide.title}
               referrerPolicy="no-referrer"
+              onError={() => setBannerImgFailed(true)}
               className="w-full max-w-[210px] aspect-[4/3] object-cover rounded-2xl mix-blend-multiply"
             />
           </div>
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 mt-3">
-          {PROMO_SLIDES.map((s, idx) => (
-            <button
-              key={s.id}
-              type="button"
-              aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
-              onClick={() => setSlideIdx(idx)}
-              className={`h-2 rounded-full transition-all ${
-                idx === slideIdx ? 'w-5 bg-[#0F7B33]' : 'w-2 bg-[#B5D9C0]'
-              }`}
-            />
-          ))}
-        </div>
+        {activeBanners.length > 1 && (
+          <div className="flex items-center justify-center gap-1.5 mt-3">
+            {activeBanners.map((s, idx) => (
+              <button
+                key={s.id || idx}
+                type="button"
+                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+                onClick={() => setSlideIdx(idx)}
+                className={`h-2 rounded-full transition-all ${
+                  idx === safeSlideIdx ? 'w-5 bg-[#0F7B33]' : 'w-2 bg-[#B5D9C0]'
+                }`}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Recommended / Filtered Products Section */}

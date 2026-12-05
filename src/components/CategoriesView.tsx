@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { ArrowRight, ChevronLeft, Mic, Search } from 'lucide-react';
-import { toPersianDigits, type AppCategory } from '../lib/storeLogic';
+import {
+  formatToman,
+  FREE_SHIPPING_THRESHOLD,
+  toPersianDigits,
+  type AppCategory,
+} from '../lib/storeLogic';
 import {
   CategoryVisual,
   DeliveryScooterGraphic,
@@ -10,6 +15,9 @@ import {
 interface CategoriesViewProps {
   categories: AppCategory[];
   cartUnits: number;
+  expressBannerTitle?: string;
+  expressBannerSubtitle?: string;
+  freeShippingThreshold?: number;
   onBack: () => void;
   onSelectCategory: (categoryId: string) => void;
   onOpenSearch: (query: string) => void;
@@ -19,6 +27,9 @@ interface CategoriesViewProps {
 export const CategoriesView: React.FC<CategoriesViewProps> = ({
   categories,
   cartUnits,
+  expressBannerTitle,
+  expressBannerSubtitle,
+  freeShippingThreshold = FREE_SHIPPING_THRESHOLD,
   onBack,
   onSelectCategory,
   onOpenSearch,
@@ -95,8 +106,13 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
             onClick={() => onSelectCategory(cat.id)}
             className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col items-center text-center hover:border-[#0F7B33]/50 hover:shadow-sm transition"
           >
-            <div className="w-16 h-16 rounded-2xl bg-[#F4F9F5] flex items-center justify-center mb-2">
-              <CategoryVisual visualKey={cat.visualKey} size="md" />
+            <div className="w-16 h-16 rounded-2xl bg-[#F4F9F5] flex items-center justify-center mb-2 overflow-hidden">
+              <CategoryVisual
+                visualKey={cat.visualKey}
+                image={cat.image}
+                name={cat.name}
+                size="md"
+              />
             </div>
             <span className="text-xs sm:text-sm font-bold text-slate-900 leading-5">
               {cat.name}
@@ -112,10 +128,11 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
       <div className="rounded-3xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 sm:p-5 flex items-center justify-between gap-3">
         <div className="space-y-1.5">
           <h2 className="text-base font-extrabold text-[#114222]">
-            ارسال سریع و مطمئن
+            {expressBannerTitle || 'ارسال سریع و مطمئن'}
           </h2>
           <p className="text-xs text-slate-600 leading-5 max-w-xs">
-            سفارش خود را در سریع‌ترین زمان و با بسته‌بندی بهداشتی درب منزل دریافت کنید.
+            {expressBannerSubtitle ||
+              'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی بهداشتی درب منزل دریافت کنید.'}
           </p>
           <button
             type="button"
@@ -137,7 +154,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               شرایط ارسال سریع زبیلو
             </h3>
             <p className="text-xs text-slate-600 leading-6">
-              سفارش‌های ثبت‌شده در محدوده شهری در کمتر از ۳۰ تا ۱۲۰ دقیقه با ناوگان اختصاصی زبیلو ارسال می‌شوند. برای سبدهای بالای ۵۰۰,۰۰۰ تومان ارسال کاملاً رایگان است.
+              سفارش‌های ثبت‌شده در محدوده شهری در کمتر از ۳۰ تا ۱۲۰ دقیقه با ناوگان اختصاصی زبیلو ارسال می‌شوند. برای سبدهای بالای {formatToman(freeShippingThreshold)} ارسال کاملاً رایگان است.
             </p>
             <button
               type="button"

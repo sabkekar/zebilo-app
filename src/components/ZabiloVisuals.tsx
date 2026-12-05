@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
 import { toPersianDigits } from '../lib/storeLogic';
 
@@ -153,6 +153,10 @@ export const ProductVisual: React.FC<{
 }> = ({ image, visualKey, name, className = 'w-full h-full' }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
+  useEffect(() => {
+    setImgFailed(false);
+  }, [image]);
+
   if (image && !imgFailed) {
     return (
       <img
@@ -240,10 +244,32 @@ export const ProductVisual: React.FC<{
   );
 };
 
-export const CategoryVisual: React.FC<{ visualKey: string; size?: 'sm' | 'md' }> = ({
-  visualKey,
-  size = 'md',
-}) => {
+export const CategoryVisual: React.FC<{
+  visualKey: string;
+  image?: string;
+  name?: string;
+  size?: 'sm' | 'md';
+}> = ({ visualKey, image, name, size = 'md' }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [image]);
+
+  if (image && !imgFailed) {
+    const imgCls = size === 'sm' ? 'w-11 h-11' : 'w-12 h-12';
+    return (
+      <img
+        src={image}
+        alt={name || visualKey}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${imgCls} rounded-xl object-cover`}
+        loading="lazy"
+      />
+    );
+  }
+
   const cls = size === 'sm' ? 'w-9 h-9' : 'w-12 h-12';
   switch (visualKey) {
     case 'dairy':

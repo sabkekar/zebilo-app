@@ -4,12 +4,16 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "url": "https://ais-pre-pae5ki6idlejlj3onn3lc2-487010142333.europe-west2.run.app",
-    "cleartext": false,
+    "cleartext": true,
     "androidScheme": "https"
   },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  },
   "android": {
-    "allowMixedContent": false,
+    "allowMixedContent": true,
     "backgroundColor": "#FFFFFF"
   }
 }

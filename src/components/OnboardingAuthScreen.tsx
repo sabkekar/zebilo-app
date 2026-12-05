@@ -15,6 +15,7 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from '../lib/storeLogic';
+import { sendOtpCode, verifyOtpCode } from '../lib/zabiloApi';
 import { ZabiloLogo } from './ZabiloVisuals';
 
 interface OnboardingAuthScreenProps {
@@ -31,6 +32,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const [phoneError, setPhoneError] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['1', '2', '3', '4', '5', '6']);
   const [otpError, setOtpError] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
+  const [isDemoOtp, setIsDemoOtp] = useState(true);
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(105);
   const [helpOpen, setHelpOpen] = useState(false);
 
@@ -48,29 +53,70 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     return () => window.clearInterval(timer);
   }, [phase, secondsLeft]);
 
-  const handleSubmitPhone = (e: React.FormEvent) => {
+  const dispatchOtp = async () => {
+    setIsSendingOtp(true);
+    setPhoneError('');
+    setOtpError('');
+    try {
+      const res = await sendOtpCode(phoneInput);
+      if (!res.ok) {
+        setPhoneError(res.message || 'خطا در ارسال کد تایید.');
+        setIsSendingOtp(false);
+        return false;
+      }
+      const demoMode = Boolean(res.demo);
+      setIsDemoOtp(demoMode);
+      setOtpNotice(res.message);
+      setOtpDigits(
+        demoMode ? ['1', '2', '3', '4', '5', '6'] : ['', '', '', '', '', '']
+      );
+      setSecondsLeft(105);
+      setPhase('otp');
+      return true;
+    } catch {
+      setIsDemoOtp(true);
+      setOtpDigits(['1', '2', '3', '4', '5', '6']);
+      setSecondsLeft(105);
+      setPhase('otp');
+      return true;
+    } finally {
+      setIsSendingOtp(false);
+    }
+  };
+
+  const handleSubmitPhone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isValidIranPhone(phoneInput)) {
       setPhoneError('لطفاً یک شماره موبایل معتبر ۱۱ رقمی (مانند ۰۹۱۲۱۲۳۴۵۶۷) وارد کنید.');
       return;
     }
-    setPhoneError('');
-    setSecondsLeft(105);
-    setOtpDigits(['1', '2', '3', '4', '5', '6']);
-    setPhase('otp');
+    await dispatchOtp();
   };
 
-  const handleVerifyOtp = () => {
+  const handleVerifyOtp = async () => {
     const code = otpDigits.join('');
     if (code.length < 6) {
       setOtpError('لطفاً هر ۶ رقم کد تایید را وارد کنید.');
       return;
     }
     setOtpError('');
-    onAuthenticated({
-      name: authTab === 'register' && fullName.trim() ? fullName.trim() : 'احمد رضایی',
-      phone: normalizeIranPhone(phoneInput),
-    });
+    setIsVerifyingOtp(true);
+    try {
+      const res = await verifyOtpCode(phoneInput, code);
+      if (!res.ok) {
+        setOtpError(res.message || 'کد تایید واردشده صحیح یا معتبر نیست.');
+        return;
+      }
+      const resolvedName =
+        res.customer?.name?.trim() ||
+        (authTab === 'register' && fullName.trim() ? fullName.trim() : 'احمد رضایی');
+      onAuthenticated({
+        name: resolvedName,
+        phone: res.customer?.phone || normalizeIranPhone(phoneInput),
+      });
+    } finally {
+      setIsVerifyingOtp(false);
+    }
   };
 
   const handleKeypadDigit = (digit: string) => {
@@ -264,9 +310,10 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] active:scale-[0.99] transition"
+                  disabled={isSendingOtp}
+                  className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 active:scale-[0.99] transition"
                 >
-                  ادامه
+                  {isSendingOtp ? 'در حال ارسال کد تایید...' : 'ادامه'}
                 </button>
               </form>
 
@@ -366,27 +413,34 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setSecondsLeft(105)}
-                    className="font-bold text-[#0F7B33] hover:underline"
+                    disabled={isSendingOtp}
+                    onClick={() => void dispatchOtp()}
+                    className="font-bold text-[#0F7B33] hover:underline disabled:opacity-50"
                   >
-                    ارسال مجدد کد تایید
+                    {isSendingOtp ? 'در حال ارسال مجدد...' : 'ارسال مجدد کد تایید'}
                   </button>
                 )}
               </div>
 
               <button
                 type="button"
-                onClick={handleVerifyOtp}
-                className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] transition mb-4"
+                disabled={isVerifyingOtp}
+                onClick={() => void handleVerifyOtp()}
+                className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 transition mb-4"
               >
-                تایید و ورود به زبیلو
+                {isVerifyingOtp ? 'در حال بررسی کد...' : 'تایید و ورود به زبیلو'}
               </button>
 
               <div className="rounded-2xl bg-[#F3F8F4] p-3.5 flex items-center justify-between gap-3 mb-4">
                 <div className="text-xs leading-5">
-                  <p className="font-bold text-[#0F7B33]">کد را دریافت نکردید؟</p>
+                  <p className="font-bold text-[#0F7B33]">
+                    {isDemoOtp ? 'کد آزمایشی آماده است' : 'پیامک تایید ارسال شد'}
+                  </p>
                   <p className="text-slate-600">
-                    ممکن است پیامک با تاخیر ارسال شده باشد. برای تست کد ۱۲۳۴۵۶ آماده است.
+                    {otpNotice ||
+                      (isDemoOtp
+                        ? 'حالت آزمایشی فعال است. کد ۱۲۳۴۵۶ برای ورود آماده است.'
+                        : 'کد ۶ رقمی ارسال‌شده به شماره موبایل خود را وارد کنید.')}
                   </p>
                 </div>
                 <ShieldCheck className="w-8 h-8 text-[#0F7B33] shrink-0" />

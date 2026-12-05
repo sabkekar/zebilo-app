@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Banknote,
@@ -12,6 +12,7 @@ import {
   Minus,
   Plus,
   ShoppingBasket,
+  Snowflake,
   Tag,
   Trash2,
   Truck,
@@ -20,23 +21,25 @@ import {
 } from 'lucide-react';
 import {
   calculateCartSummary,
+  computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
-  FREE_SHIPPING_THRESHOLD,
   toPersianDigits,
   type AppOrder,
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
-  type DeliverySlot,
   type PaymentMethodId,
+  type ShippingMethodId,
+  type ZabiloRemoteConfig,
 } from '../lib/storeLogic';
+import { createStoreOrder, validateCoupon } from '../lib/zabiloApi';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface CartCheckoutViewProps {
   items: CartItem[];
   addresses: DeliveryAddress[];
-  deliverySlots: DeliverySlot[];
+  remoteConfig: ZabiloRemoteConfig;
   appliedCoupon: CouponInfo | null;
   customerName: string;
   customerPhone: string;
@@ -56,7 +59,7 @@ interface CartCheckoutViewProps {
 export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   items,
   addresses,
-  deliverySlots,
+  remoteConfig,
   appliedCoupon,
   customerName,
   customerPhone,
@@ -82,9 +85,46 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [selectedAddressId, setSelectedAddressId] = useState<string>(
     addresses.find((a) => a.isDefault)?.id || addresses[0]?.id || ''
   );
-  const [selectedSlotId, setSelectedSlotId] = useState<string>(
-    deliverySlots.find((s) => s.isExpress)?.id || deliverySlots[0]?.id || ''
+
+  const initialShippingMethod = useMemo(
+    () =>
+      computeAvailableDeliverySlots(items, 'express', remoteConfig.delivery)
+        .recommendedShippingMethod,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
+  const [shippingMethod, setShippingMethod] =
+    useState<ShippingMethodId>(initialShippingMethod);
+
+  const deliveryEval = useMemo(
+    () => computeAvailableDeliverySlots(items, shippingMethod, remoteConfig.delivery),
+    [items, shippingMethod, remoteConfig.delivery]
+  );
+
+  useEffect(() => {
+    const selectedMethodObj = deliveryEval.methods.find((m) => m.id === shippingMethod);
+    if (selectedMethodObj && !selectedMethodObj.available) {
+      setShippingMethod(deliveryEval.recommendedShippingMethod);
+    }
+  }, [deliveryEval.methods, deliveryEval.recommendedShippingMethod, shippingMethod]);
+
+  const [selectedSlotId, setSelectedSlotId] = useState<string>(
+    () =>
+      deliveryEval.slots.find((s) => s.available)?.id ||
+      deliveryEval.slots[0]?.id ||
+      ''
+  );
+
+  useEffect(() => {
+    const current = deliveryEval.slots.find((s) => s.id === selectedSlotId);
+    if (!current || !current.available) {
+      const firstAvailable = deliveryEval.slots.find((s) => s.available);
+      if (firstAvailable) {
+        setSelectedSlotId(firstAvailable.id);
+      }
+    }
+  }, [deliveryEval.slots, selectedSlotId]);
+
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('online');
   const [orderNote, setOrderNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,26 +136,30 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [newAddrLine, setNewAddrLine] = useState('');
 
   const activeSlot =
-    deliverySlots.find((s) => s.id === selectedSlotId) || deliverySlots[0];
+    deliveryEval.slots.find((s) => s.id === selectedSlotId && s.available) ||
+    deliveryEval.slots.find((s) => s.available) ||
+    deliveryEval.slots[0];
   const activeAddress =
     addresses.find((a) => a.id === selectedAddressId) || addresses[0];
 
-  const summary = calculateCartSummary(items, appliedCoupon, activeSlot?.extraFee ?? 0);
+  const expressExtraFee =
+    shippingMethod === 'express' ? remoteConfig.delivery.expressDeliveryFee : 0;
+
+  const summary = calculateCartSummary(
+    items,
+    appliedCoupon,
+    (activeSlot?.extraFee ?? 0) + expressExtraFee,
+    {
+      freeShippingThreshold: remoteConfig.delivery.freeShippingThreshold,
+      standardDeliveryFee: remoteConfig.delivery.standardDeliveryFee,
+    }
+  );
 
   const handleValidateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!couponCodeInput.trim()) return;
     try {
-      const res = await fetch('/api/store/coupons/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: couponCodeInput.trim() }),
-      });
-      const data = (await res.json()) as {
-        ok: boolean;
-        coupon?: CouponInfo;
-        message?: string;
-      };
+      const data = await validateCoupon(couponCodeInput.trim());
       if (!data.ok || !data.coupon) {
         setCouponMessage({ ok: false, text: data.message || 'کد تخفیف معتبر نیست.' });
         return;
@@ -151,26 +195,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     setSubmitError('');
 
     try {
-      const res = await fetch('/api/store/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName,
-          customerPhone,
-          address: activeAddress,
-          deliverySlot: activeSlot,
-          paymentMethod,
-          customerNote: orderNote.trim() || undefined,
-          couponCode: appliedCoupon?.code,
-          items,
-        }),
+      const data = await createStoreOrder({
+        customerName,
+        customerPhone,
+        address: activeAddress,
+        deliverySlot: activeSlot,
+        shippingMethod,
+        paymentMethod,
+        customerNote: orderNote.trim() || undefined,
+        couponCode: appliedCoupon?.code,
+        items,
       });
-      const data = (await res.json()) as {
-        ok: boolean;
-        order?: AppOrder;
-        message?: string;
-      };
-      if (!res.ok || !data.ok || !data.order) {
+      if (!data.ok || !data.order) {
         setSubmitError(data.message || 'خطا در ثبت سفارش');
         setIsSubmitting(false);
         return;
@@ -364,7 +400,8 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 <div className="flex items-center gap-2 text-xs font-bold text-[#114222]">
                   <Truck className="w-4 h-4 text-[#0F7B33] shrink-0" />
                   <span>
-                    ارسال رایگان برای خرید بالای {formatToman(FREE_SHIPPING_THRESHOLD)}
+                    ارسال رایگان برای خرید بالای{' '}
+                    {formatToman(remoteConfig.delivery.freeShippingThreshold)}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 tabular-nums">
@@ -659,45 +696,114 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </button>
             </div>
 
-            {/* Delivery Time */}
-            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <Clock className="w-4 h-4 text-[#0F7B33]" />
-                <span>زمان ارسال</span>
+            {/* Shipping Method & Managed Delivery Time */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-4">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                    <Truck className="w-4 h-4 text-[#0F7B33]" />
+                    <span>روش ارسال</span>
+                  </div>
+                  {deliveryEval.hasColdChainItems && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-lg">
+                      <Snowflake className="w-3.5 h-3.5" />
+                      <span>شامل اقلام یخچالی</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {deliveryEval.methods.map((method) => {
+                    const selected = shippingMethod === method.id;
+                    const isRecommended =
+                      deliveryEval.recommendedShippingMethod === method.id;
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        disabled={!method.available}
+                        onClick={() => setShippingMethod(method.id)}
+                        className={`text-right rounded-2xl border p-3 transition relative ${
+                          !method.available
+                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
+                            : selected
+                              ? 'border-[#0F7B33] bg-[#EFF7F1]'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-extrabold text-slate-900">
+                            {method.title}
+                          </span>
+                          {isRecommended && method.available && (
+                            <span className="text-[10px] font-bold text-[#0F7B33]">
+                              پیشنهادی
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-1 leading-4">
+                          {!method.available && method.disabledReason
+                            ? method.disabledReason
+                            : method.subtitle}
+                        </p>
+                        {method.available && (
+                          <p className="text-[11px] font-bold text-[#0F7B33] mt-1.5 tabular-nums">
+                            {method.extraFee > 0
+                              ? `+ ${formatToman(method.extraFee)}`
+                              : 'تعرفه پایه'}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {deliverySlots.map((slot) => {
-                  const selected = slot.id === selectedSlotId;
-                  return (
-                    <button
-                      key={slot.id}
-                      type="button"
-                      onClick={() => setSelectedSlotId(slot.id)}
-                      className={`relative rounded-2xl border p-3 text-center transition ${
-                        selected
-                          ? 'border-[#0F7B33] bg-[#EFF7F1] text-[#0F7B33]'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      <p className="text-xs font-extrabold">{slot.dayLabel}</p>
-                      <p className="text-[11px] mt-0.5 tabular-nums">{slot.timeLabel}</p>
-                      {selected && (
-                        <span className="absolute -bottom-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
-                          <Check className="w-3 h-3" />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                  <Clock className="w-4 h-4 text-[#0F7B33]" />
+                  <span>بازه زمانی تحویل</span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {deliveryEval.slots.map((slot) => {
+                    const selected = slot.id === activeSlot?.id && slot.available;
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        disabled={!slot.available}
+                        onClick={() => setSelectedSlotId(slot.id)}
+                        className={`relative rounded-2xl border p-3 text-center transition ${
+                          !slot.available
+                            ? 'border-slate-200 bg-slate-50 text-slate-400 opacity-60 cursor-not-allowed'
+                            : selected
+                              ? 'border-[#0F7B33] bg-[#EFF7F1] text-[#0F7B33]'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold">{slot.dayLabel}</p>
+                        <p className="text-[11px] mt-0.5 tabular-nums">{slot.timeLabel}</p>
+                        {!slot.available && slot.disabledReason && (
+                          <p className="text-[10px] text-rose-500 mt-1 leading-3">
+                            {slot.disabledReason}
+                          </p>
+                        )}
+                        {selected && (
+                          <span className="absolute -bottom-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
+                            <Check className="w-3 h-3" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="rounded-2xl bg-[#F2F8F4] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                 <div>
-                  <p className="font-bold text-[#0F7B33]">ارسال سریع در دسترس شماست.</p>
-                  <p className="text-slate-600">
-                    سفارش شما در سریع‌ترین زمان ممکن ارسال خواهد شد.
-                  </p>
+                  <p className="font-bold text-[#0F7B33]">مدیریت هوشمند زمان تحویل</p>
+                  <p className="text-slate-600 leading-5">{deliveryEval.ruleNotice}</p>
                 </div>
                 <Truck className="w-6 h-6 text-[#0F7B33] shrink-0" />
               </div>

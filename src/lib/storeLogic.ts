@@ -47,6 +47,7 @@ export interface AppProduct {
   inStock: boolean;
   stockQuantity: number;
   image?: string;
+  images?: string[];
   visualKey: string;
   description: string;
   specs: ProductSpec;
@@ -78,12 +79,48 @@ export interface DeliveryAddress {
   isDefault?: boolean;
 }
 
+export type ShippingMethodId = 'express' | 'standard' | 'cold_chain';
+
 export interface DeliverySlot {
   id: string;
   dayLabel: string;
   timeLabel: string;
   isExpress?: boolean;
+  isSameDay?: boolean;
+  allowedShippingMethods?: ShippingMethodId[];
   extraFee?: number;
+}
+
+export interface AppPromoBanner {
+  id: string;
+  title: string;
+  highlight: string;
+  subtitle: string;
+  ctaText?: string;
+  imageUrl?: string;
+  targetCategoryId?: string;
+}
+
+export interface DeliveryRuleConfig {
+  freeShippingThreshold: number;
+  standardDeliveryFee: number;
+  expressDeliveryFee: number;
+  expressEnabled: boolean;
+  coldChainCategories: string[];
+  scheduledOnlyCategories: string[];
+  sameDayCutoffHour?: number;
+  slots: DeliverySlot[];
+}
+
+export interface ZabiloRemoteConfig {
+  banners: AppPromoBanner[];
+  delivery: DeliveryRuleConfig;
+  expressBannerTitle?: string;
+  expressBannerSubtitle?: string;
+  supportPhone?: string;
+  otpEnabled?: boolean;
+  pluginDetected?: boolean;
+  updatedAt?: string;
 }
 
 export type PaymentMethodId = 'online' | 'cod' | 'wallet';
@@ -110,6 +147,7 @@ export interface AppOrder {
   createdAtIso: string;
   status: OrderStatus;
   deliveryWindowLabel: string;
+  shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
   paymentMethodTitle: string;
   addressLabel: string;
@@ -199,8 +237,14 @@ export interface CartSummary {
 export function calculateCartSummary(
   items: CartItem[],
   coupon: CouponInfo | null = null,
-  extraSlotFee = 0
+  extraSlotFee = 0,
+  options?: {
+    freeShippingThreshold?: number;
+    standardDeliveryFee?: number;
+  }
 ): CartSummary {
+  const freeThreshold = options?.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD;
+  const baseShippingFee = options?.standardDeliveryFee ?? STANDARD_DELIVERY_FEE;
   const validItems = items.filter((item) => item.quantity > 0);
   const subtotal = validItems.reduce(
     (sum, item) => sum + item.product.price * item.quantity,
@@ -217,14 +261,14 @@ export function calculateCartSummary(
       shippingFee: 0,
       discountAmount: 0,
       totalPayable: 0,
-      remainingForFreeShipping: FREE_SHIPPING_THRESHOLD,
+      remainingForFreeShipping: freeThreshold,
       freeShippingProgress: 0,
     };
   }
 
   const meetsFreeShipping =
-    subtotal >= FREE_SHIPPING_THRESHOLD || coupon?.type === 'free_shipping';
-  const shippingFee = meetsFreeShipping ? 0 : STANDARD_DELIVERY_FEE + extraSlotFee;
+    subtotal >= freeThreshold || coupon?.type === 'free_shipping';
+  const shippingFee = meetsFreeShipping ? 0 : baseShippingFee + extraSlotFee;
 
   let discountAmount = 0;
   if (coupon && (!coupon.minSpend || subtotal >= coupon.minSpend)) {
@@ -237,10 +281,10 @@ export function calculateCartSummary(
   }
 
   const totalPayable = Math.max(0, subtotal + shippingFee - discountAmount);
-  const remainingForFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
+  const remainingForFreeShipping = Math.max(0, freeThreshold - subtotal);
   const freeShippingProgress = Math.min(
     100,
-    Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100)
+    Math.round((subtotal / freeThreshold) * 100)
   );
 
   return {
@@ -252,6 +296,160 @@ export function calculateCartSummary(
     totalPayable,
     remainingForFreeShipping,
     freeShippingProgress,
+  };
+}
+
+export interface ManagedDeliveryEvaluation {
+  hasColdChainItems: boolean;
+  hasScheduledOnlyItems: boolean;
+  recommendedShippingMethod: ShippingMethodId;
+  ruleNotice: string;
+  methods: Array<{
+    id: ShippingMethodId;
+    title: string;
+    subtitle: string;
+    available: boolean;
+    disabledReason?: string;
+    extraFee: number;
+  }>;
+  slots: Array<
+    DeliverySlot & {
+      available: boolean;
+      disabledReason?: string;
+    }
+  >;
+}
+
+export function computeAvailableDeliverySlots(
+  items: CartItem[],
+  selectedShippingMethod: ShippingMethodId,
+  rules: DeliveryRuleConfig,
+  currentHour = new Date().getHours()
+): ManagedDeliveryEvaluation {
+  const coldSet = new Set(rules.coldChainCategories.map((c) => c.toLowerCase()));
+  const scheduledSet = new Set(
+    rules.scheduledOnlyCategories.map((c) => c.toLowerCase())
+  );
+
+  const hasColdChainItems = items.some((item) => {
+    const cat = item.product.categoryId.toLowerCase();
+    const catName = item.product.categoryName.toLowerCase();
+    const storage = item.product.specs.storage.toLowerCase();
+    return (
+      coldSet.has(cat) ||
+      catName.includes('لبنیات') ||
+      catName.includes('پروتئین') ||
+      catName.includes('گوشت') ||
+      storage.includes('یخچال')
+    );
+  });
+
+  const hasScheduledOnlyItems = items.some((item) => {
+    const cat = item.product.categoryId.toLowerCase();
+    return scheduledSet.has(cat);
+  });
+
+  const expressAvailable = rules.expressEnabled && !hasScheduledOnlyItems;
+  const recommendedShippingMethod: ShippingMethodId = hasScheduledOnlyItems
+    ? 'standard'
+    : hasColdChainItems
+      ? 'cold_chain'
+      : expressAvailable
+        ? 'express'
+        : 'standard';
+
+  const ruleNotice = hasScheduledOnlyItems
+    ? 'به دلیل وجود اقلام زمان‌بندی‌شده/عمده در سبد، ارسال با ناوگان عادی در بازه انتخابی انجام می‌شود.'
+    : hasColdChainItems
+      ? 'به دلیل وجود محصولات یخچالی/تازه (لبنیات یا پروتئین) در سبد، ارسال با باکس خنک‌کننده توصیه می‌شود.'
+      : 'تمام اقلام سبد شما آماده ارسال سریع و عادی هستند.';
+
+  const methods: ManagedDeliveryEvaluation['methods'] = [
+    {
+      id: 'express',
+      title: 'پیک سریع زبیلو',
+      subtitle: 'تحویل فوری تا ۲ ساعت',
+      available: expressAvailable,
+      disabledReason: !rules.expressEnabled
+        ? 'پیک سریع در حال حاضر از پنل فروشگاه غیرفعال است'
+        : hasScheduledOnlyItems
+          ? 'برای اقلام نیازمند زمان‌بندی در سبد فعال نیست'
+          : undefined,
+      extraFee: rules.expressDeliveryFee,
+    },
+    {
+      id: 'cold_chain',
+      title: 'ارسال یخچالی تازه',
+      subtitle: 'مخصوص لبنیات، پروتئین و محصولات تازه',
+      available: true,
+      extraFee: 0,
+    },
+    {
+      id: 'standard',
+      title: 'ارسال زمان‌بندی‌شده عادی',
+      subtitle: 'انتخاب بازه ساعتی امروز یا فردا',
+      available: true,
+      extraFee: 0,
+    },
+  ];
+
+  const effectiveMethod =
+    selectedShippingMethod === 'express' && !expressAvailable
+      ? recommendedShippingMethod
+      : selectedShippingMethod;
+
+  const cutoff = rules.sameDayCutoffHour ?? 20;
+  const slots: ManagedDeliveryEvaluation['slots'] = rules.slots.map((slot) => {
+    const allowedMethods = slot.allowedShippingMethods;
+    if (
+      allowedMethods &&
+      allowedMethods.length > 0 &&
+      !allowedMethods.includes(effectiveMethod)
+    ) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'مختص روش ارسال دیگر',
+      };
+    }
+
+    if (effectiveMethod === 'express' && !slot.isExpress && slot.isSameDay === false) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'برای پیک سریع تنها بازه فوری فعال است',
+      };
+    }
+
+    if (effectiveMethod === 'standard' && slot.isExpress) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'برای این زمان باید پیک سریع را انتخاب کنید',
+      };
+    }
+
+    if (slot.isSameDay && currentHour >= cutoff) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'تکمیل ظرفیت ارسال امروز',
+      };
+    }
+
+    return {
+      ...slot,
+      available: true,
+    };
+  });
+
+  return {
+    hasColdChainItems,
+    hasScheduledOnlyItems,
+    recommendedShippingMethod,
+    ruleNotice,
+    methods,
+    slots,
   };
 }
 
@@ -291,6 +489,9 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
   const primaryCat = wc.categories?.[0];
   const findAttr = (keyword: string, fallback: string) =>
     wc.attributes?.find((a) => a.name.includes(keyword))?.options?.[0] ?? fallback;
+  const gallery = (wc.images || [])
+    .map((img) => img?.src)
+    .filter((src): src is string => Boolean(src));
 
   return {
     id: wc.id,
@@ -307,7 +508,8 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
     salesCount: wc.total_sales || 45,
     inStock: wc.stock_status !== 'outofstock',
     stockQuantity: wc.stock_quantity ?? 25,
-    image: wc.images?.[0]?.src,
+    image: gallery[0],
+    images: gallery,
     visualKey: primaryCat?.slug || 'dairy',
     description:
       stripHtml(wc.description) ||
@@ -333,8 +535,30 @@ export interface WooCategoryRaw {
   image?: { src: string } | null;
 }
 
-export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCategory {
-  const visualOrder: CategoryId[] = [
+export function inferCategoryVisualKey(
+  slug: string,
+  name: string,
+  idx = 0
+): CategoryId {
+  const hay = `${slug} ${name}`.toLowerCase();
+  if (/(dairy|milk|cheese|yogurt|لبنی|شیر|پنیر|ماست|کره)/.test(hay)) return 'dairy';
+  if (/(fruit|veg|produce|میوه|سبزی|صیفی)/.test(hay)) return 'fruits';
+  if (/(meat|protein|egg|chicken|fish|گوشت|مرغ|پروتئین|تخم|ماهی)/.test(hay))
+    return 'protein';
+  if (/(drink|beverage|juice|tea|coffee|نوشیدنی|آبمیوه|چای|قهوه)/.test(hay))
+    return 'beverages';
+  if (/(bread|grain|rice|bakery|نان|غلات|برنج|ماکارونی)/.test(hay)) return 'bread';
+  if (/(snack|sweet|chocolate|cake|تنقلات|شیرینی|شکلات|بیسکویت)/.test(hay))
+    return 'snacks';
+  if (/(personal|cosmetic|hygiene|بهداشتی|آرایشی|شامپو)/.test(hay))
+    return 'personal';
+  if (/(clean|detergent|wash|شوینده|نظافت|پاک)/.test(hay)) return 'cleaning';
+  if (/(can|oil|paste|کنسرو|روغن|رب|چاشنی)/.test(hay)) return 'canned';
+  if (/(baby|kid|infant|کودک|نوزاد|پوشک)/.test(hay)) return 'baby';
+  if (/(nut|dried|آجیل|خشکبار|پسته|بادام)/.test(hay)) return 'nuts';
+  if (/(pet|animal|حیوان|گربه|سگ)/.test(hay)) return 'pets';
+
+  const fallbackOrder: CategoryId[] = [
     'dairy',
     'fruits',
     'protein',
@@ -348,14 +572,35 @@ export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCat
     'nuts',
     'pets',
   ];
+  return fallbackOrder[idx % fallbackOrder.length];
+}
+
+export function isValidWooCategory(wc: WooCategoryRaw): boolean {
+  let decodedSlug = (wc.slug || '').toLowerCase();
+  try {
+    decodedSlug = decodeURIComponent(decodedSlug);
+  } catch {
+    // Keep original slug if malformed percent-encoding
+  }
+  const cleanName = (wc.name || '').trim();
+  const isUncat =
+    decodedSlug === 'uncategorized' ||
+    decodedSlug === 'دسته-بندی-نشده' ||
+    cleanName === 'دسته‌بندی نشده' ||
+    cleanName === 'دسته بندی نشده' ||
+    cleanName === 'دسته-بندی-نشده';
+  return !isUncat;
+}
+
+export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCategory {
   return {
     id: wc.slug || String(wc.id),
     slug: wc.slug,
     name: wc.name,
     productCount: wc.count ?? 0,
     wpCategoryId: wc.id,
-    visualKey: visualOrder[idx % visualOrder.length],
-    image: wc.image?.src,
+    visualKey: inferCategoryVisualKey(wc.slug || '', wc.name || '', idx),
+    image: wc.image?.src || undefined,
   };
 }
 
@@ -364,6 +609,7 @@ export interface WooOrderCreateInput {
   customerPhone: string;
   address: DeliveryAddress;
   deliverySlot: DeliverySlot;
+  shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
   customerNote?: string;
   couponCode?: string;
@@ -420,7 +666,12 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
       input.shippingFee > 0
         ? [
             {
-              method_id: input.deliverySlot.isExpress ? 'express_zabilo' : 'flat_rate',
+              method_id:
+                input.shippingMethod === 'express' || input.deliverySlot.isExpress
+                  ? 'express_zabilo'
+                  : input.shippingMethod === 'cold_chain'
+                    ? 'cold_chain_zabilo'
+                    : 'flat_rate',
               method_title: `${input.deliverySlot.dayLabel} (${input.deliverySlot.timeLabel})`,
               total: String(input.shippingFee),
             },
@@ -433,6 +684,10 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
       {
         key: '_zabilo_delivery_window',
         value: `${input.deliverySlot.dayLabel} - ${input.deliverySlot.timeLabel}`,
+      },
+      {
+        key: '_zabilo_shipping_method',
+        value: input.shippingMethod || 'standard',
       },
       { key: '_zabilo_payment_channel', value: input.paymentMethod },
     ],

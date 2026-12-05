@@ -5,6 +5,7 @@ import type {
   CouponInfo,
   DeliveryAddress,
   DeliverySlot,
+  ZabiloRemoteConfig,
 } from '../lib/storeLogic';
 
 export const SEED_CATEGORIES: AppCategory[] = [
@@ -39,6 +40,10 @@ export const SEED_PRODUCTS: AppProduct[] = [
     inStock: true,
     stockQuantity: 45,
     image: '/src/assets/images/product_milk_bottle_1796286038841.jpg',
+    images: [
+      '/src/assets/images/product_milk_bottle_1796286038841.jpg',
+      '/src/assets/images/product_feta_cheese_1796286042410.jpg',
+    ],
     visualKey: 'milk',
     description:
       'شیر تازه پاستوریزه و هموژنیزه میهن تهیه شده از شیر تازه گاو بدون مواد نگهدارنده، مناسب مصرف روزانه خانواده.',
@@ -159,6 +164,10 @@ export const SEED_PRODUCTS: AppProduct[] = [
     inStock: true,
     stockQuantity: 50,
     image: '/src/assets/images/product_feta_cheese_1796286042410.jpg',
+    images: [
+      '/src/assets/images/product_feta_cheese_1796286042410.jpg',
+      '/src/assets/images/product_milk_bottle_1796286038841.jpg',
+    ],
     visualKey: 'cheese',
     description:
       'پنیر سفید پگاه تهیه شده از شیر تازه و ۱۰۰٪ طبیعی گاو، بدون مواد نگهدارنده و مناسب برای مصرف روزانه. طعم ملایم و بافت نرم و تازه.',
@@ -499,11 +508,83 @@ export const SEED_ADDRESSES: DeliveryAddress[] = [
 ];
 
 export const SEED_DELIVERY_SLOTS: DeliverySlot[] = [
-  { id: 'today-late', dayLabel: 'امروز', timeLabel: '۲۰:۰۰ - ۲۲:۰۰' },
-  { id: 'today-eve', dayLabel: 'امروز', timeLabel: '۱۸:۰۰ - ۲۰:۰۰' },
-  { id: 'express-2h', dayLabel: 'ارسال سریع', timeLabel: 'تا ۲ ساعت', isExpress: true },
-  { id: 'tomorrow-am', dayLabel: 'فردا', timeLabel: '۱۰:۰۰ - ۱۲:۰۰' },
+  {
+    id: 'express-2h',
+    dayLabel: 'ارسال سریع',
+    timeLabel: 'تا ۲ ساعت',
+    isExpress: true,
+    isSameDay: true,
+    allowedShippingMethods: ['express', 'cold_chain'],
+  },
+  {
+    id: 'today-eve',
+    dayLabel: 'امروز',
+    timeLabel: '۱۸:۰۰ - ۲۰:۰۰',
+    isSameDay: true,
+    allowedShippingMethods: ['standard', 'cold_chain'],
+  },
+  {
+    id: 'today-late',
+    dayLabel: 'امروز',
+    timeLabel: '۲۰:۰۰ - ۲۲:۰۰',
+    isSameDay: true,
+    allowedShippingMethods: ['standard', 'cold_chain'],
+  },
+  {
+    id: 'tomorrow-am',
+    dayLabel: 'فردا',
+    timeLabel: '۱۰:۰۰ - ۱۲:۰۰',
+    isSameDay: false,
+    allowedShippingMethods: ['standard', 'cold_chain'],
+  },
 ];
+
+export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
+  banners: [
+    {
+      id: 'b1',
+      title: 'تخفیف ویژه امروز',
+      highlight: 'تا ۳۰٪ تخفیف',
+      subtitle: 'میوه و صیفی‌جات تازه مزرعه با ارسال فوری',
+      ctaText: 'مشاهده',
+      imageUrl: '/src/assets/images/hero_veggie_basket_1796286039427.jpg',
+      targetCategoryId: 'fruits',
+    },
+    {
+      id: 'b2',
+      title: 'لبنیات تازه صبحگاهی',
+      highlight: '۲۰٪ تخفیف ویژه',
+      subtitle: 'شیر، ماست و پنیر روزانه با باکس خنک‌کننده یخچالی',
+      ctaText: 'مشاهده',
+      imageUrl: '/src/assets/images/product_milk_bottle_1796286038841.jpg',
+      targetCategoryId: 'dairy',
+    },
+    {
+      id: 'b3',
+      title: 'ارسال رایگان زبیلو',
+      highlight: 'بالای ۵۰۰ هزار تومان',
+      subtitle: 'تحویل در بازه زمانی انتخابی شما درب منزل',
+      ctaText: 'خرید سریع',
+      imageUrl: '/src/assets/images/product_rice_bag_1796286038645.jpg',
+      targetCategoryId: 'bread',
+    },
+  ],
+  delivery: {
+    freeShippingThreshold: 500_000,
+    standardDeliveryFee: 29_000,
+    expressDeliveryFee: 15_000,
+    expressEnabled: true,
+    coldChainCategories: ['dairy', 'protein'],
+    scheduledOnlyCategories: ['cleaning'],
+    sameDayCutoffHour: 20,
+    slots: SEED_DELIVERY_SLOTS,
+  },
+  expressBannerTitle: 'ارسال سریع و مطمئن',
+  expressBannerSubtitle:
+    'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی بهداشتی درب منزل دریافت کنید.',
+  otpEnabled: false,
+  pluginDetected: false,
+};
 
 export const SEED_ORDERS: AppOrder[] = [
   {
