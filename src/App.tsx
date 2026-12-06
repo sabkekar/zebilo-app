@@ -25,10 +25,12 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   calculateCartSummary,
   normalizeIranPhone,
+  resolveBannerAction,
   toPersianDigits,
   type AppCategory,
   type AppOrder,
   type AppProduct,
+  type AppPromoBanner,
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
@@ -42,6 +44,7 @@ import {
   getStoreCatalog,
   getStoreOrders,
   getUserProfile,
+  getWalletSummary,
   logoutSession,
   saveCustomerAddresses,
   syncOrderToWp,
@@ -95,6 +98,14 @@ export default function App() {
       return window.localStorage.getItem('zabilo_user_avatar') || '';
     }
     return '';
+  });
+
+  const [walletBalance, setWalletBalance] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = Number(window.localStorage.getItem('zabilo_user_wallet') || '0');
+      return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+    }
+    return 0;
   });
 
   const [route, setRoute] = useState<ActiveRoute>('home');
@@ -255,6 +266,13 @@ export default function App() {
             setUserAvatar(sess.customer.avatar);
             window.localStorage.setItem('zabilo_user_avatar', sess.customer.avatar);
           }
+          if (typeof sess.customer?.walletBalance === 'number') {
+            setWalletBalance(sess.customer.walletBalance);
+            window.localStorage.setItem(
+              'zabilo_user_wallet',
+              String(sess.customer.walletBalance)
+            );
+          }
           if (Array.isArray(sess.customer?.addresses)) {
             setAddresses(sess.customer.addresses);
           }
@@ -269,10 +287,11 @@ export default function App() {
 
       setIsCheckingSession(false);
 
-      const [prof, remoteAddresses, remoteOrders] = await Promise.all([
+      const [prof, remoteAddresses, remoteOrders, remoteWallet] = await Promise.all([
         getUserProfile().catch(() => ({ ok: false as const })),
         getCustomerAddresses().catch(() => null),
         getStoreOrders().catch(() => null),
+        getWalletSummary().catch(() => null),
       ]);
       if (!active) return;
 
@@ -293,6 +312,18 @@ export default function App() {
           setUserAvatar(prof.customer.avatar);
           window.localStorage.setItem('zabilo_user_avatar', prof.customer.avatar);
         }
+        if (typeof prof.customer.walletBalance === 'number') {
+          setWalletBalance(prof.customer.walletBalance);
+          window.localStorage.setItem(
+            'zabilo_user_wallet',
+            String(prof.customer.walletBalance)
+          );
+        }
+      }
+
+      if (remoteWallet && typeof remoteWallet.balance === 'number') {
+        setWalletBalance(remoteWallet.balance);
+        window.localStorage.setItem('zabilo_user_wallet', String(remoteWallet.balance));
       }
 
       if (Array.isArray(remoteAddresses) && (remoteAddresses.length > 0 || prof.ok)) {
@@ -385,6 +416,48 @@ export default function App() {
     navigateTo('product-detail');
   };
 
+  const handleOpenBanner = (banner: AppPromoBanner) => {
+    const action = resolveBannerAction(banner);
+    if (action.kind === 'product') {
+      const target = products.find(
+        (p) => p.wpProductId === action.productId || p.id === action.productId
+      );
+      if (target) {
+        handleOpenProduct(target);
+        return;
+      }
+      handleOpenSearch('');
+      return;
+    }
+    if (action.kind === 'category') {
+      handleOpenSearch('', action.categoryId);
+      return;
+    }
+    handleOpenSearch('');
+  };
+
+  const favoriteProducts = useMemo(
+    () => products.filter((p) => favoriteIds.has(p.id)),
+    [products, favoriteIds]
+  );
+
+  const handleAddAddress = (addr: DeliveryAddress) => {
+    setAddresses((prev) => {
+      const next = addr.isDefault
+        ? [...prev.map((a) => ({ ...a, isDefault: false })), addr]
+        : [...prev, addr];
+      void saveCustomerAddresses(next);
+      return next;
+    });
+  };
+
+  const handleWalletBalanceSync = useCallback((bal: number) => {
+    setWalletBalance(bal);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('zabilo_user_wallet', String(bal));
+    }
+  }, []);
+
   const handleSyncOrderToWp = async (orderId: string) => {
     const data = await syncOrderToWp(orderId);
     if (data.order) {
@@ -406,14 +479,23 @@ export default function App() {
   if (!isAuthenticated) {
     return (
       <OnboardingAuthScreen
-        onAuthenticated={({ name, phone, email, avatar, addresses: authAddresses }) => {
+        onAuthenticated={({
+          name,
+          phone,
+          email,
+          avatar,
+          walletBalance: authWallet,
+          addresses: authAddresses,
+        }) => {
           const cleanEmail = email || '';
           const cleanAvatar = avatar || '';
+          const nextWallet = typeof authWallet === 'number' ? authWallet : 0;
           const normPhone = normalizeIranPhone(phone);
           setUserName(name);
           setUserPhone(phone);
           setUserEmail(cleanEmail);
           setUserAvatar(cleanAvatar);
+          setWalletBalance(nextWallet);
           if (Array.isArray(authAddresses)) {
             setAddresses(authAddresses);
             try {
@@ -430,6 +512,7 @@ export default function App() {
           window.localStorage.setItem('zabilo_user_phone', phone);
           window.localStorage.setItem('zabilo_user_email', cleanEmail);
           window.localStorage.setItem('zabilo_user_avatar', cleanAvatar);
+          window.localStorage.setItem('zabilo_user_wallet', String(nextWallet));
           void loadCatalogAndOrders(true);
         }}
       />
@@ -532,6 +615,7 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
             onOpenNotifications={() => setNotificationsOpen(true)}
+            onOpenBanner={handleOpenBanner}
           />
         )}
 
@@ -610,7 +694,7 @@ export default function App() {
             appliedCoupon={appliedCoupon}
             customerName={userName}
             customerPhone={userPhone}
-            walletBalance={0}
+            walletBalance={walletBalance}
             initialStep={route === 'checkout' ? 'checkout' : 'cart'}
             onBack={() => navigateTo('home')}
             onUpdateQty={(productId, delta) => {
@@ -627,16 +711,15 @@ export default function App() {
               setAppliedCoupon(null);
             }}
             onApplyCoupon={setAppliedCoupon}
-            onAddAddress={(addr) =>
-              setAddresses((prev) => {
-                const next = addr.isDefault
-                  ? [...prev.map((a) => ({ ...a, isDefault: false })), addr]
-                  : [...prev, addr];
-                void saveCustomerAddresses(next);
-                return next;
-              })
-            }
-            onOrderCreated={(order) => setOrders((prev) => [order, ...prev])}
+            onAddAddress={handleAddAddress}
+            onOrderCreated={(order, newWalletBalance) => {
+              setOrders((prev) => [order, ...prev]);
+              if (typeof newWalletBalance === 'number') {
+                handleWalletBalanceSync(newWalletBalance);
+              } else {
+                void getWalletSummary().then((w) => handleWalletBalanceSync(w.balance));
+              }
+            }}
             onAddMoreProducts={() => navigateTo('home')}
             onGoToOrders={() => {
               setOrdersFilter('all');
@@ -663,16 +746,24 @@ export default function App() {
             userPhone={userPhone}
             userEmail={userEmail}
             userAvatar={userAvatar}
+            walletBalance={walletBalance}
             orders={orders}
             favoritesCount={favoriteIds.size}
+            favoriteProducts={favoriteProducts}
+            cartQuantities={cartQuantities}
             addresses={addresses}
             cartUnits={cartSummary.totalUnits}
+            supportPhone={remoteConfig.supportPhone}
             onOpenCart={() => navigateTo('cart')}
             onOpenOrdersWithFilter={(status) => {
               setOrdersFilter(status);
               navigateTo('orders');
             }}
             onOpenNotifications={() => setNotificationsOpen(true)}
+            onOpenProduct={handleOpenProduct}
+            onToggleFavorite={handleToggleFavorite}
+            onUpdateCartQty={handleUpdateCartQty}
+            onAddAddress={handleAddAddress}
             onDeleteAddress={(addrId) => {
               setAddresses((prev) => {
                 const next = prev.filter((a) => a.id !== addrId);
@@ -690,6 +781,7 @@ export default function App() {
                 return next;
               });
             }}
+            onWalletBalanceSync={handleWalletBalanceSync}
             onUpdateProfile={async ({ name, email, avatar }) => {
               const res = await updateUserProfile({ name, email, avatar });
               if (!res.ok) {
@@ -713,6 +805,7 @@ export default function App() {
               window.localStorage.removeItem('zabilo_user_phone');
               window.localStorage.removeItem('zabilo_user_email');
               window.localStorage.removeItem('zabilo_user_avatar');
+              window.localStorage.removeItem('zabilo_user_wallet');
               window.localStorage.removeItem('zabilo_addresses_v1');
               if (prevPhone) {
                 window.localStorage.removeItem(
@@ -723,6 +816,7 @@ export default function App() {
               setUserPhone('');
               setUserEmail('');
               setUserAvatar('');
+              setWalletBalance(0);
               setAddresses([]);
               setOrders([]);
               setIsAuthenticated(false);

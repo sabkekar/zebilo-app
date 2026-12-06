@@ -65,6 +65,45 @@ if (fs.existsSync(appGradlePath)) {
   }
 }
 
+// 2b. Install custom Zabilo launcher icons (legacy, round, and Android adaptive icons)
+const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+const iconAssetsDir = path.join(rootDir, 'scripts', 'android-icons');
+const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+
+if (fs.existsSync(iconAssetsDir)) {
+  for (const density of densities) {
+    const mipmapDir = path.join(resDir, `mipmap-${density}`);
+    fs.mkdirSync(mipmapDir, { recursive: true });
+    fs.copyFileSync(
+      path.join(iconAssetsDir, `${density}-launcher.png`),
+      path.join(mipmapDir, 'ic_launcher.png')
+    );
+    fs.copyFileSync(
+      path.join(iconAssetsDir, `${density}-round.png`),
+      path.join(mipmapDir, 'ic_launcher_round.png')
+    );
+    fs.copyFileSync(
+      path.join(iconAssetsDir, `${density}-foreground.png`),
+      path.join(mipmapDir, 'ic_launcher_foreground.png')
+    );
+  }
+
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(valuesDir, 'ic_launcher_background.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`,
+    'utf-8'
+  );
+
+  const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  fs.mkdirSync(anydpiDir, { recursive: true });
+  const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml, 'utf-8');
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml, 'utf-8');
+  console.log('Installed custom Zabilo Android launcher & adaptive icons.');
+}
+
 // 3. Write MainActivity.java with Java 21 SMS OTP autofill bridge, location runtime permission helper, and light status bar
 const mainActivityDir = path.join(
   androidDir,

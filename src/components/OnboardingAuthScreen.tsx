@@ -34,7 +34,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const [phoneError, setPhoneError] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpError, setOtpError] = useState('');
-  const [otpNotice, setOtpNotice] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(120);
@@ -72,9 +71,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
         setPhoneError(res.message || 'خطا در ارسال پیامک کد تایید.');
         return false;
       }
-      setOtpNotice(
-        res.message || 'کد تایید ۶ رقمی از طریق سامانه پیامکی برای شما ارسال شد.'
-      );
       setOtpDigits(['', '', '', '', '', '']);
       setSecondsLeft(120);
       setPhase('otp');
@@ -355,7 +351,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
         {helpOpen && phase === 'auth' && (
           <div className="mx-5 mb-3 rounded-2xl bg-[#EFF7F1] p-3 text-xs text-[#18522B] leading-6">
-            شماره موبایل خود را بدون صفر اول (مانند 9123456789) وارد کنید. کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس برای شما ارسال می‌شود.
+            شماره موبایل خود را بدون صفر اول (مانند 9123456789) وارد کنید. کد تایید ۶ رقمی برای شما پیامک می‌شود.
           </div>
         )}
 
@@ -577,19 +573,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               >
                 {isVerifyingOtp ? 'در حال بررسی کد...' : 'تایید و ورود به زبیلو'}
               </button>
-
-              {otpNotice && (
-                <div className="rounded-2xl bg-[#F3F8F4] p-3.5 flex items-center justify-between gap-3 mb-4">
-                  <div className="text-xs leading-5">
-                    <p className="font-bold text-[#0F7B33]">پیامک تایید ارسال شد</p>
-                    <p className="text-slate-600">{otpNotice}</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      در صورت پشتیبانی گوشی، کد پیامکی به‌صورت خودکار خوانده می‌شود.
-                    </p>
-                  </div>
-                  <ShieldCheck className="w-7 h-7 text-[#0F7B33] shrink-0" />
-                </div>
-              )}
 
               {/* Touch Keypad */}
               <div dir="ltr" className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">

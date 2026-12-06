@@ -4,11 +4,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
+import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
   buildCourierMapUrl,
+  buildInviteMessage,
   buildWooOrderPayload,
   calculateCartSummary,
+  canPayWithWallet,
   getPaymentMethodTitle,
   isValidCoordinatePair,
   isValidWooCategory,
@@ -18,6 +20,7 @@ import {
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
   toPersianDigits,
+  validateReferralPhone,
   type AppCategory,
   type AppOrder,
   type AppProduct,
@@ -25,8 +28,14 @@ import {
   type CouponInfo,
   type DeliveryAddress,
   type DeliverySlot,
+  type FaqItem,
   type PaymentMethodId,
+  type ReferralConfig,
+  type ReferralEntry,
   type ShippingMethodId,
+  type SupportTicket,
+  type WalletSummary,
+  type WalletTransaction,
   type WooCategoryRaw,
   type WooOrderRaw,
   type WooProductRaw,
@@ -52,11 +61,21 @@ interface ProductRequestEntry {
   createdAt: string;
 }
 
+interface LocalWalletAccount {
+  balance: number;
+  transactions: WalletTransaction[];
+}
+
+interface LocalReferralRecord extends ReferralEntry {
+  referrerPhone: string;
+}
+
 interface SessionRecord {
   phone: string;
   name: string;
   email?: string;
   avatar?: string;
+  walletBalance?: number;
   wpToken?: string;
   exp: number;
 }
@@ -68,6 +87,10 @@ const CONFIG_FILE = path.join(DATA_DIR, 'wp-config.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const ADDRESSES_FILE = path.join(DATA_DIR, 'addresses.json');
 const REQUESTS_FILE = path.join(DATA_DIR, 'product-requests.json');
+const FAQS_FILE = path.join(DATA_DIR, 'faqs.json');
+const TICKETS_FILE = path.join(DATA_DIR, 'tickets.json');
+const WALLETS_FILE = path.join(DATA_DIR, 'wallets.json');
+const REFERRALS_FILE = path.join(DATA_DIR, 'referrals.json');
 const SECRET_FILE = path.join(DATA_DIR, 'session-secret.key');
 const SESSION_COOKIE_NAME = 'zabilo_session';
 
@@ -162,6 +185,14 @@ let productRequests: ProductRequestEntry[] = readJsonSafe<ProductRequestEntry[]>
   REQUESTS_FILE,
   []
 );
+let localTickets: SupportTicket[] = readJsonSafe<SupportTicket[]>(TICKETS_FILE, []);
+let walletsByPhone: Record<string, LocalWalletAccount> = readJsonSafe<
+  Record<string, LocalWalletAccount>
+>(WALLETS_FILE, {});
+let localReferrals: LocalReferralRecord[] = readJsonSafe<LocalReferralRecord[]>(
+  REFERRALS_FILE,
+  []
+);
 
 function buildWpAuthHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
@@ -185,6 +216,116 @@ function setLocalAddressesForPhone(phone: string, list: DeliveryAddress[]) {
     [normalized]: list.slice(0, 20),
   };
   writeJsonSafe(ADDRESSES_FILE, addressesByPhone);
+}
+
+function getLocalWalletForPhone(phone: string): LocalWalletAccount {
+  const normalized = normalizeIranPhone(phone);
+  const existing = walletsByPhone[normalized];
+  if (!existing) {
+    return { balance: 0, transactions: [] };
+  }
+  return {
+    balance: Math.max(0, Number(existing.balance || 0)),
+    transactions: Array.isArray(existing.transactions) ? existing.transactions : [],
+  };
+}
+
+function setLocalWalletForPhone(phone: string, wallet: LocalWalletAccount) {
+  const normalized = normalizeIranPhone(phone);
+  if (!normalized) return;
+  walletsByPhone = {
+    ...walletsByPhone,
+    [normalized]: {
+      balance: Math.max(0, Math.round(wallet.balance)),
+      transactions: wallet.transactions.slice(0, 100),
+    },
+  };
+  writeJsonSafe(WALLETS_FILE, walletsByPhone);
+}
+
+function adjustLocalWallet(
+  phone: string,
+  type: 'credit' | 'debit',
+  amount: number,
+  reason: string,
+  source: WalletTransaction['source'],
+  orderId?: number
+): { ok: boolean; balance: number } {
+  const cleanAmount = Math.max(0, Math.round(amount));
+  const current = getLocalWalletForPhone(phone);
+  if (type === 'debit' && current.balance < cleanAmount) {
+    return { ok: false, balance: current.balance };
+  }
+  const nextBalance =
+    type === 'credit' ? current.balance + cleanAmount : current.balance - cleanAmount;
+  const tx: WalletTransaction = {
+    id: `wtx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    type,
+    amount: cleanAmount,
+    reason,
+    source,
+    ...(orderId ? { orderId } : {}),
+    createdAt: new Date().toISOString(),
+  };
+  setLocalWalletForPhone(phone, {
+    balance: nextBalance,
+    transactions: [tx, ...current.transactions],
+  });
+  return { ok: true, balance: nextBalance };
+}
+
+function getLocalReferralsForPhone(phone: string): ReferralEntry[] {
+  const normalized = normalizeIranPhone(phone);
+  return localReferrals
+    .filter((r) => r.referrerPhone === normalized)
+    .map(({ referrerPhone: _omit, ...entry }) => entry);
+}
+
+function markLocalReferralRegistered(phone: string) {
+  const normalized = normalizeIranPhone(phone);
+  if (!normalized) return;
+  let changed = false;
+  localReferrals = localReferrals.map((r) => {
+    if (r.friendPhone === normalized && r.status === 'invited') {
+      changed = true;
+      return { ...r, status: 'registered', updatedAt: new Date().toISOString() };
+    }
+    return r;
+  });
+  if (changed) {
+    writeJsonSafe(REFERRALS_FILE, localReferrals);
+  }
+}
+
+function maybeRewardLocalReferralOnFirstOrder(phone: string, orderNumber: string) {
+  const normalized = normalizeIranPhone(phone);
+  if (!normalized) return;
+  const priorNonCancelled = localOrders.filter(
+    (o) => normalizeIranPhone(o.customerPhone) === normalized && o.status !== 'cancelled'
+  );
+  if (priorNonCancelled.length > 0) return;
+
+  const idx = localReferrals.findIndex(
+    (r) => r.friendPhone === normalized && r.status !== 'rewarded'
+  );
+  if (idx === -1) return;
+
+  const rewardAmount = SEED_REFERRAL_CONFIG.rewardAmount;
+  const refEntry = localReferrals[idx];
+  localReferrals[idx] = {
+    ...refEntry,
+    status: 'rewarded',
+    rewardAmount,
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonSafe(REFERRALS_FILE, localReferrals);
+  adjustLocalWallet(
+    refEntry.referrerPhone,
+    'credit',
+    rewardAmount,
+    `پاداش اولین خرید دوست دعوت‌شده (${normalized}) · سفارش #${orderNumber}`,
+    'referral'
+  );
 }
 
 function signSession(record: SessionRecord): string {
@@ -444,12 +585,17 @@ async function startServer() {
       phone: string;
       email: string;
       avatar: string;
+      walletBalance: number;
       addresses: DeliveryAddress[];
     } = {
       name: session.name,
       phone: session.phone,
       email: session.email || '',
       avatar: resolveSessionAvatar(session),
+      walletBalance:
+        typeof session.walletBalance === 'number'
+          ? session.walletBalance
+          : getLocalWalletForPhone(session.phone).balance,
       addresses: getLocalAddressesForPhone(session.phone),
     };
 
@@ -470,6 +616,7 @@ async function startServer() {
               phone?: string;
               email?: string;
               avatar?: string;
+              walletBalance?: number;
               addresses?: DeliveryAddress[];
             };
           };
@@ -477,11 +624,16 @@ async function startServer() {
             const remoteAddresses = Array.isArray(data.customer.addresses)
               ? data.customer.addresses
               : customer.addresses;
+            const remoteWallet =
+              typeof data.customer.walletBalance === 'number'
+                ? data.customer.walletBalance
+                : customer.walletBalance;
             customer = {
               name: data.customer.name || customer.name,
               phone: data.customer.phone || customer.phone,
               email: data.customer.email ?? customer.email,
               avatar: data.customer.avatar ?? customer.avatar,
+              walletBalance: remoteWallet,
               addresses: remoteAddresses,
             };
             if (customer.avatar) {
@@ -515,12 +667,17 @@ async function startServer() {
       phone: string;
       email: string;
       avatar: string;
+      walletBalance: number;
       addresses: DeliveryAddress[];
     } = {
       name: session.name,
       phone: session.phone,
       email: session.email || '',
       avatar: resolveSessionAvatar(session),
+      walletBalance:
+        typeof session.walletBalance === 'number'
+          ? session.walletBalance
+          : getLocalWalletForPhone(session.phone).balance,
       addresses: getLocalAddressesForPhone(session.phone),
     };
 
@@ -541,6 +698,7 @@ async function startServer() {
               phone?: string;
               email?: string;
               avatar?: string;
+              walletBalance?: number;
               addresses?: DeliveryAddress[];
             };
           };
@@ -548,11 +706,16 @@ async function startServer() {
             const remoteAddresses = Array.isArray(data.customer.addresses)
               ? data.customer.addresses
               : customer.addresses;
+            const remoteWallet =
+              typeof data.customer.walletBalance === 'number'
+                ? data.customer.walletBalance
+                : customer.walletBalance;
             customer = {
               name: data.customer.name || customer.name,
               phone: data.customer.phone || customer.phone,
               email: data.customer.email ?? customer.email,
               avatar: data.customer.avatar ?? customer.avatar,
+              walletBalance: remoteWallet,
               addresses: remoteAddresses,
             };
             if (customer.avatar) {
@@ -619,6 +782,7 @@ async function startServer() {
               phone?: string;
               email?: string;
               avatar?: string;
+              walletBalance?: number;
               addresses?: DeliveryAddress[];
             };
           };
@@ -635,6 +799,10 @@ async function startServer() {
             phone: data.customer.phone || session.phone,
             email: data.customer.email ?? nextEmail,
             avatar: data.customer.avatar ?? nextAvatar,
+            walletBalance:
+              typeof data.customer.walletBalance === 'number'
+                ? data.customer.walletBalance
+                : getLocalWalletForPhone(session.phone).balance,
             addresses: Array.isArray(data.customer.addresses)
               ? data.customer.addresses
               : getLocalAddressesForPhone(session.phone),
@@ -645,6 +813,7 @@ async function startServer() {
             name: syncedCustomer.name,
             email: syncedCustomer.email,
             avatar: syncedCustomer.avatar,
+            walletBalance: syncedCustomer.walletBalance,
           });
           res.json({ ok: true, customer: syncedCustomer });
           return;
@@ -659,6 +828,7 @@ async function startServer() {
       phone: session.phone,
       email: nextEmail,
       avatar: nextAvatar,
+      walletBalance: getLocalWalletForPhone(session.phone).balance,
       addresses: getLocalAddressesForPhone(session.phone),
     };
 
@@ -673,6 +843,7 @@ async function startServer() {
       name: updatedCustomer.name,
       email: updatedCustomer.email,
       avatar: updatedCustomer.avatar,
+      walletBalance: updatedCustomer.walletBalance,
     });
     res.json({ ok: true, customer: updatedCustomer });
   });
@@ -828,7 +999,7 @@ async function startServer() {
           productCount,
           message: `فروشگاه متصل است (${toPersianDigits(
             productCount
-          )} محصول). فایل افزونه نسخه ۱.۵.۰ آماده دریافت و بروزرسانی است.`,
+          )} محصول). فایل افزونه نسخه ۱.۶.۰ آماده دریافت و بروزرسانی است.`,
         });
         return;
       }
@@ -1081,6 +1252,7 @@ async function startServer() {
           const data = (await bridgeRes.json()) as {
             ok?: boolean;
             order?: WooOrderRaw;
+            walletBalance?: number;
           };
           if (data.ok && data.order) {
             const mapped = mapWooOrderToAppOrder(data.order);
@@ -1095,9 +1267,24 @@ async function startServer() {
                 setLocalAddressesForPhone(session.phone, [...prevAddrs, body.address]);
               }
             }
-            res.status(201).json({ ok: true, order: mapped });
+            res.status(201).json({
+              ok: true,
+              order: mapped,
+              ...(typeof data.walletBalance === 'number'
+                ? { walletBalance: data.walletBalance }
+                : {}),
+            });
             return;
           }
+        } else if (bridgeRes.status >= 400 && bridgeRes.status < 500 && bridgeRes.status !== 404) {
+          const errData = (await bridgeRes.json().catch(() => ({}))) as {
+            message?: string;
+          };
+          res.status(bridgeRes.status).json({
+            ok: false,
+            message: errData.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
+          });
+          return;
         }
       } catch {
         // Fall through to fallback
@@ -1160,6 +1347,18 @@ async function startServer() {
     const customerName = body.customerName?.trim() || session?.name || 'کاربر زبیلو';
     const customerPhone = normalizeIranPhone(session?.phone || body.customerPhone || '');
 
+    let updatedLocalWalletBalance: number | undefined;
+    if (paymentMethod === 'wallet') {
+      const localWallet = getLocalWalletForPhone(customerPhone);
+      if (!canPayWithWallet(localWallet.balance, summary.totalPayable)) {
+        res.status(400).json({
+          ok: false,
+          message: 'موجودی کیف پول شما برای پرداخت این سفارش کافی نیست.',
+        });
+        return;
+      }
+    }
+
     const wooPayload = buildWooOrderPayload({
       customerName,
       customerPhone,
@@ -1197,6 +1396,27 @@ async function startServer() {
     const nextNumber = wpOrderId
       ? String(wpOrderId)
       : String(548763 + localOrders.length);
+
+    if (paymentMethod === 'wallet') {
+      const debitRes = adjustLocalWallet(
+        customerPhone,
+        'debit',
+        summary.totalPayable,
+        `پرداخت سفارش #${nextNumber}`,
+        'order',
+        wpOrderId
+      );
+      if (!debitRes.ok) {
+        res.status(400).json({
+          ok: false,
+          message: 'موجودی کیف پول شما برای پرداخت این سفارش کافی نیست.',
+        });
+        return;
+      }
+      updatedLocalWalletBalance = debitRes.balance;
+    }
+
+    maybeRewardLocalReferralOnFirstOrder(customerPhone, nextNumber);
 
     let nowFa = 'امروز، هم‌اکنون';
     try {
@@ -1259,6 +1479,9 @@ async function startServer() {
     res.status(201).json({
       ok: true,
       order: createdOrder,
+      ...(typeof updatedLocalWalletBalance === 'number'
+        ? { walletBalance: updatedLocalWalletBalance }
+        : {}),
     });
   });
 
@@ -1492,6 +1715,297 @@ async function startServer() {
     });
   });
 
+  app.get('/api/store/faqs', async (_req, res) => {
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/faqs`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (remote.ok) {
+        const data = (await remote.json()) as { ok?: boolean; faqs?: FaqItem[] };
+        if (data.ok && Array.isArray(data.faqs)) {
+          writeJsonSafe(FAQS_FILE, data.faqs);
+          res.json({ ok: true, source: 'wordpress', faqs: data.faqs });
+          return;
+        }
+      }
+    } catch {
+      // Fallback to cached/seed FAQs
+    }
+    res.json({
+      ok: true,
+      source: 'local',
+      faqs: readJsonSafe<FaqItem[]>(FAQS_FILE, SEED_FAQS),
+    });
+  });
+
+  app.get('/api/store/tickets', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, tickets: [], message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/tickets`, {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (remote.ok) {
+          const data = (await remote.json()) as { ok?: boolean; tickets?: SupportTicket[] };
+          if (data.ok && Array.isArray(data.tickets)) {
+            res.json({ ok: true, source: 'wordpress', tickets: data.tickets });
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    const normPhone = normalizeIranPhone(session.phone);
+    res.json({
+      ok: true,
+      source: 'local',
+      tickets: localTickets.filter((t) => normalizeIranPhone(t.phone) === normPhone),
+    });
+  });
+
+  app.post('/api/store/tickets', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const body = req.body as { subject?: string; message?: string };
+    const subject = (body.subject || '').trim();
+    const message = (body.message || '').trim();
+    if (subject.length < 2) {
+      res.status(400).json({ ok: false, message: 'موضوع تیکت باید حداقل ۲ حرف باشد.' });
+      return;
+    }
+    if (message.length < 5) {
+      res.status(400).json({ ok: false, message: 'متن پیام تیکت باید حداقل ۵ حرف باشد.' });
+      return;
+    }
+
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/tickets`, {
+          method: 'POST',
+          headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ subject, message }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (remote.status !== 404) {
+          const data = (await remote.json().catch(() => ({}))) as {
+            ok?: boolean;
+            ticket?: SupportTicket;
+            message?: string;
+          };
+          if (!remote.ok || !data.ok || !data.ticket) {
+            res.status(remote.status >= 400 ? remote.status : 400).json({
+              ok: false,
+              message: data.message || 'ثبت تیکت پشتیبانی ناموفق بود.',
+            });
+            return;
+          }
+          res.status(201).json({ ok: true, ticket: data.ticket, message: data.message });
+          return;
+        }
+      } catch {
+        // Store locally on transient failure
+      }
+    }
+
+    const entry: SupportTicket = {
+      id: `tkt-${Date.now()}`,
+      phone: normalizeIranPhone(session.phone),
+      customerName: session.name || 'کاربر زبیلو',
+      subject,
+      message,
+      status: 'open',
+      adminReply: '',
+      createdAt: new Date().toISOString(),
+    };
+    localTickets = [entry, ...localTickets];
+    writeJsonSafe(TICKETS_FILE, localTickets);
+    res.status(201).json({
+      ok: true,
+      ticket: entry,
+      message: 'تیکت شما با موفقیت ثبت شد و به زودی توسط پشتیبانی پاسخ داده می‌شود.',
+    });
+  });
+
+  app.get('/api/store/wallet', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/wallet`, {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (remote.ok) {
+          const data = (await remote.json()) as Partial<WalletSummary> & { ok?: boolean };
+          if (data.ok) {
+            res.json({
+              ok: true,
+              balance: Number(data.balance || 0),
+              transactions: Array.isArray(data.transactions) ? data.transactions : [],
+              referralConfig: data.referralConfig || SEED_REFERRAL_CONFIG,
+              referrals: Array.isArray(data.referrals) ? data.referrals : [],
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    const localWallet = getLocalWalletForPhone(session.phone);
+    res.json({
+      ok: true,
+      balance: localWallet.balance,
+      transactions: localWallet.transactions,
+      referralConfig: SEED_REFERRAL_CONFIG,
+      referrals: getLocalReferralsForPhone(session.phone),
+    });
+  });
+
+  app.get('/api/store/referrals', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/referrals`, {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (remote.ok) {
+          const data = (await remote.json()) as {
+            ok?: boolean;
+            referrals?: ReferralEntry[];
+            referralConfig?: ReferralConfig;
+            balance?: number;
+          };
+          if (data.ok) {
+            res.json({
+              ok: true,
+              referrals: Array.isArray(data.referrals) ? data.referrals : [],
+              referralConfig: data.referralConfig || SEED_REFERRAL_CONFIG,
+              balance: Number(data.balance || 0),
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    res.json({
+      ok: true,
+      referrals: getLocalReferralsForPhone(session.phone),
+      referralConfig: SEED_REFERRAL_CONFIG,
+      balance: getLocalWalletForPhone(session.phone).balance,
+    });
+  });
+
+  app.post('/api/store/referrals', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const body = req.body as { friendPhone?: string };
+    const check = validateReferralPhone(body.friendPhone || '', session.phone);
+    if (!check.ok) {
+      res.status(400).json({ ok: false, message: check.message });
+      return;
+    }
+
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/referrals`, {
+          method: 'POST',
+          headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ friendPhone: check.phone }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (remote.status !== 404) {
+          const data = (await remote.json().catch(() => ({}))) as {
+            ok?: boolean;
+            referral?: ReferralEntry;
+            inviteMessage?: string;
+            referralConfig?: ReferralConfig;
+            message?: string;
+          };
+          if (!remote.ok || !data.ok) {
+            res.status(remote.status >= 400 ? remote.status : 400).json({
+              ok: false,
+              message: data.message || 'ثبت شماره دوست برای دعوت ناموفق بود.',
+            });
+            return;
+          }
+          res.status(201).json(data);
+          return;
+        }
+      } catch {
+        // Fall through to local persistence
+      }
+    }
+
+    const existing = localReferrals.find((r) => r.friendPhone === check.phone);
+    if (existing) {
+      res.status(400).json({
+        ok: false,
+        message: 'این شماره موبایل قبلاً در لیست دعوت‌ها ثبت شده است.',
+      });
+      return;
+    }
+
+    const newEntry: LocalReferralRecord = {
+      id: `ref-${Date.now()}`,
+      referrerPhone: normalizeIranPhone(session.phone),
+      friendPhone: check.phone,
+      status: 'invited',
+      rewardAmount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    localReferrals = [newEntry, ...localReferrals];
+    writeJsonSafe(REFERRALS_FILE, localReferrals);
+    const { referrerPhone: _omit, ...publicEntry } = newEntry;
+    res.status(201).json({
+      ok: true,
+      referral: publicEntry,
+      referralConfig: SEED_REFERRAL_CONFIG,
+      inviteMessage: buildInviteMessage(
+        SEED_REFERRAL_CONFIG.inviteTemplate,
+        SEED_REFERRAL_CONFIG.downloadUrl
+      ),
+    });
+  });
+
   app.get('/api/store/remote-config', async (_req, res) => {
     const config = await fetchRemoteConfigFromWp();
     res.json(config);
@@ -1527,7 +2041,7 @@ async function startServer() {
       if (remote.ok && data.ok) {
         res.json({
           ok: true,
-          message: data.message || 'کد تایید ۶ رقمی از طریق سامانه پیامکی ارسال شد.',
+          message: data.message || 'کد تایید پیامکی ارسال شد.',
         });
         return;
       }
@@ -1578,21 +2092,26 @@ async function startServer() {
           phone?: string;
           email?: string;
           avatar?: string;
+          walletBalance?: number;
           addresses?: DeliveryAddress[];
         };
       };
       if (remote.ok && data.ok) {
-        if (Array.isArray(data.customer?.addresses) && (data.customer?.phone || phone)) {
-          setLocalAddressesForPhone(
-            data.customer?.phone || phone,
-            data.customer.addresses
-          );
+        const resolvedPhone = data.customer?.phone || phone;
+        markLocalReferralRegistered(resolvedPhone);
+        if (Array.isArray(data.customer?.addresses) && resolvedPhone) {
+          setLocalAddressesForPhone(resolvedPhone, data.customer.addresses);
         }
+        const walletBalance =
+          typeof data.customer?.walletBalance === 'number'
+            ? data.customer.walletBalance
+            : getLocalWalletForPhone(resolvedPhone).balance;
         writeSessionCookie(req, res, {
-          phone: data.customer?.phone || phone,
+          phone: resolvedPhone,
           name: data.customer?.name || name || 'کاربر زبیلو',
           email: data.customer?.email || '',
           avatar: data.customer?.avatar || '',
+          walletBalance,
           wpToken: data.token,
           exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
         });
@@ -1600,9 +2119,10 @@ async function startServer() {
           ok: true,
           customer: {
             ...data.customer,
+            walletBalance,
             addresses: Array.isArray(data.customer?.addresses)
               ? data.customer.addresses
-              : getLocalAddressesForPhone(data.customer?.phone || phone),
+              : getLocalAddressesForPhone(resolvedPhone),
           },
         });
         return;

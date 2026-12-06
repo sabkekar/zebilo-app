@@ -1,6 +1,7 @@
-import { SEED_REMOTE_CONFIG } from '../data/seedCatalog';
+import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from '../data/seedCatalog';
 import {
   buildCourierMapUrl,
+  buildInviteMessage,
   calculateCartSummary,
   getPaymentMethodTitle,
   isValidCoordinatePair,
@@ -11,6 +12,7 @@ import {
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
   toPersianDigits,
+  validateReferralPhone,
   type AppCategory,
   type AppOrder,
   type AppProduct,
@@ -18,8 +20,14 @@ import {
   type CouponInfo,
   type DeliveryAddress,
   type DeliverySlot,
+  type FaqItem,
   type PaymentMethodId,
+  type ReferralConfig,
+  type ReferralEntry,
   type ShippingMethodId,
+  type SupportTicket,
+  type WalletSummary,
+  type WalletTransaction,
   type WooCategoryRaw,
   type WooOrderRaw,
   type WooProductRaw,
@@ -73,6 +81,10 @@ export interface CatalogResponse {
 const STORAGE_KEYS = {
   orders: 'zabilo_orders_v1',
   requests: 'zabilo_product_requests_v1',
+  faqs: 'zabilo_faqs_v1',
+  tickets: 'zabilo_tickets_v1',
+  wallet: 'zabilo_wallet_summary_v1',
+  referrals: 'zabilo_referrals_v1',
 };
 
 const WP_PLUGIN_SNIPPET = `<?php
@@ -89,6 +101,7 @@ export interface CustomerProfile {
   phone: string;
   email?: string;
   avatar?: string;
+  walletBalance?: number;
   addresses?: DeliveryAddress[];
 }
 
@@ -596,6 +609,10 @@ export async function verifyOtpCode(
         phone: data.customer?.phone || normalized,
         email: data.customer?.email || '',
         avatar: data.customer?.avatar || '',
+        walletBalance:
+          typeof data.customer?.walletBalance === 'number'
+            ? data.customer.walletBalance
+            : 0,
         addresses: Array.isArray(data.customer?.addresses)
           ? data.customer.addresses
           : undefined,
@@ -673,6 +690,10 @@ export async function getUserProfile(): Promise<{
         phone: data.customer.phone || inMemoryCustomer?.phone || '',
         email: data.customer.email ?? inMemoryCustomer?.email ?? '',
         avatar: data.customer.avatar ?? inMemoryCustomer?.avatar ?? '',
+        walletBalance:
+          typeof data.customer.walletBalance === 'number'
+            ? data.customer.walletBalance
+            : (inMemoryCustomer?.walletBalance ?? 0),
         addresses: Array.isArray(data.customer.addresses)
           ? data.customer.addresses
           : inMemoryCustomer?.addresses,
@@ -879,6 +900,10 @@ export async function updateUserProfile(payload: {
             phone: data.customer.phone || inMemoryCustomer?.phone || '',
             email: data.customer.email ?? payload.email ?? '',
             avatar: data.customer.avatar ?? payload.avatar ?? '',
+            walletBalance:
+              typeof data.customer.walletBalance === 'number'
+                ? data.customer.walletBalance
+                : (inMemoryCustomer?.walletBalance ?? 0),
             addresses: Array.isArray(data.customer.addresses)
               ? data.customer.addresses
               : inMemoryCustomer?.addresses,
@@ -1125,7 +1150,7 @@ export async function getStoreOrders(): Promise<AppOrder[]> {
 
 export async function createStoreOrder(
   payload: CreateOrderPayload
-): Promise<{ ok: boolean; order?: AppOrder; message?: string }> {
+): Promise<{ ok: boolean; order?: AppOrder; walletBalance?: number; message?: string }> {
   if (await hasBackendServer()) {
     const res = await fetch('/api/store/orders', {
       method: 'POST',
@@ -1139,6 +1164,7 @@ export async function createStoreOrder(
     return (await res.json()) as {
       ok: boolean;
       order?: AppOrder;
+      walletBalance?: number;
       message?: string;
     };
   }
@@ -1247,16 +1273,30 @@ export async function createStoreOrder(
       const data = (await res.json()) as {
         ok?: boolean;
         order?: WooOrderRaw;
+        walletBalance?: number;
         message?: string;
       };
       if (res.ok && data.ok && data.order) {
         const mapped = mapWooOrderToAppOrder(data.order);
         const existing = readStorage<AppOrder[]>(STORAGE_KEYS.orders, []);
         writeStorage(STORAGE_KEYS.orders, [mapped, ...existing]);
+        if (typeof data.walletBalance === 'number' && inMemoryCustomer) {
+          inMemoryCustomer = { ...inMemoryCustomer, walletBalance: data.walletBalance };
+          await saveNativeSession(sessionToken, inMemoryCustomer);
+        }
         return {
           ok: true,
           order: mapped,
+          ...(typeof data.walletBalance === 'number'
+            ? { walletBalance: data.walletBalance }
+            : {}),
           message: `سفارش شما با کد #${toPersianDigits(mapped.orderNumber)} به‌صورت مستقیم و ایمن در فروشگاه ثبت شد.`,
+        };
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 404) {
+        return {
+          ok: false,
+          message: data.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
         };
       }
       newOrder.syncError =
@@ -1527,4 +1567,370 @@ export async function submitProductRequest(
       message: 'ارتباط با فروشگاه برای ارسال درخواست برقرار نشد. لطفاً اینترنت خود را بررسی کنید.',
     };
   }
+}
+
+export async function getStoreFaqs(): Promise<FaqItem[]> {
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/faqs', { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; faqs?: FaqItem[] };
+        if (data.ok && Array.isArray(data.faqs)) {
+          writeStorage(STORAGE_KEYS.faqs, data.faqs);
+          return data.faqs;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  } else {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/faqs`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; faqs?: FaqItem[] };
+        if (data.ok && Array.isArray(data.faqs)) {
+          writeStorage(STORAGE_KEYS.faqs, data.faqs);
+          return data.faqs;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return readStorage<FaqItem[]>(STORAGE_KEYS.faqs, SEED_FAQS);
+}
+
+export async function getSupportTickets(): Promise<SupportTicket[]> {
+  if (await hasBackendServer()) {
+    if (await isBackendSessionAuthenticated()) {
+      try {
+        const res = await fetch('/api/store/tickets', {
+          headers: { Accept: 'application/json' },
+          credentials: 'include',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { ok?: boolean; tickets?: SupportTicket[] };
+          if (data.ok && Array.isArray(data.tickets)) {
+            writeStorage(STORAGE_KEYS.tickets, data.tickets);
+            return data.tickets;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (token) {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/tickets`, {
+        headers: buildWpCustomerHeaders(token),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; tickets?: SupportTicket[] };
+        if (data.ok && Array.isArray(data.tickets)) {
+          writeStorage(STORAGE_KEYS.tickets, data.tickets);
+          return data.tickets;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+}
+
+export async function createSupportTicket(payload: {
+  subject: string;
+  message: string;
+}): Promise<{ ok: boolean; ticket?: SupportTicket; message?: string }> {
+  const subject = payload.subject.trim();
+  const message = payload.message.trim();
+  if (subject.length < 2) {
+    return { ok: false, message: 'موضوع تیکت باید حداقل ۲ حرف باشد.' };
+  }
+  if (message.length < 5) {
+    return { ok: false, message: 'متن پیام تیکت باید حداقل ۵ حرف باشد.' };
+  }
+
+  if (await hasBackendServer()) {
+    if (await isBackendSessionAuthenticated()) {
+      try {
+        const res = await fetch('/api/store/tickets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          credentials: 'include',
+          body: JSON.stringify({ subject, message }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          ticket?: SupportTicket;
+          message?: string;
+        };
+        if (res.ok && data.ok && data.ticket) {
+          const prev = readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+          writeStorage(STORAGE_KEYS.tickets, [data.ticket, ...prev.filter((t) => t.id !== data.ticket!.id)]);
+          return { ok: true, ticket: data.ticket, message: data.message };
+        }
+        if (res.status !== 401) {
+          return { ok: false, message: data.message || 'ثبت تیکت پشتیبانی ناموفق بود.' };
+        }
+      } catch {
+        return { ok: false, message: 'ارتباط برای ارسال تیکت برقرار نشد.' };
+      }
+    }
+    const localTicket: SupportTicket = {
+      id: `tkt-${Date.now()}`,
+      phone: inMemoryCustomer?.phone || '',
+      customerName: inMemoryCustomer?.name || 'کاربر زبیلو',
+      subject,
+      message,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    const prev = readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+    writeStorage(STORAGE_KEYS.tickets, [localTicket, ...prev]);
+    return {
+      ok: true,
+      ticket: localTicket,
+      message: 'تیکت شما ثبت شد و توسط تیم پشتیبانی پیگیری می‌شود.',
+    };
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (token) {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/tickets`, {
+        method: 'POST',
+        headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ subject, message }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        ticket?: SupportTicket;
+        message?: string;
+      };
+      if (res.ok && data.ok && data.ticket) {
+        const prev = readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+        writeStorage(STORAGE_KEYS.tickets, [data.ticket, ...prev.filter((t) => t.id !== data.ticket!.id)]);
+        return { ok: true, ticket: data.ticket, message: data.message };
+      }
+      return { ok: false, message: data.message || 'ثبت تیکت پشتیبانی ناموفق بود.' };
+    } catch {
+      return { ok: false, message: 'ارتباط برای ارسال تیکت برقرار نشد. اینترنت خود را بررسی کنید.' };
+    }
+  }
+
+  const localTicket: SupportTicket = {
+    id: `tkt-${Date.now()}`,
+    phone: inMemoryCustomer?.phone || '',
+    customerName: inMemoryCustomer?.name || 'کاربر زبیلو',
+    subject,
+    message,
+    status: 'open',
+    createdAt: new Date().toISOString(),
+  };
+  const prev = readStorage<SupportTicket[]>(STORAGE_KEYS.tickets, []);
+  writeStorage(STORAGE_KEYS.tickets, [localTicket, ...prev]);
+  return {
+    ok: true,
+    ticket: localTicket,
+    message: 'تیکت شما ثبت شد.',
+  };
+}
+
+export async function getWalletSummary(): Promise<WalletSummary> {
+  const fallbackSummary: WalletSummary = readStorage<WalletSummary>(STORAGE_KEYS.wallet, {
+    balance: inMemoryCustomer?.walletBalance ?? 0,
+    transactions: [],
+    referralConfig: SEED_REFERRAL_CONFIG,
+    referrals: readStorage<ReferralEntry[]>(STORAGE_KEYS.referrals, []),
+  });
+
+  if (await hasBackendServer()) {
+    if (await isBackendSessionAuthenticated()) {
+      try {
+        const res = await fetch('/api/store/wallet', {
+          headers: { Accept: 'application/json' },
+          credentials: 'include',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as Partial<WalletSummary> & { ok?: boolean };
+          if (data.ok) {
+            const summary: WalletSummary = {
+              balance: Number(data.balance || 0),
+              transactions: Array.isArray(data.transactions) ? data.transactions : [],
+              referralConfig: data.referralConfig || SEED_REFERRAL_CONFIG,
+              referrals: Array.isArray(data.referrals) ? data.referrals : [],
+            };
+            writeStorage(STORAGE_KEYS.wallet, summary);
+            writeStorage(STORAGE_KEYS.referrals, summary.referrals);
+            return summary;
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return fallbackSummary;
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (token) {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/wallet`, {
+        headers: buildWpCustomerHeaders(token),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Partial<WalletSummary> & { ok?: boolean };
+        if (data.ok) {
+          const summary: WalletSummary = {
+            balance: Number(data.balance || 0),
+            transactions: Array.isArray(data.transactions) ? data.transactions : [],
+            referralConfig: data.referralConfig || SEED_REFERRAL_CONFIG,
+            referrals: Array.isArray(data.referrals) ? data.referrals : [],
+          };
+          if (inMemoryCustomer) {
+            inMemoryCustomer = { ...inMemoryCustomer, walletBalance: summary.balance };
+            await saveNativeSession(token, inMemoryCustomer);
+          }
+          writeStorage(STORAGE_KEYS.wallet, summary);
+          writeStorage(STORAGE_KEYS.referrals, summary.referrals);
+          return summary;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return fallbackSummary;
+}
+
+export async function createReferralInvite(
+  friendPhone: string
+): Promise<{
+  ok: boolean;
+  referral?: ReferralEntry;
+  inviteMessage?: string;
+  referralConfig?: ReferralConfig;
+  message?: string;
+}> {
+  const check = validateReferralPhone(friendPhone, inMemoryCustomer?.phone);
+  if (!check.ok) {
+    return { ok: false, message: check.message };
+  }
+
+  if (await hasBackendServer()) {
+    if (await isBackendSessionAuthenticated()) {
+      try {
+        const res = await fetch('/api/store/referrals', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          credentials: 'include',
+          body: JSON.stringify({ friendPhone: check.phone }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          referral?: ReferralEntry;
+          inviteMessage?: string;
+          referralConfig?: ReferralConfig;
+          message?: string;
+        };
+        if (res.ok && data.ok) {
+          if (data.referral) {
+            const prev = readStorage<ReferralEntry[]>(STORAGE_KEYS.referrals, []);
+            writeStorage(STORAGE_KEYS.referrals, [data.referral, ...prev.filter((r) => r.friendPhone !== data.referral!.friendPhone)]);
+          }
+          return {
+            ok: true,
+            referral: data.referral,
+            inviteMessage: data.inviteMessage,
+            referralConfig: data.referralConfig,
+          };
+        }
+        if (res.status !== 401) {
+          return { ok: false, message: data.message || 'ثبت شماره دوست ناموفق بود.' };
+        }
+      } catch {
+        return { ok: false, message: 'ارتباط برای ثبت دعوت برقرار نشد.' };
+      }
+    }
+
+    const prevRefs = readStorage<ReferralEntry[]>(STORAGE_KEYS.referrals, []);
+    if (prevRefs.some((r) => r.friendPhone === check.phone)) {
+      return { ok: false, message: 'این شماره موبایل قبلاً در لیست دعوت‌ها ثبت شده است.' };
+    }
+    const entry: ReferralEntry = {
+      id: `ref-${Date.now()}`,
+      friendPhone: check.phone,
+      status: 'invited',
+      rewardAmount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const nextRefs = [entry, ...prevRefs];
+    writeStorage(STORAGE_KEYS.referrals, nextRefs);
+    const prevWallet = readStorage<WalletSummary>(STORAGE_KEYS.wallet, {
+      balance: 0,
+      transactions: [],
+      referralConfig: SEED_REFERRAL_CONFIG,
+      referrals: [],
+    });
+    writeStorage(STORAGE_KEYS.wallet, { ...prevWallet, referrals: nextRefs });
+    return {
+      ok: true,
+      referral: entry,
+      referralConfig: prevWallet.referralConfig,
+      inviteMessage: buildInviteMessage(
+        prevWallet.referralConfig.inviteTemplate,
+        prevWallet.referralConfig.downloadUrl
+      ),
+    };
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (token) {
+    try {
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/referrals`, {
+        method: 'POST',
+        headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ friendPhone: check.phone }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        referral?: ReferralEntry;
+        inviteMessage?: string;
+        referralConfig?: ReferralConfig;
+        message?: string;
+      };
+      if (res.ok && data.ok) {
+        if (data.referral) {
+          const prev = readStorage<ReferralEntry[]>(STORAGE_KEYS.referrals, []);
+          writeStorage(STORAGE_KEYS.referrals, [data.referral, ...prev.filter((r) => r.friendPhone !== data.referral!.friendPhone)]);
+        }
+        return {
+          ok: true,
+          referral: data.referral,
+          inviteMessage: data.inviteMessage,
+          referralConfig: data.referralConfig,
+        };
+      }
+      return { ok: false, message: data.message || 'ثبت شماره دوست برای دعوت ناموفق بود.' };
+    } catch {
+      return { ok: false, message: 'ارتباط برای ثبت دعوت برقرار نشد. اینترنت خود را بررسی کنید.' };
+    }
+  }
+
+  return { ok: false, message: 'برای ثبت دعوت ابتدا وارد حساب کاربری شوید.' };
 }

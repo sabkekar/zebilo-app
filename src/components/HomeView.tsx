@@ -15,6 +15,7 @@ import {
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
+  resolveBannerAction,
   toPersianDigits,
   type AppCategory,
   type AppProduct,
@@ -45,6 +46,7 @@ interface HomeViewProps {
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
   onOpenNotifications: () => void;
+  onOpenBanner?: (banner: AppPromoBanner) => void;
 }
 
 const FALLBACK_BANNER: AppPromoBanner = {
@@ -75,6 +77,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleFavorite,
   onOpenCart,
   onOpenNotifications,
+  onOpenBanner,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
@@ -98,6 +101,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
   const safeSlideIdx = slideIdx % activeBanners.length;
   const currentSlide = activeBanners[safeSlideIdx];
+  const bannerAction = resolveBannerAction(currentSlide);
   const bannerImageSrc =
     !bannerImgFailed && currentSlide.imageUrl
       ? currentSlide.imageUrl
@@ -293,60 +297,82 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Promotional Hero Banner */}
-      <section className="rounded-3xl bg-gradient-to-l from-[#E6F4EA] via-[#EDF8F0] to-[#F7FCF8] border border-[#D9EDE0] p-4 sm:p-6 overflow-hidden relative">
-        <div className="grid grid-cols-12 items-center gap-4">
-          <div className="col-span-7 sm:col-span-7 space-y-2.5">
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#114222] leading-snug">
+      {/* Full-Bleed Promotional Hero Banner */}
+      <section
+        aria-label={currentSlide.title}
+        className="relative rounded-3xl overflow-hidden min-h-[188px] sm:min-h-[216px] border border-[#D9EDE0] shadow-xs"
+      >
+        <img
+          src={bannerImageSrc}
+          alt={currentSlide.title}
+          referrerPolicy="no-referrer"
+          onError={() => setBannerImgFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+        <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
+
+        <div className="relative z-10 p-5 sm:p-7 flex flex-col justify-between min-h-[188px] sm:min-h-[216px] gap-4">
+          <div className="max-w-md space-y-2">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
               {currentSlide.title}
             </h2>
-            <p className="text-lg sm:text-xl font-black text-[#0F7B33]">
+            <p className="text-lg sm:text-xl font-black text-[#86EFAC]">
               {currentSlide.highlight}
             </p>
-            <p className="text-xs text-[#2D623F] hidden sm:block">
-              {currentSlide.subtitle}
-            </p>
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  currentSlide.targetCategoryId
-                    ? onSelectCategory(currentSlide.targetCategoryId)
-                    : onOpenSearch('')
-                }
-                className="px-6 py-2.5 rounded-xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold shadow-sm hover:bg-[#0A5F26] transition"
-              >
-                {currentSlide.ctaText || 'مشاهده'}
-              </button>
-            </div>
+            {currentSlide.subtitle && (
+              <p className="text-xs sm:text-sm text-white/90 leading-5">
+                {currentSlide.subtitle}
+              </p>
+            )}
           </div>
 
-          <div className="col-span-5 sm:col-span-5 flex justify-center">
-            <img
-              src={bannerImageSrc}
-              alt={currentSlide.title}
-              referrerPolicy="no-referrer"
-              onError={() => setBannerImgFailed(true)}
-              className="w-full max-w-[210px] aspect-[4/3] object-cover rounded-2xl mix-blend-multiply"
-            />
+          <div className="flex items-center justify-between gap-3">
+            {bannerAction.kind === 'url' ? (
+              <a
+                href={bannerAction.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+              >
+                <span>{currentSlide.ctaText || 'مشاهده'}</span>
+                <ArrowLeft className="w-4 h-4" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenBanner) {
+                    onOpenBanner(currentSlide);
+                  } else if (currentSlide.targetCategoryId) {
+                    onSelectCategory(currentSlide.targetCategoryId);
+                  } else {
+                    onOpenSearch('');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+              >
+                <span>{currentSlide.ctaText || 'مشاهده'}</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+
+            {activeBanners.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                {activeBanners.map((s, idx) => (
+                  <button
+                    key={s.id || idx}
+                    type="button"
+                    aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+                    onClick={() => setSlideIdx(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
-
-        {activeBanners.length > 1 && (
-          <div className="flex items-center justify-center gap-1.5 mt-3">
-            {activeBanners.map((s, idx) => (
-              <button
-                key={s.id || idx}
-                type="button"
-                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
-                onClick={() => setSlideIdx(idx)}
-                className={`h-2 rounded-full transition-all ${
-                  idx === safeSlideIdx ? 'w-5 bg-[#0F7B33]' : 'w-2 bg-[#B5D9C0]'
-                }`}
-              />
-            ))}
-          </div>
-        )}
       </section>
 
       {/* Recommended / Filtered Products Section */}

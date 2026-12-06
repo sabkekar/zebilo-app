@@ -93,6 +93,8 @@ export interface DeliverySlot {
   extraFee?: number;
 }
 
+export type BannerLinkType = 'category' | 'product' | 'url';
+
 export interface AppPromoBanner {
   id: string;
   title: string;
@@ -100,7 +102,65 @@ export interface AppPromoBanner {
   subtitle: string;
   ctaText?: string;
   imageUrl?: string;
+  linkType?: BannerLinkType;
   targetCategoryId?: string;
+  targetProductId?: number;
+  targetUrl?: string;
+}
+
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  sortOrder?: number;
+}
+
+export type SupportTicketStatus = 'open' | 'answered' | 'closed';
+
+export interface SupportTicket {
+  id: string;
+  phone: string;
+  customerName: string;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  adminReply?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  type: 'credit' | 'debit';
+  amount: number;
+  reason: string;
+  source: 'referral' | 'admin' | 'order';
+  orderId?: number;
+  createdAt: string;
+}
+
+export type ReferralStatus = 'invited' | 'registered' | 'rewarded';
+
+export interface ReferralEntry {
+  id: string;
+  friendPhone: string;
+  status: ReferralStatus;
+  rewardAmount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ReferralConfig {
+  rewardAmount: number;
+  downloadUrl: string;
+  inviteTemplate: string;
+}
+
+export interface WalletSummary {
+  balance: number;
+  transactions: WalletTransaction[];
+  referralConfig: ReferralConfig;
+  referrals: ReferralEntry[];
 }
 
 export interface DeliveryRuleConfig {
@@ -549,6 +609,76 @@ export function sanitizeSafeAssetUrl(url: string | undefined): string | undefine
     return trimmed;
   }
   return undefined;
+}
+
+export type ResolvedBannerAction =
+  | { kind: 'product'; productId: number }
+  | { kind: 'category'; categoryId: string }
+  | { kind: 'url'; url: string }
+  | { kind: 'search' };
+
+export function resolveBannerAction(banner: AppPromoBanner): ResolvedBannerAction {
+  const linkType = banner.linkType;
+  if (linkType === 'product' && typeof banner.targetProductId === 'number' && banner.targetProductId > 0) {
+    return { kind: 'product', productId: banner.targetProductId };
+  }
+  if (linkType === 'url') {
+    const safeUrl = sanitizeSafeAssetUrl(banner.targetUrl);
+    if (safeUrl) {
+      return { kind: 'url', url: safeUrl };
+    }
+  }
+  if (linkType === 'category' && banner.targetCategoryId?.trim()) {
+    return { kind: 'category', categoryId: banner.targetCategoryId.trim() };
+  }
+  if (typeof banner.targetProductId === 'number' && banner.targetProductId > 0) {
+    return { kind: 'product', productId: banner.targetProductId };
+  }
+  const fallbackUrl = sanitizeSafeAssetUrl(banner.targetUrl);
+  if (fallbackUrl) {
+    return { kind: 'url', url: fallbackUrl };
+  }
+  if (banner.targetCategoryId?.trim()) {
+    return { kind: 'category', categoryId: banner.targetCategoryId.trim() };
+  }
+  return { kind: 'search' };
+}
+
+export function buildInviteMessage(template: string, downloadUrl: string): string {
+  const cleanUrl = sanitizeSafeAssetUrl(downloadUrl) || 'https://zebilo.ir';
+  const cleanTemplate = (template || '').trim();
+  if (!cleanTemplate) {
+    return `سلام! برای خرید آنلاین محصولات تازه با ارسال سریع، اپلیکیشن زبیلو را نصب کن:\n${cleanUrl}`;
+  }
+  if (cleanTemplate.includes('{link}')) {
+    return cleanTemplate.replace(/\{link\}/g, cleanUrl);
+  }
+  return `${cleanTemplate}\n${cleanUrl}`;
+}
+
+export function validateReferralPhone(
+  friendPhoneRaw: string,
+  ownPhoneRaw?: string
+): { ok: true; phone: string } | { ok: false; message: string } {
+  const normalizedFriend = normalizeIranPhone(friendPhoneRaw);
+  if (!isValidIranPhone(normalizedFriend)) {
+    return {
+      ok: false,
+      message: 'لطفاً شماره موبایل معتبر ۱۱ رقمی دوست خود را (مانند ۰۹۱۲۳۴۵۶۷۸۹) وارد کنید.',
+    };
+  }
+  const normalizedOwn = ownPhoneRaw ? normalizeIranPhone(ownPhoneRaw) : '';
+  if (normalizedOwn && normalizedFriend === normalizedOwn) {
+    return {
+      ok: false,
+      message: 'امکان ثبت شماره موبایل خودتان به عنوان دوست دعوت‌شده وجود ندارد.',
+    };
+  }
+  return { ok: true, phone: normalizedFriend };
+}
+
+export function canPayWithWallet(walletBalance: number, totalPayable: number): boolean {
+  return walletBalance > 0 && walletBalance >= Math.max(0, totalPayable);
 }
 
 export function stripHtml(html: string | undefined): string {

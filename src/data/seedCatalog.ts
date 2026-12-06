@@ -5,6 +5,8 @@ import type {
   CouponInfo,
   DeliveryAddress,
   DeliverySlot,
+  FaqItem,
+  ReferralConfig,
   ZabiloRemoteConfig,
 } from '../lib/storeLogic';
 
@@ -548,6 +550,7 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
       subtitle: 'مشاهده دسته‌بندی‌ها و ثبت مستقیم سفارش',
       ctaText: 'مشاهده محصولات',
       imageUrl: '/src/assets/images/hero_veggie_basket_1796286039427.jpg',
+      linkType: 'category',
       targetCategoryId: '',
     },
   ],
@@ -769,3 +772,30 @@ export const SEED_ORDERS: AppOrder[] = [
     ],
   },
 ];
+
+export const SEED_FAQS: FaqItem[] = [
+  {
+    id: 'faq-1',
+    question: 'سفارش‌ها در چه بازه زمانی ارسال می‌شوند؟',
+    answer: 'سفارش‌های فوری تا ۲ ساعت و سفارش‌های زمان‌بندی‌شده در بازه انتخابی شما تحویل داده می‌شوند.',
+    sortOrder: 1,
+  },
+  {
+    id: 'faq-2',
+    question: 'چگونه می‌توانم از موجودی کیف پول زبیلو استفاده کنم؟',
+    answer: 'در مرحله تسویه حساب، گزینه «کیف پول زبیلو» برای سفارش‌هایی که موجودی شما کافی باشد به‌صورت خودکار نمایش داده می‌شود و مبلغ سفارش از کیف پول کسر خواهد شد.',
+    sortOrder: 2,
+  },
+  {
+    id: 'faq-3',
+    question: 'پاداش دعوت از دوستان چه زمانی به کیف پول واریز می‌شود؟',
+    answer: 'پس از ثبت شماره موبایل دوست شما در بخش دعوت از دوستان، به محض اینکه با همان شماره ثبت‌نام کرده و اولین خرید خود را نهایی کند، مبلغ پاداش به‌طور خودکار به کیف پول شما اضافه می‌شود.',
+    sortOrder: 3,
+  },
+];
+
+export const SEED_REFERRAL_CONFIG: ReferralConfig = {
+  rewardAmount: 50000,
+  downloadUrl: 'https://zebilo.ir',
+  inviteTemplate: 'سلام! من از اپلیکیشن زبیلو برای خرید سریع و تازه استفاده می‌کنم. تو هم می‌تونی از این لینک دانلودش کنی:\n{link}',
+};

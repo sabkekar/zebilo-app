@@ -22,6 +22,7 @@ import {
   Truck,
   User,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -30,12 +31,18 @@ import {
   AVATAR_PRESET_IDS,
   buildCourierMapUrl,
   formatIranPhoneDisplay,
+  formatToman,
   isValidCoordinatePair,
   toPersianDigits,
   type AppOrder,
+  type AppProduct,
   type DeliveryAddress,
   type OrderStatus,
 } from '../lib/storeLogic';
+import { AddressMapPicker } from './AddressMapPicker';
+import { FavoritesModal } from './FavoritesModal';
+import { InviteWalletModal } from './InviteWalletModal';
+import { SupportFaqModal } from './SupportFaqModal';
 import { UserAvatarGraphic, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface ProfileViewProps {
@@ -43,15 +50,24 @@ interface ProfileViewProps {
   userPhone: string;
   userEmail?: string;
   userAvatar?: string;
+  walletBalance?: number;
   orders: AppOrder[];
   favoritesCount: number;
+  favoriteProducts: AppProduct[];
+  cartQuantities: Record<number, number>;
   addresses: DeliveryAddress[];
   cartUnits: number;
+  supportPhone?: string;
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
+  onOpenProduct: (product: AppProduct) => void;
+  onToggleFavorite: (productId: number) => void;
+  onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onAddAddress?: (addr: DeliveryAddress) => void;
   onDeleteAddress?: (addressId: string) => void;
   onSetDefaultAddress?: (addressId: string) => void;
+  onWalletBalanceSync?: (balance: number) => void;
   onUpdateProfile: (payload: {
     name: string;
     email?: string;
@@ -103,28 +119,52 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   userPhone,
   userEmail = '',
   userAvatar = '',
+  walletBalance = 0,
   orders,
   favoritesCount,
+  favoriteProducts,
+  cartQuantities,
   addresses,
   cartUnits,
+  supportPhone,
   onOpenCart,
   onOpenOrdersWithFilter,
   onOpenNotifications,
+  onOpenProduct,
+  onToggleFavorite,
+  onUpdateCartQty,
+  onAddAddress,
   onDeleteAddress,
   onSetDefaultAddress,
+  onWalletBalanceSync,
   onUpdateProfile,
   onLogout,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [addressesModalOpen, setAddressesModalOpen] = useState(false);
+  const [addAddressFormOpen, setAddAddressFormOpen] = useState(false);
+  const [newAddrLabel, setNewAddrLabel] = useState('');
+  const [newAddrCity, setNewAddrCity] = useState('');
+  const [newAddrLine, setNewAddrLine] = useState('');
+  const [newAddrCoords, setNewAddrCoords] = useState<{ lat: number; lng: number } | null>(
+    null
+  );
+  const [newAddrError, setNewAddrError] = useState('');
+
+  const [favoritesModalOpen, setFavoritesModalOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [inviteWalletModal, setInviteWalletModal] = useState<{
+    open: boolean;
+    tab: 'invite' | 'wallet';
+  }>({ open: false, tab: 'invite' });
+
   const [nameDraft, setNameDraft] = useState(userName);
   const [emailDraft, setEmailDraft] = useState(userEmail);
   const [avatarDraft, setAvatarDraft] = useState(userAvatar);
   const [profileError, setProfileError] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [infoModal, setInfoModal] = useState<{ title: string; body: string } | null>(null);
-  const [inviteCopied, setInviteCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const openEditProfileModal = () => {
@@ -184,19 +224,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleInvite = async () => {
-    const shareText = 'خرید آنلاین سریع و مطمئن از فروشگاه زبیلو';
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: 'زبیلو', text: shareText });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(shareText);
-        setInviteCopied(true);
-        window.setTimeout(() => setInviteCopied(false), 2000);
-      }
-    } catch {
-      // Ignore cancel
+  const handleSaveNewAddress = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAddrLine.trim()) {
+      setNewAddrError('لطفاً نشانی پستی یا آدرس دقیق تحویل را وارد کنید.');
+      return;
     }
+    const addr: DeliveryAddress = {
+      id: `addr-${Date.now()}`,
+      label: newAddrLabel.trim() || 'آدرس من',
+      addressLine: newAddrLine.trim(),
+      city: newAddrCity.trim() || 'ایران',
+      isDefault: addresses.length === 0,
+      ...(newAddrCoords
+        ? { lat: newAddrCoords.lat, lng: newAddrCoords.lng }
+        : {}),
+    };
+    onAddAddress?.(addr);
+    setNewAddrLabel('');
+    setNewAddrCity('');
+    setNewAddrLine('');
+    setNewAddrCoords(null);
+    setNewAddrError('');
+    setAddAddressFormOpen(false);
   };
 
   const firstName = userName.trim().split(/\s+/)[0] || 'کاربر زبیلو';
@@ -289,12 +339,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <button
             type="button"
-            onClick={() =>
-              setInfoModal({
-                title: 'علاقه‌مندی‌های شما',
-                body: `شما ${toPersianDigits(favoritesCount)} محصول را به عنوان علاقه‌مندی ذخیره کرده‌اید.`,
-              })
-            }
+            onClick={() => setFavoritesModalOpen(true)}
             className="space-y-1 hover:opacity-80"
           >
             <Heart className="w-5 h-5 text-[#0F7B33] mx-auto" />
@@ -306,7 +351,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setAddressesModalOpen(true)}
+            onClick={() => {
+              setAddAddressFormOpen(false);
+              setNewAddrError('');
+              setAddressesModalOpen(true);
+            }}
             className="space-y-1 hover:opacity-80"
           >
             <MapPin className="w-5 h-5 text-[#0F7B33] mx-auto" />
@@ -318,19 +367,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <button
             type="button"
-            onClick={() =>
-              setInfoModal({
-                title: 'کدهای تخفیف',
-                body: 'کدهای تخفیف فعال از طرف زبیلو ارائه می‌شوند و در صفحه سبد خرید قابل اعمال هستند.',
-              })
-            }
+            onClick={() => setInviteWalletModal({ open: true, tab: 'wallet' })}
             className="space-y-1 hover:opacity-80"
           >
-            <Tag className="w-5 h-5 text-[#0F7B33] mx-auto" />
-            <p className="text-sm font-extrabold text-slate-900 tabular-nums">
-              {toPersianDigits(0)}
+            <Wallet className="w-5 h-5 text-[#0F7B33] mx-auto" />
+            <p className="text-xs sm:text-sm font-extrabold text-[#0F7B33] tabular-nums truncate px-1">
+              {toPersianDigits(walletBalance.toLocaleString('en-US'))}
             </p>
-            <p className="text-[11px] text-slate-500">کد تخفیف‌ها</p>
+            <p className="text-[11px] text-slate-500">کیف پول (تومان)</p>
           </button>
         </div>
       </div>
@@ -439,25 +483,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {
             label: 'اطلاعات حساب کاربری و تصویر پروفایل',
             Icon: User,
+            badge: undefined,
             action: openEditProfileModal,
+          },
+          {
+            label: 'کیف پول زبیلو',
+            Icon: Wallet,
+            badge: formatToman(walletBalance),
+            action: () => setInviteWalletModal({ open: true, tab: 'wallet' }),
           },
           {
             label: 'آدرس‌های من',
             Icon: MapPin,
-            action: () => setAddressesModalOpen(true),
+            badge: `${toPersianDigits(addresses.length)} آدرس`,
+            action: () => {
+              setAddAddressFormOpen(false);
+              setNewAddrError('');
+              setAddressesModalOpen(true);
+            },
+          },
+          {
+            label: 'علاقه‌مندی‌های من',
+            Icon: Heart,
+            badge: `${toPersianDigits(favoritesCount)} کالا`,
+            action: () => setFavoritesModalOpen(true),
           },
           {
             label: 'روش‌های پرداخت',
             Icon: CreditCard,
+            badge: undefined,
             action: () =>
               setInfoModal({
                 title: 'روش‌های پرداخت',
-                body: 'پرداخت آنلاین بانکی و پرداخت در محل (کارتخوان سیار / نقدی) برای ثبت سفارش فعال هستند.',
+                body: 'پرداخت آنلاین بانکی، پرداخت در محل (کارتخوان سیار / نقدی) و پرداخت از کیف پول زبیلو برای ثبت سفارش فعال هستند.',
               }),
           },
           {
             label: 'کدهای تخفیف',
             Icon: Tag,
+            badge: undefined,
             action: () =>
               setInfoModal({
                 title: 'کدهای تخفیف',
@@ -467,15 +531,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {
             label: 'پشتیبانی و سوالات متداول',
             Icon: Headphones,
-            action: () =>
-              setInfoModal({
-                title: 'پشتیبانی زبیلو',
-                body: 'پشتیبانی زبیلو آماده پاسخگویی و پیگیری سفارش‌های ثبت‌شده شماست.',
-              }),
+            badge: undefined,
+            action: () => setSupportModalOpen(true),
           },
           {
             label: 'درباره زبیلو',
             Icon: Info,
+            badge: undefined,
             action: () =>
               setInfoModal({
                 title: 'درباره زبیلو',
@@ -489,11 +551,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             onClick={row.action}
             className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition"
           >
-            <div className="flex items-center gap-3">
-              <row.Icon className="w-5 h-5 text-[#0F7B33]" />
-              <span className="text-sm font-medium text-slate-800">{row.label}</span>
+            <div className="flex items-center gap-3 min-w-0">
+              <row.Icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
+              <span className="text-sm font-medium text-slate-800 truncate">{row.label}</span>
             </div>
-            <ChevronLeft className="w-4 h-4 text-slate-400" />
+            <div className="flex items-center gap-2 shrink-0">
+              {row.badge && (
+                <span className="text-[11px] font-bold text-[#0F7B33] tabular-nums">
+                  {row.badge}
+                </span>
+              )}
+              <ChevronLeft className="w-4 h-4 text-slate-400" />
+            </div>
           </button>
         ))}
 
@@ -514,18 +583,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <div className="rounded-3xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex items-center justify-between gap-3">
         <div className="space-y-1.5">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F7B33]">
-            زبیلو، خریدی آسان و سریع
+            دعوت از دوستان و دریافت پاداش
           </h2>
           <p className="text-xs text-slate-600 leading-5">
-            تازه‌ترین محصولات با بهترین قیمت در سریع‌ترین زمان درب منزل شما
+            دوستان خود را با شماره موبایل دعوت کنید و با اولین خرید آن‌ها جایزه کیف پول بگیرید
           </p>
           <button
             type="button"
-            onClick={handleInvite}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-[#C6E2CE] text-xs font-bold text-[#0F7B33] hover:bg-[#0F7B33] hover:text-white transition"
+            onClick={() => setInviteWalletModal({ open: true, tab: 'invite' })}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
           >
             <UserPlus className="w-4 h-4" />
-            <span>{inviteCopied ? 'لینک دعوت کپی شد!' : 'دعوت از دوستان'}</span>
+            <span>دعوت از دوستان</span>
           </button>
         </div>
 
@@ -564,7 +633,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           aria-label="آدرس‌های من"
           className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="text-base font-extrabold text-slate-900">
                 آدرس‌های ذخیره‌شده ({toPersianDigits(addresses.length)})
@@ -572,12 +641,114 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <button
                 type="button"
                 aria-label="بستن پنجره آدرس‌ها"
-                onClick={() => setAddressesModalOpen(false)}
+                onClick={() => {
+                  setAddressesModalOpen(false);
+                  setAddAddressFormOpen(false);
+                }}
                 className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {onAddAddress && (
+              <div>
+                {!addAddressFormOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewAddrError('');
+                      setAddAddressFormOpen(true);
+                    }}
+                    className="w-full h-11 rounded-2xl border-2 border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-xs font-bold text-[#0F7B33] hover:bg-[#EFF7F1]"
+                  >
+                    + افزودن آدرس جدید با موقعیت نقشه
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={handleSaveNewAddress}
+                    className="rounded-2xl border border-[#CBE5D2] bg-[#FAFDFB] p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        ثبت آدرس جدید
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAddAddressFormOpen(false)}
+                        className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+                      >
+                        انصراف
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newAddrLabel}
+                        onChange={(e) => {
+                          setNewAddrLabel(e.target.value);
+                          setNewAddrError('');
+                        }}
+                        placeholder="عنوان (مثلاً منزل)"
+                        className="w-full h-10 rounded-xl bg-white border border-slate-200 px-3 text-xs focus:outline-none focus:border-[#0F7B33]"
+                      />
+                      <input
+                        type="text"
+                        value={newAddrCity}
+                        onChange={(e) => {
+                          setNewAddrCity(e.target.value);
+                          setNewAddrError('');
+                        }}
+                        placeholder="نام شهر"
+                        className="w-full h-10 rounded-xl bg-white border border-slate-200 px-3 text-xs focus:outline-none focus:border-[#0F7B33]"
+                      />
+                    </div>
+
+                    <AddressMapPicker
+                      lat={newAddrCoords?.lat}
+                      lng={newAddrCoords?.lng}
+                      onChangeLocation={(coords) => {
+                        setNewAddrCoords(coords);
+                        setNewAddrError('');
+                      }}
+                      onAddressSuggested={({ city, addressLine }) => {
+                        if (city && !newAddrCity.trim()) {
+                          setNewAddrCity(city);
+                        }
+                        if (addressLine && !newAddrLine.trim()) {
+                          setNewAddrLine(addressLine);
+                        }
+                      }}
+                    />
+
+                    <textarea
+                      rows={2}
+                      value={newAddrLine}
+                      onChange={(e) => {
+                        setNewAddrLine(e.target.value);
+                        setNewAddrError('');
+                      }}
+                      placeholder="آدرس کامل پستی، پلاک، طبقه و واحد..."
+                      className="w-full rounded-xl bg-white border border-slate-200 p-2.5 text-xs focus:outline-none focus:border-[#0F7B33]"
+                    />
+
+                    {newAddrError && (
+                      <p role="alert" className="text-xs text-rose-600 font-semibold">
+                        {newAddrError}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      className="w-full h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
+                    >
+                      ذخیره آدرس
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
 
             {addresses.length === 0 ? (
               <div className="rounded-2xl bg-slate-50 p-4 text-center space-y-1.5">
@@ -586,7 +757,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   هنوز آدرسی ذخیره نشده است.
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  در مرحله تسویه حساب می‌توانید آدرس و لوکیشن نقشه خود را ثبت کنید تا در تمام ورودهای بعدی ذخیره بماند.
+                  می‌توانید از دکمه بالا آدرس جدید با موقعیت نقشه ثبت کنید تا برای سفارش‌های بعدی ذخیره بماند.
                 </p>
               </div>
             ) : (
@@ -668,6 +839,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
       )}
+
+      <FavoritesModal
+        open={favoritesModalOpen}
+        favoriteProducts={favoriteProducts}
+        cartQuantities={cartQuantities}
+        onClose={() => setFavoritesModalOpen(false)}
+        onOpenProduct={onOpenProduct}
+        onToggleFavorite={onToggleFavorite}
+        onUpdateCartQty={onUpdateCartQty}
+      />
+
+      <SupportFaqModal
+        open={supportModalOpen}
+        supportPhone={supportPhone}
+        onClose={() => setSupportModalOpen(false)}
+      />
+
+      <InviteWalletModal
+        open={inviteWalletModal.open}
+        initialTab={inviteWalletModal.tab}
+        ownPhone={userPhone}
+        walletBalance={walletBalance}
+        onWalletBalanceSync={(bal) => onWalletBalanceSync?.(bal)}
+        onClose={() => setInviteWalletModal((prev) => ({ ...prev, open: false }))}
+      />
 
       {editProfileOpen && (
         <div

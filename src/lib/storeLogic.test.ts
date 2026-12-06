@@ -5,8 +5,10 @@ import path from 'node:path';
 import {
   AVATAR_PRESET_IDS,
   buildCourierMapUrl,
+  buildInviteMessage,
   buildWooOrderPayload,
   calculateCartSummary,
+  canPayWithWallet,
   computeAvailableDeliverySlots,
   extractOtpDigits,
   formatToman,
@@ -18,10 +20,13 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  resolveBannerAction,
   sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
   toPersianDigits,
+  validateReferralPhone,
   type AppProduct,
+  type AppPromoBanner,
   type CouponInfo,
   type DeliveryRuleConfig,
 } from './storeLogic';
@@ -459,21 +464,99 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.5.0 supports X-Zabilo-Token, address sync, HPOS orders, and WP admin product requests', () => {
+test('WP plugin v1.6.0 supports X-Zabilo-Token, FAQs, support tickets, wallet, referrals, and linked banners', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.5.0'));
+  assert.ok(phpPluginSource.includes('Version: 1.6.0'));
   assert.ok(phpPluginSource.includes('X-Zabilo-Token'));
   assert.ok(phpPluginSource.includes('zabilo_rest_require_customer_token'));
   assert.ok(phpPluginSource.includes("'zabilo_invalid_token'"));
   assert.ok(phpPluginSource.includes('zabilo_get_customer_addresses'));
   assert.ok(phpPluginSource.includes("'/addresses'"));
+  assert.ok(phpPluginSource.includes("'/faqs'"));
+  assert.ok(phpPluginSource.includes("'/tickets'"));
+  assert.ok(phpPluginSource.includes("'/wallet'"));
+  assert.ok(phpPluginSource.includes("'/referrals'"));
   assert.ok(phpPluginSource.includes("'customer_id'"));
   assert.ok(phpPluginSource.includes("'billing_phone'"));
   assert.ok(phpPluginSource.includes('zabilo-product-requests'));
   assert.ok(phpPluginSource.includes('zabilo_manage_requests'));
+  assert.ok(phpPluginSource.includes('zabilo-faqs'));
+  assert.ok(phpPluginSource.includes('zabilo-support-tickets'));
+  assert.ok(phpPluginSource.includes('zabilo-wallet-referrals'));
+  assert.ok(phpPluginSource.includes('zabilo_maybe_reward_referral_on_first_order'));
+  assert.ok(phpPluginSource.includes('targetProductId'));
+  assert.ok(phpPluginSource.includes('targetUrl'));
+});
+
+test('resolveBannerAction handles product, category, safe URLs, and rejects unsafe URLs', () => {
+  const prodBanner: AppPromoBanner = {
+    id: 'b-prod',
+    title: 'تخفیف شیر',
+    highlight: '۲۰٪',
+    subtitle: 'ویژه امروز',
+    linkType: 'product',
+    targetProductId: 501,
+    targetCategoryId: 'dairy',
+  };
+  assert.deepEqual(resolveBannerAction(prodBanner), { kind: 'product', productId: 501 });
+
+  const catBanner: AppPromoBanner = {
+    id: 'b-cat',
+    title: 'لبنیات',
+    highlight: 'تازه',
+    subtitle: 'همه اقلام',
+    linkType: 'category',
+    targetCategoryId: 'dairy',
+  };
+  assert.deepEqual(resolveBannerAction(catBanner), { kind: 'category', categoryId: 'dairy' });
+
+  const urlBanner: AppPromoBanner = {
+    id: 'b-url',
+    title: 'جشنواره',
+    highlight: 'ویژه',
+    subtitle: 'بازدید',
+    linkType: 'url',
+    targetUrl: 'https://zebilo.ir/sale',
+  };
+  assert.deepEqual(resolveBannerAction(urlBanner), { kind: 'url', url: 'https://zebilo.ir/sale' });
+
+  const unsafeBanner: AppPromoBanner = {
+    id: 'b-xss',
+    title: 'بدافزار',
+    highlight: 'تست',
+    subtitle: 'تست',
+    linkType: 'url',
+    targetUrl: 'javascript:alert(1)',
+  };
+  assert.deepEqual(resolveBannerAction(unsafeBanner), { kind: 'search' });
+});
+
+test('buildInviteMessage, validateReferralPhone, and canPayWithWallet enforce safe referral and wallet rules', () => {
+  const templated = buildInviteMessage('سلام! نصب کن: {link}', 'https://zebilo.ir/app');
+  assert.equal(templated, 'سلام! نصب کن: https://zebilo.ir/app');
+
+  const noPlaceholder = buildInviteMessage('دعوت‌نامه زبیلو', 'https://zebilo.ir/dl');
+  assert.equal(noPlaceholder, 'دعوت‌نامه زبیلو\nhttps://zebilo.ir/dl');
+
+  const unsafeLink = buildInviteMessage('دعوت: {link}', 'javascript:alert(1)');
+  assert.equal(unsafeLink, 'دعوت: https://zebilo.ir');
+
+  const validRef = validateReferralPhone('9123456789', '09351112233');
+  assert.deepEqual(validRef, { ok: true, phone: '09123456789' });
+
+  const selfRef = validateReferralPhone('09351112233', '9351112233');
+  assert.equal(selfRef.ok, false);
+
+  const badRef = validateReferralPhone('12345', '09351112233');
+  assert.equal(badRef.ok, false);
+
+  assert.equal(canPayWithWallet(0, 50000), false);
+  assert.equal(canPayWithWallet(49000, 50000), false);
+  assert.equal(canPayWithWallet(50000, 50000), true);
+  assert.equal(canPayWithWallet(120000, 50000), true);
 });
 
 test('Android native configuration embeds synchronous SharedPreferences auth storage, speech search, and share bridges', () => {
@@ -489,5 +572,22 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('RecognizerIntent.ACTION_RECOGNIZE_SPEECH'));
   assert.ok(androidScript.includes('shareText'));
   assert.ok(androidScript.includes('JSONObject.quote'));
+  assert.ok(androidScript.includes('ic_launcher_foreground.png'));
+  assert.ok(androidScript.includes('ic_launcher_background.xml'));
+  assert.ok(androidScript.includes('mipmap-anydpi-v26'));
+
+  for (const rel of [
+    'public/pwa-192x192.png',
+    'public/pwa-512x512.png',
+    'public/pwa-maskable-512x512.png',
+    'public/apple-touch-icon.png',
+    'public/favicon.png',
+    'scripts/android-icons/xxxhdpi-launcher.png',
+    'scripts/android-icons/xxxhdpi-round.png',
+    'scripts/android-icons/xxxhdpi-foreground.png',
+  ]) {
+    const buf = fs.readFileSync(path.resolve(process.cwd(), rel));
+    assert.ok(buf.length > 1000, `Expected non-empty icon asset: ${rel}`);
+  }
 });
 

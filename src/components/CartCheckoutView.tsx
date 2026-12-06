@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   calculateCartSummary,
+  canPayWithWallet,
   computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
@@ -52,7 +53,7 @@ interface CartCheckoutViewProps {
   onClearCart: () => void;
   onApplyCoupon: (coupon: CouponInfo | null) => void;
   onAddAddress: (addr: DeliveryAddress) => void;
-  onOrderCreated: (order: AppOrder) => void;
+  onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
   onGoToOrders: () => void;
 }
@@ -161,6 +162,20 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   );
 
+  const walletAffordable = canPayWithWallet(walletBalance, summary.totalPayable);
+
+  useEffect(() => {
+    if (activeAddress && submitError) {
+      setSubmitError('');
+    }
+  }, [activeAddress, submitError]);
+
+  useEffect(() => {
+    if (paymentMethod === 'wallet' && !walletAffordable) {
+      setPaymentMethod('online');
+    }
+  }, [paymentMethod, walletAffordable]);
+
   const handleValidateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!couponCodeInput.trim()) return;
@@ -201,6 +216,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     setNewAddrLine('');
     setNewAddrCoords(null);
     setNewAddrError('');
+    setSubmitError('');
     setNewAddressOpen(false);
   };
 
@@ -213,6 +229,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
     if (!activeSlot) {
       setSubmitError('لطفاً بازه زمانی تحویل را انتخاب کنید.');
+      return;
+    }
+    if (paymentMethod === 'wallet' && !walletAffordable) {
+      setSubmitError('موجودی کیف پول برای پرداخت این سفارش کافی نیست.');
       return;
     }
     setIsSubmitting(true);
@@ -237,7 +257,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       }
 
       setCreatedOrder(data.order);
-      onOrderCreated(data.order);
+      onOrderCreated(data.order, data.walletBalance);
       onClearCart();
       setStep('confirmed');
     } catch {
@@ -686,7 +706,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     <button
                       key={addr.id}
                       type="button"
-                      onClick={() => setSelectedAddressId(addr.id)}
+                      onClick={() => {
+                        setSelectedAddressId(addr.id);
+                        setSubmitError('');
+                      }}
                       className={`w-full text-right rounded-2xl border p-3.5 flex items-start justify-between gap-3 transition ${
                         selected
                           ? 'border-[#0F7B33] bg-[#F5FBF6]'
@@ -734,6 +757,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 type="button"
                 onClick={() => {
                   setNewAddrError('');
+                  setSubmitError('');
                   setNewAddressOpen(true);
                 }}
                 className="w-full h-11 rounded-2xl border-2 border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-xs font-bold text-[#0F7B33]"
@@ -921,20 +945,27 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   title: 'پرداخت آنلاین',
                   sub: 'کلیه کارت‌های بانکی شتاب',
                   icon: CreditCard,
+                  disabled: false,
                 },
                 {
                   id: 'cod' as PaymentMethodId,
                   title: 'پرداخت درب منزل',
                   sub: 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
                   icon: Banknote,
+                  disabled: false,
                 },
                 ...(walletBalance > 0
                   ? [
                       {
                         id: 'wallet' as PaymentMethodId,
                         title: 'کیف پول زبیلو',
-                        sub: `موجودی کیف پول شما: ${formatToman(walletBalance)}`,
+                        sub: walletAffordable
+                          ? `موجودی کیف پول شما: ${formatToman(walletBalance)}`
+                          : `موجودی: ${formatToman(walletBalance)} (${formatToman(
+                              summary.totalPayable - walletBalance
+                            )} کمبود برای این سفارش)`,
                         icon: Wallet,
+                        disabled: !walletAffordable,
                       },
                     ]
                   : []),
@@ -944,11 +975,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   <button
                     key={method.id}
                     type="button"
+                    disabled={method.disabled}
                     onClick={() => setPaymentMethod(method.id)}
                     className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
-                      selected
-                        ? 'border-[#0F7B33] bg-[#F5FBF6]'
-                        : 'border-slate-200 hover:border-slate-300'
+                      method.disabled
+                        ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                        : selected
+                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                          : 'border-slate-200 hover:border-slate-300'
                     }`}
                   >
                     <div className="flex items-center gap-3">

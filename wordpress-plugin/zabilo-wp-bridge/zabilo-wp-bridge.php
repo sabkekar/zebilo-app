@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
- * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.5.0
+ * Description: مدیریت بنرها، زمان تحویل هوشمند، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
+ * Version: 1.6.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -15,6 +15,10 @@ if (!defined('ABSPATH')) {
 define('ZABILO_BRIDGE_OPTION', 'zabilo_bridge_settings_v1');
 define('ZABILO_REQUESTS_OPTION', 'zabilo_product_requests_v1');
 define('ZABILO_SECRET_OPTION', 'zabilo_bridge_secret_v1');
+define('ZABILO_FAQS_OPTION', 'zabilo_faqs_v1');
+define('ZABILO_TICKETS_OPTION', 'zabilo_support_tickets_v1');
+define('ZABILO_REFERRALS_OPTION', 'zabilo_referrals_v1');
+define('ZABILO_WALLET_SETTINGS_OPTION', 'zabilo_wallet_referral_settings_v1');
 
 function zabilo_default_settings() {
   return array(
@@ -41,7 +45,10 @@ function zabilo_default_settings() {
         'subtitle'         => 'جدیدترین محصولات فروشگاه با ارسال مطمئن',
         'ctaText'          => 'مشاهده محصولات',
         'imageUrl'         => '',
+        'linkType'         => 'category',
         'targetCategoryId' => '',
+        'targetProductId'  => 0,
+        'targetUrl'        => '',
       ),
     ),
     'slots' => array(
@@ -510,16 +517,301 @@ function zabilo_format_customer_profile(WP_User $user, $fallback_phone = '') {
   }
   $avatar = zabilo_sanitize_avatar_value(get_user_meta($user->ID, '_zabilo_avatar', true));
   $addresses = zabilo_get_customer_addresses($user);
+  $wallet_balance = zabilo_get_user_wallet_balance($user->ID);
 
   return array(
-    'id'        => (int) $user->ID,
-    'name'      => $full_name,
-    'phone'     => $phone,
-    'email'     => $raw_email,
-    'avatar'    => $avatar,
-    'addresses' => $addresses,
+    'id'            => (int) $user->ID,
+    'name'          => $full_name,
+    'phone'         => $phone,
+    'email'         => $raw_email,
+    'avatar'        => $avatar,
+    'addresses'     => $addresses,
+    'walletBalance' => $wallet_balance,
   );
 }
+
+function zabilo_default_faqs_seed() {
+  return array(
+    array(
+      'id'        => 'faq-1',
+      'question'  => 'سفارش‌ها در چه بازه زمانی ارسال می‌شوند؟',
+      'answer'    => 'سفارش‌های فوری تا ۲ ساعت و سفارش‌های زمان‌بندی‌شده در بازه انتخابی شما تحویل داده می‌شوند.',
+      'sortOrder' => 1,
+    ),
+    array(
+      'id'        => 'faq-2',
+      'question'  => 'چگونه می‌توانم از موجودی کیف پول زبیلو استفاده کنم؟',
+      'answer'    => 'در مرحله تسویه حساب، گزینه «کیف پول زبیلو» نمایش داده می‌شود و در صورت کافی بودن موجودی، مبلغ سفارش از کیف پول کسر خواهد شد.',
+      'sortOrder' => 2,
+    ),
+    array(
+      'id'        => 'faq-3',
+      'question'  => 'پاداش دعوت از دوستان چه زمانی واریز می‌شود؟',
+      'answer'    => 'به محض اینکه دوست شما با شماره دعوت‌شده ثبت‌نام کرده و اولین خرید خود را نهایی کند، مبلغ پاداش به‌طور خودکار به کیف پول شما اضافه می‌شود.',
+      'sortOrder' => 3,
+    ),
+  );
+}
+
+function zabilo_get_faqs() {
+  $stored = get_option(ZABILO_FAQS_OPTION, null);
+  if ($stored === null) {
+    $seed = zabilo_default_faqs_seed();
+    update_option(ZABILO_FAQS_OPTION, $seed);
+    return $seed;
+  }
+  if (!is_array($stored)) {
+    return array();
+  }
+  $clean = array();
+  foreach ($stored as $item) {
+    if (!is_array($item) || empty($item['question']) || empty($item['answer'])) {
+      continue;
+    }
+    $clean[] = array(
+      'id'        => sanitize_text_field((string) ($item['id'] ?? ('faq-' . wp_generate_password(6, false, false)))),
+      'question'  => sanitize_text_field((string) $item['question']),
+      'answer'    => sanitize_textarea_field((string) $item['answer']),
+      'sortOrder' => (int) ($item['sortOrder'] ?? 0),
+    );
+  }
+  usort($clean, function ($a, $b) {
+    return ((int) ($a['sortOrder'] ?? 0)) - ((int) ($b['sortOrder'] ?? 0));
+  });
+  return $clean;
+}
+
+function zabilo_get_tickets() {
+  $raw = get_option(ZABILO_TICKETS_OPTION, array());
+  return is_array($raw) ? array_values($raw) : array();
+}
+
+function zabilo_get_wallet_referral_settings() {
+  $defaults = array(
+    'reward_amount'   => 50000,
+    'download_url'    => home_url('/'),
+    'invite_template' => "سلام! من از اپلیکیشن زبیلو خرید می‌کنم و پیشنهاد می‌کنم تو هم نصبش کنی:\n{link}",
+  );
+  $saved = get_option(ZABILO_WALLET_SETTINGS_OPTION, array());
+  if (!is_array($saved)) {
+    $saved = array();
+  }
+  $merged = wp_parse_args($saved, $defaults);
+  $merged['reward_amount'] = max(0, (int) $merged['reward_amount']);
+  $merged['download_url'] = esc_url_raw((string) $merged['download_url'], array('http', 'https')) ?: home_url('/');
+  return $merged;
+}
+
+function zabilo_get_user_wallet_balance($user_id) {
+  $uid = absint($user_id);
+  if ($uid <= 0) return 0;
+  return max(0, (int) get_user_meta($uid, '_zabilo_wallet_balance', true));
+}
+
+function zabilo_get_user_wallet_transactions($user_id) {
+  $uid = absint($user_id);
+  if ($uid <= 0) return array();
+  $raw = get_user_meta($uid, '_zabilo_wallet_transactions', true);
+  return is_array($raw) ? array_values($raw) : array();
+}
+
+function zabilo_credit_user_wallet($user_id, $amount, $reason, $source = 'admin', $order_id = 0) {
+  $uid = absint($user_id);
+  $amt = max(0, (int) round($amount));
+  if ($uid <= 0 || $amt <= 0) {
+    return zabilo_get_user_wallet_balance($uid);
+  }
+  $current = zabilo_get_user_wallet_balance($uid);
+  $next = $current + $amt;
+  update_user_meta($uid, '_zabilo_wallet_balance', $next);
+
+  $txs = zabilo_get_user_wallet_transactions($uid);
+  array_unshift($txs, array(
+    'id'        => 'tx_' . wp_generate_password(10, false, false),
+    'type'      => 'credit',
+    'amount'    => $amt,
+    'reason'    => sanitize_text_field((string) $reason) ?: 'افزایش موجودی کیف پول',
+    'source'    => sanitize_key((string) $source) ?: 'admin',
+    'orderId'   => $order_id > 0 ? (int) $order_id : null,
+    'createdAt' => gmdate('c'),
+  ));
+  update_user_meta($uid, '_zabilo_wallet_transactions', array_slice($txs, 0, 100));
+  return $next;
+}
+
+function zabilo_debit_user_wallet($user_id, $amount, $reason, $order_id = 0) {
+  $uid = absint($user_id);
+  $amt = max(0, (int) round($amount));
+  if ($uid <= 0 || $amt <= 0) {
+    return new WP_Error('invalid_wallet_debit', 'مبلغ کسر از کیف پول نامعتبر است.');
+  }
+  $current = zabilo_get_user_wallet_balance($uid);
+  if ($current < $amt) {
+    return new WP_Error('insufficient_wallet', 'موجودی کیف پول شما برای پرداخت این مبلغ کافی نیست.');
+  }
+  $next = $current - $amt;
+  update_user_meta($uid, '_zabilo_wallet_balance', $next);
+
+  $txs = zabilo_get_user_wallet_transactions($uid);
+  array_unshift($txs, array(
+    'id'        => 'tx_' . wp_generate_password(10, false, false),
+    'type'      => 'debit',
+    'amount'    => $amt,
+    'reason'    => sanitize_text_field((string) $reason) ?: 'خرید از فروشگاه با کیف پول',
+    'source'    => 'order',
+    'orderId'   => $order_id > 0 ? (int) $order_id : null,
+    'createdAt' => gmdate('c'),
+  ));
+  update_user_meta($uid, '_zabilo_wallet_transactions', array_slice($txs, 0, 100));
+  return $next;
+}
+
+function zabilo_get_referrals() {
+  $raw = get_option(ZABILO_REFERRALS_OPTION, array());
+  return is_array($raw) ? array_values($raw) : array();
+}
+
+function zabilo_count_customer_qualifying_orders($phone, $user_id = 0) {
+  if (!function_exists('wc_get_orders')) {
+    return 0;
+  }
+  $normalized = zabilo_normalize_iran_phone($phone);
+  $ids = array();
+  $bad_statuses = array('wc-cancelled', 'cancelled', 'wc-refunded', 'refunded', 'wc-failed', 'failed', 'trash', 'auto-draft');
+
+  if ($user_id > 0) {
+    $by_cust = wc_get_orders(array(
+      'limit'       => 10,
+      'customer_id' => (int) $user_id,
+      'return'      => 'objects',
+    ));
+    foreach ((array) $by_cust as $o) {
+      if ($o instanceof WC_Order && !in_array($o->get_status(), $bad_statuses, true)) {
+        $ids[(int) $o->get_id()] = true;
+      }
+    }
+  }
+
+  if (preg_match('/^09\d{9}$/', $normalized)) {
+    $variants = array($normalized, '+98' . substr($normalized, 1), substr($normalized, 1));
+    foreach ($variants as $v) {
+      $by_phone = wc_get_orders(array(
+        'limit'         => 10,
+        'billing_phone' => $v,
+        'return'        => 'objects',
+      ));
+      foreach ((array) $by_phone as $o) {
+        if ($o instanceof WC_Order && !in_array($o->get_status(), $bad_statuses, true)) {
+          $ids[(int) $o->get_id()] = true;
+        }
+      }
+    }
+  }
+  return count($ids);
+}
+
+function zabilo_mark_referral_registered($phone) {
+  $normalized = zabilo_normalize_iran_phone($phone);
+  if (!preg_match('/^09\d{9}$/', $normalized)) {
+    return;
+  }
+  $list = zabilo_get_referrals();
+  $changed = false;
+  foreach ($list as $idx => $entry) {
+    if (!is_array($entry)) continue;
+    $fp = zabilo_normalize_iran_phone((string) ($entry['friendPhone'] ?? ''));
+    if ($fp === $normalized && ($entry['status'] ?? '') === 'invited') {
+      $list[$idx]['status'] = 'registered';
+      $list[$idx]['updatedAt'] = gmdate('c');
+      $changed = true;
+    }
+  }
+  if ($changed) {
+    update_option(ZABILO_REFERRALS_OPTION, $list);
+  }
+}
+
+function zabilo_maybe_reward_referral_on_first_order($order_or_id) {
+  $order = $order_or_id instanceof WC_Order ? $order_or_id : (function_exists('wc_get_order') ? wc_get_order($order_or_id) : null);
+  if (!($order instanceof WC_Order)) {
+    return;
+  }
+  if ($order->get_meta('_zabilo_referral_processed') === '1') {
+    return;
+  }
+  $status = (string) $order->get_status();
+  if (in_array($status, array('cancelled', 'refunded', 'failed', 'trash', 'pending'), true)) {
+    return;
+  }
+
+  $customer_id = (int) $order->get_customer_id();
+  $phone = zabilo_normalize_iran_phone((string) $order->get_billing_phone());
+  if ($phone === '' && $customer_id > 0) {
+    $phone = zabilo_normalize_iran_phone((string) get_user_meta($customer_id, 'billing_phone', true));
+  }
+  if (!preg_match('/^09\d{9}$/', $phone)) {
+    return;
+  }
+
+  $list = zabilo_get_referrals();
+  $match_idx = -1;
+  foreach ($list as $idx => $entry) {
+    if (!is_array($entry)) continue;
+    $fp = zabilo_normalize_iran_phone((string) ($entry['friendPhone'] ?? ''));
+    if ($fp === $phone && ($entry['status'] ?? '') !== 'rewarded') {
+      $match_idx = $idx;
+      break;
+    }
+  }
+  if ($match_idx === -1) {
+    return;
+  }
+
+  $qualifying_count = zabilo_count_customer_qualifying_orders($phone, $customer_id);
+  if ($qualifying_count > 1) {
+    // Customer already had earlier orders before this one; mark processed without rewarding
+    $order->update_meta_data('_zabilo_referral_processed', '1');
+    $order->save();
+    return;
+  }
+
+  $ref = $list[$match_idx];
+  $referrer_uid = absint($ref['referrerUserId'] ?? 0);
+  if ($referrer_uid <= 0 && !empty($ref['referrerPhone'])) {
+    $u = zabilo_find_user_by_phone((string) $ref['referrerPhone']);
+    if ($u instanceof WP_User) {
+      $referrer_uid = (int) $u->ID;
+    }
+  }
+  if ($referrer_uid <= 0 || $referrer_uid === $customer_id) {
+    return;
+  }
+
+  $wallet_cfg = zabilo_get_wallet_referral_settings();
+  $reward = max(0, (int) $wallet_cfg['reward_amount']);
+
+  $order->update_meta_data('_zabilo_referral_processed', '1');
+  $order->save();
+
+  $list[$match_idx]['status'] = 'rewarded';
+  $list[$match_idx]['rewardAmount'] = $reward;
+  $list[$match_idx]['firstOrderId'] = (int) $order->get_id();
+  $list[$match_idx]['updatedAt'] = gmdate('c');
+  update_option(ZABILO_REFERRALS_OPTION, $list);
+
+  if ($reward > 0) {
+    zabilo_credit_user_wallet(
+      $referrer_uid,
+      $reward,
+      'پاداش اولین خرید دوست دعوت‌شده (' . $phone . ')',
+      'referral',
+      (int) $order->get_id()
+    );
+  }
+}
+
+add_action('woocommerce_order_status_processing', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
+add_action('woocommerce_order_status_completed', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
 
 function zabilo_is_allowed_origin($origin) {
   if (!is_string($origin) || $origin === '') {
@@ -880,7 +1172,7 @@ add_action('rest_api_init', function () {
 
       return rest_ensure_response(array(
         'ok'      => true,
-        'message' => 'کد تایید ۶ رقمی از طریق سامانه پیامکی فراز اس‌ام‌اس ارسال شد.',
+        'message' => 'کد تایید ارسال شد.',
       ));
     },
   ));
@@ -915,13 +1207,15 @@ add_action('rest_api_init', function () {
 
       $requested_name = sanitize_text_field((string) ($req->get_param('name') ?: ''));
       $wp_user = zabilo_find_or_create_customer_by_phone($phone, $requested_name);
+      zabilo_mark_referral_registered($phone);
       $profile = $wp_user instanceof WP_User
         ? zabilo_format_customer_profile($wp_user, $phone)
         : array(
-            'name'   => $requested_name !== '' ? $requested_name : 'کاربر زبیلو',
-            'phone'  => $phone,
-            'email'  => '',
-            'avatar' => '',
+            'name'          => $requested_name !== '' ? $requested_name : 'کاربر زبیلو',
+            'phone'         => $phone,
+            'email'         => '',
+            'avatar'        => '',
+            'walletBalance' => 0,
           );
 
       $token = zabilo_issue_customer_token($phone);
@@ -1302,8 +1596,31 @@ add_action('rest_api_init', function () {
       }
 
       $order->calculate_totals();
+
+      if ($payment_method === 'wallet') {
+        $payable_toman = max(0, (int) round((float) $order->get_total()));
+        if (!($wp_user instanceof WP_User)) {
+          $order->delete(true);
+          return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری برای پرداخت از کیف پول یافت نشد.'), 400);
+        }
+        $wallet_res = zabilo_debit_user_wallet(
+          $wp_user->ID,
+          $payable_toman,
+          'پرداخت سفارش #' . $order->get_order_number(),
+          (int) $order->get_id()
+        );
+        if (is_wp_error($wallet_res)) {
+          $order->delete(true);
+          return new WP_REST_Response(array('ok' => false, 'message' => $wallet_res->get_error_message()), 400);
+        }
+        $order->update_meta_data('_zabilo_payment_channel', 'wallet');
+        $order->set_date_paid(time());
+      }
+
       $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
       $order->save();
+
+      zabilo_maybe_reward_referral_on_first_order($order);
 
       if ($wp_user instanceof WP_User && is_array($address_input)) {
         zabilo_upsert_order_address_for_user($wp_user, $address_input);
@@ -1312,8 +1629,9 @@ add_action('rest_api_init', function () {
       set_transient($rate_key, 1, 10);
 
       return rest_ensure_response(array(
-        'ok'    => true,
-        'order' => zabilo_format_wc_order_for_app($order),
+        'ok'            => true,
+        'order'         => zabilo_format_wc_order_for_app($order),
+        'walletBalance' => $wp_user instanceof WP_User ? zabilo_get_user_wallet_balance($wp_user->ID) : 0,
       ));
     },
   ));
@@ -1366,6 +1684,253 @@ add_action('rest_api_init', function () {
       ));
     },
   ));
+
+  // Public FAQs managed from WordPress Admin
+  register_rest_route('zabilo/v1', '/faqs', array(
+    'methods'             => 'GET',
+    'permission_callback' => '__return_true',
+    'callback'            => function () {
+      return rest_ensure_response(array(
+        'ok'   => true,
+        'faqs' => zabilo_get_faqs(),
+      ));
+    },
+  ));
+
+  // Authenticated customer Support Tickets (list & create)
+  register_rest_route('zabilo/v1', '/tickets', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $all = zabilo_get_tickets();
+      $mine = array();
+      foreach ($all as $t) {
+        if (!is_array($t)) continue;
+        $t_phone = zabilo_normalize_iran_phone((string) ($t['phone'] ?? ''));
+        if ($t_phone === $verified_phone) {
+          $mine[] = $t;
+        }
+      }
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'tickets' => $mine,
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/tickets', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $rl_key = 'zabilo_tkt_rl_' . md5($verified_phone);
+      $count = (int) get_transient($rl_key);
+      if ($count >= 10) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد تیکت‌های ارسالی در این ساعت به حد مجاز رسیده است.'), 429);
+      }
+
+      $subject = sanitize_text_field((string) $req->get_param('subject'));
+      $message = sanitize_textarea_field((string) $req->get_param('message'));
+      if (mb_strlen($subject) < 2) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'موضوع تیکت باید حداقل ۲ حرف باشد.'), 400);
+      }
+      if (mb_strlen($message) < 5) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'متن پیام تیکت باید حداقل ۵ حرف باشد.'), 400);
+      }
+
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      $cname = $wp_user instanceof WP_User
+        ? (trim($wp_user->first_name . ' ' . $wp_user->last_name) ?: (string) $wp_user->display_name)
+        : 'کاربر زبیلو';
+
+      $ticket = array(
+        'id'           => 'tkt_' . wp_generate_password(8, false, false),
+        'userId'       => $wp_user instanceof WP_User ? (int) $wp_user->ID : 0,
+        'phone'        => $verified_phone,
+        'customerName' => $cname,
+        'subject'      => $subject,
+        'message'      => $message,
+        'status'       => 'open',
+        'adminReply'   => '',
+        'createdAt'    => gmdate('c'),
+        'updatedAt'    => gmdate('c'),
+      );
+
+      $all = zabilo_get_tickets();
+      array_unshift($all, $ticket);
+      update_option(ZABILO_TICKETS_OPTION, array_slice($all, 0, 300));
+      set_transient($rl_key, $count + 1, 3600);
+
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'ticket'  => $ticket,
+        'message' => 'تیکت شما با موفقیت ثبت شد و پس از بررسی پاسخ داده می‌شود.',
+      ));
+    },
+  ));
+
+  // Authenticated customer Wallet balance + transactions + referral configuration
+  register_rest_route('zabilo/v1', '/wallet', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      $uid = $wp_user instanceof WP_User ? (int) $wp_user->ID : 0;
+      $cfg = zabilo_get_wallet_referral_settings();
+
+      $all_refs = zabilo_get_referrals();
+      $my_refs = array();
+      foreach ($all_refs as $ref) {
+        if (!is_array($ref)) continue;
+        $r_phone = zabilo_normalize_iran_phone((string) ($ref['referrerPhone'] ?? ''));
+        if (($uid > 0 && (int) ($ref['referrerUserId'] ?? 0) === $uid) || $r_phone === $verified_phone) {
+          $my_refs[] = array(
+            'id'           => (string) ($ref['id'] ?? ''),
+            'friendPhone'  => (string) ($ref['friendPhone'] ?? ''),
+            'status'       => (string) ($ref['status'] ?? 'invited'),
+            'rewardAmount' => (int) ($ref['rewardAmount'] ?? $cfg['reward_amount']),
+            'createdAt'    => (string) ($ref['createdAt'] ?? ''),
+            'updatedAt'    => (string) ($ref['updatedAt'] ?? ''),
+          );
+        }
+      }
+
+      return rest_ensure_response(array(
+        'ok'             => true,
+        'balance'        => zabilo_get_user_wallet_balance($uid),
+        'transactions'   => zabilo_get_user_wallet_transactions($uid),
+        'referralConfig' => array(
+          'rewardAmount'   => (int) $cfg['reward_amount'],
+          'downloadUrl'    => (string) $cfg['download_url'],
+          'inviteTemplate' => (string) $cfg['invite_template'],
+        ),
+        'referrals'      => $my_refs,
+      ));
+    },
+  ));
+
+  // Authenticated customer Referrals (list & invite friend by mobile number)
+  register_rest_route('zabilo/v1', '/referrals', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      $uid = $wp_user instanceof WP_User ? (int) $wp_user->ID : 0;
+      $cfg = zabilo_get_wallet_referral_settings();
+      $all_refs = zabilo_get_referrals();
+      $my_refs = array();
+      foreach ($all_refs as $ref) {
+        if (!is_array($ref)) continue;
+        $r_phone = zabilo_normalize_iran_phone((string) ($ref['referrerPhone'] ?? ''));
+        if (($uid > 0 && (int) ($ref['referrerUserId'] ?? 0) === $uid) || $r_phone === $verified_phone) {
+          $my_refs[] = array(
+            'id'           => (string) ($ref['id'] ?? ''),
+            'friendPhone'  => (string) ($ref['friendPhone'] ?? ''),
+            'status'       => (string) ($ref['status'] ?? 'invited'),
+            'rewardAmount' => (int) ($ref['rewardAmount'] ?? $cfg['reward_amount']),
+            'createdAt'    => (string) ($ref['createdAt'] ?? ''),
+            'updatedAt'    => (string) ($ref['updatedAt'] ?? ''),
+          );
+        }
+      }
+      return rest_ensure_response(array(
+        'ok'             => true,
+        'balance'        => zabilo_get_user_wallet_balance($uid),
+        'referralConfig' => array(
+          'rewardAmount'   => (int) $cfg['reward_amount'],
+          'downloadUrl'    => (string) $cfg['download_url'],
+          'inviteTemplate' => (string) $cfg['invite_template'],
+        ),
+        'referrals'      => $my_refs,
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/referrals', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $friend_phone = zabilo_normalize_iran_phone($req->get_param('friendPhone'));
+      if (!preg_match('/^09\d{9}$/', $friend_phone)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'شماره موبایل دوست واردشده معتبر نیست.'), 400);
+      }
+      if ($friend_phone === $verified_phone) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'امکان دعوت شماره موبایل خودتان وجود ندارد.'), 400);
+      }
+
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      $uid = $wp_user instanceof WP_User ? (int) $wp_user->ID : 0;
+
+      $friend_user = zabilo_find_user_by_phone($friend_phone);
+      $friend_uid = $friend_user instanceof WP_User ? (int) $friend_user->ID : 0;
+      if (zabilo_count_customer_qualifying_orders($friend_phone, $friend_uid) > 0) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'این شماره قبلاً در فروشگاه سفارش ثبت کرده و مشمول هدیه دعوت نیست.'), 400);
+      }
+
+      $cfg = zabilo_get_wallet_referral_settings();
+      $all_refs = zabilo_get_referrals();
+      foreach ($all_refs as $ref) {
+        if (!is_array($ref)) continue;
+        $fp = zabilo_normalize_iran_phone((string) ($ref['friendPhone'] ?? ''));
+        if ($fp === $friend_phone) {
+          $owner_phone = zabilo_normalize_iran_phone((string) ($ref['referrerPhone'] ?? ''));
+          if ($owner_phone !== $verified_phone) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'این شماره قبلاً توسط کاربر دیگری دعوت شده است.'), 409);
+          }
+          // Already in this user's invite list; return success so they can re-copy/send SMS
+          $invite_msg = str_replace('{link}', (string) $cfg['download_url'], (string) $cfg['invite_template']);
+          if (strpos((string) $cfg['invite_template'], '{link}') === false) {
+            $invite_msg = trim((string) $cfg['invite_template']) . "\n" . (string) $cfg['download_url'];
+          }
+          return rest_ensure_response(array(
+            'ok'            => true,
+            'alreadyAdded'  => true,
+            'referral'      => $ref,
+            'inviteMessage' => $invite_msg,
+            'referralConfig'=> array(
+              'rewardAmount'   => (int) $cfg['reward_amount'],
+              'downloadUrl'    => (string) $cfg['download_url'],
+              'inviteTemplate' => (string) $cfg['invite_template'],
+            ),
+          ));
+        }
+      }
+
+      $new_ref = array(
+        'id'             => 'ref_' . wp_generate_password(8, false, false),
+        'referrerUserId' => $uid,
+        'referrerPhone'  => $verified_phone,
+        'friendPhone'    => $friend_phone,
+        'status'         => $friend_user instanceof WP_User ? 'registered' : 'invited',
+        'rewardAmount'   => (int) $cfg['reward_amount'],
+        'firstOrderId'   => 0,
+        'createdAt'      => gmdate('c'),
+        'updatedAt'      => gmdate('c'),
+      );
+      array_unshift($all_refs, $new_ref);
+      update_option(ZABILO_REFERRALS_OPTION, array_slice($all_refs, 0, 500));
+
+      $invite_msg = str_replace('{link}', (string) $cfg['download_url'], (string) $cfg['invite_template']);
+      if (strpos((string) $cfg['invite_template'], '{link}') === false) {
+        $invite_msg = trim((string) $cfg['invite_template']) . "\n" . (string) $cfg['download_url'];
+      }
+
+      return rest_ensure_response(array(
+        'ok'            => true,
+        'referral'      => $new_ref,
+        'inviteMessage' => $invite_msg,
+        'referralConfig'=> array(
+          'rewardAmount'   => (int) $cfg['reward_amount'],
+          'downloadUrl'    => (string) $cfg['download_url'],
+          'inviteTemplate' => (string) $cfg['invite_template'],
+        ),
+      ));
+    },
+  ));
 });
 
 // 3. Show Zabilo Delivery Slot, Shipping Method & Courier Map Coordinates inside WooCommerce Admin Orders
@@ -1413,7 +1978,19 @@ add_action('admin_menu', function () {
       }
     }
   }
-  $menu_badge = $new_count > 0 ? ' <span class="awaiting-mod">' . (int) $new_count . '</span>' : '';
+
+  $tickets = zabilo_get_tickets();
+  $open_tickets = 0;
+  foreach ($tickets as $t) {
+    if (is_array($t) && ($t['status'] ?? 'open') === 'open') {
+      $open_tickets++;
+    }
+  }
+
+  $total_badge = $new_count + $open_tickets;
+  $menu_badge = $total_badge > 0 ? ' <span class="awaiting-mod">' . (int) $total_badge . '</span>' : '';
+  $req_badge = $new_count > 0 ? ' <span class="awaiting-mod">' . (int) $new_count . '</span>' : '';
+  $tkt_badge = $open_tickets > 0 ? ' <span class="awaiting-mod">' . (int) $open_tickets . '</span>' : '';
 
   add_menu_page(
     'تنظیمات اپلیکیشن زبیلو',
@@ -1428,10 +2005,37 @@ add_action('admin_menu', function () {
   add_submenu_page(
     'zabilo-app-bridge',
     'درخواست‌های محصول مشتریان',
-    'درخواست‌های محصول' . $menu_badge,
+    'درخواست‌های محصول' . $req_badge,
     'manage_options',
     'zabilo-product-requests',
     'zabilo_render_product_requests_page'
+  );
+
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'سوالات متداول اپلیکیشن زبیلو',
+    'سوالات متداول',
+    'manage_options',
+    'zabilo-faqs',
+    'zabilo_render_faqs_page'
+  );
+
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'تیکت‌های پشتیبانی مشتریان',
+    'تیکت‌های پشتیبانی' . $tkt_badge,
+    'manage_options',
+    'zabilo-support-tickets',
+    'zabilo_render_support_tickets_page'
+  );
+
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'کیف پول و دعوت از دوستان',
+    'کیف پول و دعوت دوستان',
+    'manage_options',
+    'zabilo-wallet-referrals',
+    'zabilo_render_wallet_referrals_page'
   );
 });
 
@@ -1551,6 +2155,478 @@ function zabilo_render_product_requests_page() {
   <?php
 }
 
+function zabilo_render_faqs_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+
+  $faqs = zabilo_get_faqs();
+  $notice = '';
+  $editing = null;
+
+  if (isset($_POST['zabilo_faq_action']) && check_admin_referer('zabilo_manage_faqs')) {
+    $action = sanitize_key((string) $_POST['zabilo_faq_action']);
+    if ($action === 'save') {
+      $faq_id = sanitize_text_field((string) ($_POST['faq_id'] ?? ''));
+      $question = sanitize_text_field(wp_unslash((string) ($_POST['faq_question'] ?? '')));
+      $answer = sanitize_textarea_field(wp_unslash((string) ($_POST['faq_answer'] ?? '')));
+      $sort_order = (int) ($_POST['faq_sort'] ?? (count($faqs) + 1));
+
+      if ($question !== '' && $answer !== '') {
+        if ($faq_id !== '') {
+          $found = false;
+          foreach ($faqs as $idx => $item) {
+            if (($item['id'] ?? '') === $faq_id) {
+              $faqs[$idx]['question'] = $question;
+              $faqs[$idx]['answer'] = $answer;
+              $faqs[$idx]['sortOrder'] = $sort_order;
+              $found = true;
+              break;
+            }
+          }
+          if (!$found) {
+            $faqs[] = array(
+              'id'        => 'faq_' . wp_generate_password(6, false, false),
+              'question'  => $question,
+              'answer'    => $answer,
+              'sortOrder' => $sort_order,
+            );
+          }
+        } else {
+          $faqs[] = array(
+            'id'        => 'faq_' . wp_generate_password(6, false, false),
+            'question'  => $question,
+            'answer'    => $answer,
+            'sortOrder' => $sort_order,
+          );
+        }
+        usort($faqs, function ($a, $b) {
+          return ((int) ($a['sortOrder'] ?? 0)) - ((int) ($b['sortOrder'] ?? 0));
+        });
+        update_option(ZABILO_FAQS_OPTION, $faqs);
+        $notice = 'سوال متداول با موفقیت ذخیره شد.';
+      }
+    } elseif ($action === 'delete' && isset($_POST['faq_idx'])) {
+      $idx = absint($_POST['faq_idx']);
+      if (isset($faqs[$idx])) {
+        array_splice($faqs, $idx, 1);
+        update_option(ZABILO_FAQS_OPTION, $faqs);
+        $notice = 'سوال متداول حذف شد.';
+      }
+    }
+  }
+
+  if (isset($_GET['edit_faq'])) {
+    $edit_id = sanitize_text_field((string) wp_unslash($_GET['edit_faq']));
+    foreach ($faqs as $f) {
+      if (($f['id'] ?? '') === $edit_id) {
+        $editing = $f;
+        break;
+      }
+    }
+  }
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>مدیریت سوالات متداول اپلیکیشن زبیلو</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:12px;">
+      <h2 style="margin-top:0;"><?php echo $editing ? 'ویرایش سوال متداول' : 'افزودن سوال متداول جدید'; ?></h2>
+      <form method="post">
+        <?php wp_nonce_field('zabilo_manage_faqs'); ?>
+        <input type="hidden" name="zabilo_faq_action" value="save" />
+        <input type="hidden" name="faq_id" value="<?php echo esc_attr($editing['id'] ?? ''); ?>" />
+        <table class="form-table">
+          <tr>
+            <th>پرسش</th>
+            <td><input type="text" class="large-text" required name="faq_question" value="<?php echo esc_attr($editing['question'] ?? ''); ?>" placeholder="مثلاً زمان ارسال سفارش چقدر است؟" /></td>
+          </tr>
+          <tr>
+            <th>پاسخ کامل</th>
+            <td><textarea class="large-text" rows="3" required name="faq_answer" placeholder="پاسخ شفاف برای نمایش به مشتری..."><?php echo esc_textarea($editing['answer'] ?? ''); ?></textarea></td>
+          </tr>
+          <tr>
+            <th>ترتیب نمایش</th>
+            <td><input type="number" dir="ltr" name="faq_sort" value="<?php echo esc_attr($editing['sortOrder'] ?? (count($faqs) + 1)); ?>" style="width:100px;" /></td>
+          </tr>
+        </table>
+        <p>
+          <button type="submit" class="button button-primary"><?php echo $editing ? 'ذخیره تغییرات سوال' : 'افزودن سوال متداول'; ?></button>
+          <?php if ($editing): ?>
+            <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-faqs')); ?>">انصراف از ویرایش</a>
+          <?php endif; ?>
+        </p>
+      </form>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">فهرست سوالات متداول فعلی (<?php echo (int) count($faqs); ?>)</h2>
+      <?php if (empty($faqs)): ?>
+        <p style="color:#646970;">هنوز سوال متداولی ثبت نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th style="width:60px;">ترتیب</th>
+              <th>پرسش</th>
+              <th>پاسخ</th>
+              <th style="width:180px;">مدیریت</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($faqs as $idx => $item): ?>
+              <tr>
+                <td><?php echo (int) ($item['sortOrder'] ?? ($idx + 1)); ?></td>
+                <td><strong><?php echo esc_html($item['question'] ?? ''); ?></strong></td>
+                <td><?php echo esc_html($item['answer'] ?? ''); ?></td>
+                <td>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <a class="button button-small" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-faqs&edit_faq=' . rawurlencode((string) ($item['id'] ?? '')))); ?>">ویرایش</a>
+                    <form method="post" style="margin:0;">
+                      <?php wp_nonce_field('zabilo_manage_faqs'); ?>
+                      <input type="hidden" name="zabilo_faq_action" value="delete" />
+                      <input type="hidden" name="faq_idx" value="<?php echo (int) $idx; ?>" />
+                      <button type="submit" class="button button-small button-link-delete" onclick="return confirm('آیا از حذف این سوال مطمئن هستید؟');">حذف</button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+  </div>
+  <?php
+}
+
+function zabilo_render_support_tickets_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+
+  $tickets = zabilo_get_tickets();
+  $notice = '';
+
+  if (isset($_POST['zabilo_ticket_action'], $_POST['zabilo_ticket_idx']) && check_admin_referer('zabilo_manage_tickets')) {
+    $idx = absint($_POST['zabilo_ticket_idx']);
+    $action = sanitize_key((string) $_POST['zabilo_ticket_action']);
+    if (isset($tickets[$idx]) && is_array($tickets[$idx])) {
+      if ($action === 'delete') {
+        array_splice($tickets, $idx, 1);
+        update_option(ZABILO_TICKETS_OPTION, $tickets);
+        $notice = 'تیکت پشتیبانی حذف شد.';
+      } elseif ($action === 'reply') {
+        $reply = sanitize_textarea_field(wp_unslash((string) ($_POST['admin_reply'] ?? '')));
+        $new_status = sanitize_key((string) ($_POST['ticket_status'] ?? 'answered'));
+        if (!in_array($new_status, array('open', 'answered', 'closed'), true)) {
+          $new_status = 'answered';
+        }
+        $tickets[$idx]['adminReply'] = $reply;
+        $tickets[$idx]['status'] = ($reply !== '' && $new_status === 'open') ? 'answered' : $new_status;
+        $tickets[$idx]['updatedAt'] = gmdate('c');
+        update_option(ZABILO_TICKETS_OPTION, $tickets);
+        $notice = 'پاسخ و وضعیت تیکت با موفقیت ثبت شد.';
+      }
+    }
+  }
+  $status_labels = array(
+    'open'     => 'در انتظار پاسخ',
+    'answered' => 'پاسخ داده شده',
+    'closed'   => 'بسته شده',
+  );
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>تیکت‌های پشتیبانی مشتریان اپلیکیشن زبیلو</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:12px;">
+      <?php if (empty($tickets)): ?>
+        <p style="margin:0;color:#646970;">هنوز تیکت پشتیبانی از سمت مشتریان ثبت نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th style="width:150px;">مشتری / موبایل</th>
+              <th>موضوع و متن تیکت</th>
+              <th style="width:130px;">وضعیت</th>
+              <th style="width:340px;">پاسخ پشتیبانی و مدیریت</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($tickets as $idx => $t): ?>
+              <?php
+                $st = (string) ($t['status'] ?? 'open');
+                $created_raw = (string) ($t['createdAt'] ?? '');
+                $ts = $created_raw ? strtotime($created_raw) : false;
+                $created_fmt = $ts ? date_i18n('Y/m/d H:i', $ts) : $created_raw;
+              ?>
+              <tr>
+                <td>
+                  <strong><?php echo esc_html($t['customerName'] ?? 'کاربر زبیلو'); ?></strong><br />
+                  <code dir="ltr"><?php echo esc_html($t['phone'] ?? ''); ?></code><br />
+                  <small style="color:#666;" dir="ltr"><?php echo esc_html($created_fmt); ?></small>
+                </td>
+                <td>
+                  <strong style="display:block;margin-bottom:4px;"><?php echo esc_html($t['subject'] ?? ''); ?></strong>
+                  <div style="white-space:pre-line;color:#333;"><?php echo esc_html($t['message'] ?? ''); ?></div>
+                </td>
+                <td><strong><?php echo esc_html($status_labels[$st] ?? 'باز'); ?></strong></td>
+                <td>
+                  <form method="post" style="display:flex;flex-direction:column;gap:6px;">
+                    <?php wp_nonce_field('zabilo_manage_tickets'); ?>
+                    <input type="hidden" name="zabilo_ticket_idx" value="<?php echo (int) $idx; ?>" />
+                    <textarea name="admin_reply" rows="2" placeholder="پاسخ تیم پشتیبانی زبیلو..."><?php echo esc_textarea($t['adminReply'] ?? ''); ?></textarea>
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                      <select name="ticket_status">
+                        <option value="open" <?php selected($st, 'open'); ?>>در انتظار پاسخ</option>
+                        <option value="answered" <?php selected($st, 'answered'); ?>>پاسخ داده شده</option>
+                        <option value="closed" <?php selected($st, 'closed'); ?>>بسته شده</option>
+                      </select>
+                      <button type="submit" name="zabilo_ticket_action" value="reply" class="button button-primary button-small">ثبت پاسخ</button>
+                      <button type="submit" name="zabilo_ticket_action" value="delete" class="button button-small button-link-delete" onclick="return confirm('آیا از حذف این تیکت مطمئن هستید؟');">حذف</button>
+                    </div>
+                  </form>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+  </div>
+  <?php
+}
+
+function zabilo_render_wallet_referrals_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+
+  $notice = '';
+  $err = '';
+
+  if (isset($_POST['zabilo_save_ref_settings']) && check_admin_referer('zabilo_manage_wallet_settings')) {
+    $reward_amount = max(0, (int) ($_POST['reward_amount'] ?? 50000));
+    $download_url = esc_url_raw(wp_unslash((string) ($_POST['download_url'] ?? '')), array('http', 'https')) ?: home_url('/');
+    $invite_template = sanitize_textarea_field(wp_unslash((string) ($_POST['invite_template'] ?? '')));
+    update_option(ZABILO_WALLET_SETTINGS_OPTION, array(
+      'reward_amount'   => $reward_amount,
+      'download_url'    => $download_url,
+      'invite_template' => $invite_template ?: "سلام! برای خرید آنلاین محصولات تازه، اپلیکیشن زبیلو را نصب کن:\n{link}",
+    ));
+    $notice = 'تنظیمات پاداش دعوت از دوستان و لینک دانلود ذخیره شد.';
+  }
+
+  if (isset($_POST['zabilo_adjust_wallet_btn']) && check_admin_referer('zabilo_manage_wallet_adjust')) {
+    $target_phone = zabilo_normalize_iran_phone(wp_unslash((string) ($_POST['target_phone'] ?? '')));
+    $target_user_id = absint($_POST['target_user_id'] ?? 0);
+    $op = sanitize_key((string) ($_POST['wallet_op'] ?? 'credit'));
+    $amount = max(0, (int) ($_POST['wallet_amount'] ?? 0));
+    $reason = sanitize_text_field(wp_unslash((string) ($_POST['wallet_reason'] ?? '')));
+
+    $user = null;
+    if ($target_user_id > 0) {
+      $user = get_userdata($target_user_id);
+    } elseif ($target_phone !== '') {
+      $user = zabilo_find_or_create_customer_by_phone($target_phone);
+    }
+
+    if (!($user instanceof WP_User)) {
+      $err = 'کاربر مورد نظر یافت نشد. شماره موبایل معتبر یا کاربر را انتخاب کنید.';
+    } elseif ($amount <= 0) {
+      $err = 'مبلغ باید بیشتر از صفر باشد.';
+    } elseif ($op === 'debit') {
+      $res = zabilo_debit_user_wallet($user->ID, $amount, $reason ?: 'کسر از کیف پول توسط مدیریت');
+      if (is_wp_error($res)) {
+        $err = $res->get_error_message();
+      } else {
+        $notice = 'مبلغ ' . number_format($amount) . ' تومان از کیف پول کاربر کسر شد.';
+      }
+    } else {
+      zabilo_credit_user_wallet($user->ID, $amount, $reason ?: 'پاداش هدیه مدیریت زبیلو', 'admin');
+      $notice = 'مبلغ ' . number_format($amount) . ' تومان به کیف پول کاربر اضافه شد.';
+    }
+  }
+
+  $cfg = zabilo_get_wallet_referral_settings();
+  $referrals = zabilo_get_referrals();
+  $customers = get_users(array('number' => 100, 'orderby' => 'ID', 'order' => 'DESC'));
+  $ref_status_labels = array(
+    'invited'    => 'دعوت شده (در انتظار ثبت‌نام)',
+    'registered' => 'ثبت‌نام کرده (در انتظار اولین خرید)',
+    'rewarded'   => 'اولین خرید انجام شد · پاداش واریز شد',
+  );
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>مدیریت کیف پول مشتریان و دعوت از دوستان</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+    <?php if ($err): ?>
+      <div class="notice notice-error is-dismissible"><p><?php echo esc_html($err); ?></p></div>
+    <?php endif; ?>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;margin-top:14px;">
+      <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;">
+        <h2 style="margin-top:0;">۱. تنظیمات پاداش دعوت از دوستان</h2>
+        <form method="post">
+          <?php wp_nonce_field('zabilo_manage_wallet_settings'); ?>
+          <table class="form-table">
+            <tr>
+              <th>مبلغ پاداش اولین خرید دوست (تومان)</th>
+              <td><input type="number" dir="ltr" min="0" name="reward_amount" value="<?php echo esc_attr($cfg['reward_amount']); ?>" /></td>
+            </tr>
+            <tr>
+              <th>لینک دانلود اپلیکیشن</th>
+              <td><input type="url" dir="ltr" class="regular-text" name="download_url" value="<?php echo esc_attr($cfg['download_url']); ?>" /></td>
+            </tr>
+            <tr>
+              <th>متن پیش‌فرض دعوتنامه</th>
+              <td>
+                <textarea name="invite_template" rows="3" class="large-text"><?php echo esc_textarea($cfg['invite_template']); ?></textarea>
+                <p class="description">عبارت <code>{link}</code> به‌صورت خودکار با لینک دانلود اپلیکیشن جایگزین می‌شود.</p>
+              </td>
+            </tr>
+          </table>
+          <p><button type="submit" name="zabilo_save_ref_settings" class="button button-primary">ذخیره تنظیمات دعوتنامه</button></p>
+        </form>
+      </div>
+
+      <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;">
+        <h2 style="margin-top:0;">۲. شارژ / پاداش کیف پول مشتری</h2>
+        <form method="post">
+          <?php wp_nonce_field('zabilo_manage_wallet_adjust'); ?>
+          <table class="form-table">
+            <tr>
+              <th>انتخاب مشتری</th>
+              <td>
+                <select name="target_user_id" style="width:100%;max-width:300px;">
+                  <option value="0">— بر اساس شماره موبایل زیر —</option>
+                  <?php foreach ($customers as $cu): ?>
+                    <?php $cphone = get_user_meta($cu->ID, 'billing_phone', true); ?>
+                    <option value="<?php echo (int) $cu->ID; ?>">
+                      <?php echo esc_html($cu->display_name . ($cphone ? ' (' . $cphone . ')' : '') . ' — موجودی: ' . number_format(zabilo_get_user_wallet_balance($cu->ID)) . ' ت'); ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+              </td>
+            </tr>
+            <tr>
+              <th>یا شماره موبایل مشتری</th>
+              <td><input type="text" dir="ltr" class="regular-text" name="target_phone" placeholder="09123456789" /></td>
+            </tr>
+            <tr>
+              <th>نوع عملیات و مبلغ (تومان)</th>
+              <td style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select name="wallet_op">
+                  <option value="credit">افزایش موجودی / پاداش (+)</option>
+                  <option value="debit">کسر از موجودی (-)</option>
+                </select>
+                <input type="number" dir="ltr" min="1000" required name="wallet_amount" placeholder="50000" style="width:140px;" />
+              </td>
+            </tr>
+            <tr>
+              <th>علت / عنوان پاداش (نمایش برای کاربر)</th>
+              <td><input type="text" class="regular-text" name="wallet_reason" placeholder="مثلاً هدیه وفاداری / پاداش مناسبتی" /></td>
+            </tr>
+          </table>
+          <p><button type="submit" name="zabilo_adjust_wallet_btn" class="button button-primary">اعمال تغییر در کیف پول مشتری</button></p>
+        </form>
+      </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">موجودی کیف پول مشتریان</h2>
+      <table class="widefat fixed striped">
+        <thead>
+          <tr>
+            <th>نام مشتری</th>
+            <th>شماره موبایل</th>
+            <th>موجودی فعلی</th>
+            <th>آخرین تراکنش</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php
+          $wallet_rows = 0;
+          foreach ($customers as $cu):
+            $bal = zabilo_get_user_wallet_balance($cu->ID);
+            $txs = zabilo_get_user_wallet_transactions($cu->ID);
+            if ($bal <= 0 && empty($txs)) continue;
+            $wallet_rows++;
+            $cphone = get_user_meta($cu->ID, 'billing_phone', true);
+            $last_tx = $txs[0] ?? null;
+          ?>
+            <tr>
+              <td><strong><?php echo esc_html($cu->display_name); ?></strong></td>
+              <td><code dir="ltr"><?php echo esc_html($cphone ?: '—'); ?></code></td>
+              <td><strong><?php echo esc_html(number_format($bal)); ?> تومان</strong></td>
+              <td>
+                <?php if ($last_tx): ?>
+                  <?php echo esc_html(($last_tx['type'] === 'debit' ? '- ' : '+ ') . number_format((int) $last_tx['amount']) . ' تومان — ' . ($last_tx['reason'] ?? '')); ?>
+                <?php else: ?>
+                  —
+                <?php endif; ?>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+          <?php if ($wallet_rows === 0): ?>
+            <tr><td colspan="4" style="color:#646970;">هنوز کیف پول هیچ کاربری دارای موجودی یا تراکنش نیست.</td></tr>
+          <?php endif; ?>
+        </tbody>
+      </table>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">فهرست دعوت‌های ثبت‌شده دوستان (<?php echo (int) count($referrals); ?>)</h2>
+      <?php if (empty($referrals)): ?>
+        <p style="margin:0;color:#646970;">هنوز دعوتی از طریق اپلیکیشن ثبت نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th>دعوت‌کننده</th>
+              <th>شماره دوست دعوت‌شده</th>
+              <th>وضعیت</th>
+              <th>پاداش (تومان)</th>
+              <th>تاریخ</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($referrals as $r): ?>
+              <tr>
+                <td><code dir="ltr"><?php echo esc_html($r['referrerPhone'] ?? ''); ?></code></td>
+                <td><code dir="ltr"><?php echo esc_html($r['friendPhone'] ?? ''); ?></code></td>
+                <td><strong><?php echo esc_html($ref_status_labels[$r['status'] ?? 'invited'] ?? 'دعوت شده'); ?></strong></td>
+                <td><?php echo esc_html(number_format((int) ($r['rewardAmount'] ?? 0))); ?> تومان</td>
+                <td dir="ltr"><?php echo esc_html($r['createdAt'] ?? ''); ?></td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+  </div>
+  <?php
+}
+
 function zabilo_render_admin_page() {
   if (!current_user_can('manage_options')) {
     return;
@@ -1565,6 +2641,10 @@ function zabilo_render_admin_page() {
     foreach ($banners_raw as $idx => $b) {
       $title = sanitize_text_field($b['title'] ?? '');
       if (!$title) continue;
+      $link_type = sanitize_key($b['linkType'] ?? 'category');
+      if (!in_array($link_type, array('category', 'product', 'url'), true)) {
+        $link_type = 'category';
+      }
       $clean_banners[] = array(
         'id'               => 'b' . ($idx + 1),
         'title'            => $title,
@@ -1572,7 +2652,10 @@ function zabilo_render_admin_page() {
         'subtitle'         => sanitize_text_field($b['subtitle'] ?? ''),
         'ctaText'          => sanitize_text_field($b['ctaText'] ?? 'مشاهده'),
         'imageUrl'         => esc_url_raw($b['imageUrl'] ?? ''),
+        'linkType'         => $link_type,
         'targetCategoryId' => sanitize_text_field($b['targetCategoryId'] ?? ''),
+        'targetProductId'  => absint($b['targetProductId'] ?? 0),
+        'targetUrl'        => esc_url_raw($b['targetUrl'] ?? '', array('http', 'https')),
       );
     }
 
@@ -1622,12 +2705,15 @@ function zabilo_render_admin_page() {
   zabilo_get_signing_secret();
   $s = zabilo_get_settings();
   $requests = get_option(ZABILO_REQUESTS_OPTION, array());
+  $wc_product_list = function_exists('wc_get_products')
+    ? wc_get_products(array('status' => 'publish', 'limit' => 80, 'orderby' => 'title', 'order' => 'ASC'))
+    : array();
   ?>
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۵.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، همگام‌سازی سفارش‌ها و آدرس‌ها، درخواست‌های محصول و کدهای پیامکی فراز اس‌ام‌اس).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۶.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل، سفارش‌ها، آدرس‌ها، بنرهای تمام‌عرض لینک‌دار، تیکت پشتیبانی، سوالات متداول، کیف پول و پاداش دعوت از دوستان).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -1674,7 +2760,7 @@ function zabilo_render_admin_page() {
       </div>
 
       <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
-        <h2>۲. مدیریت بنرهای صفحه اصلی و تنظیمات عمومی اپلیکیشن</h2>
+        <h2>۲. مدیریت بنرهای تمام‌عرض صفحه اصلی و تنظیمات عمومی اپلیکیشن</h2>
         <table class="form-table" style="margin-bottom:14px;">
           <tr>
             <th>عنوان بنر ارسال سریع (صفحه دسته‌بندی‌ها)</th>
@@ -1691,25 +2777,50 @@ function zabilo_render_admin_page() {
         </table>
         <div id="zabilo-banners-wrap">
           <?php foreach ($s['banners'] as $i => $b): ?>
+            <?php
+              $b_link_type = (string) ($b['linkType'] ?? 'category');
+              $b_pid = (int) ($b['targetProductId'] ?? 0);
+              $b_url = (string) ($b['targetUrl'] ?? '');
+            ?>
             <div class="zabilo-banner-row" style="border:1px solid #e5e7eb;padding:12px;border-radius:6px;margin-bottom:10px;background:#f9fafb;">
               <p style="display:flex;justify-content:space-between;align-items:center;">
-                <strong>بنر شماره <?php echo (int) ($i + 1); ?> (نمایش زیر دسته‌بندی‌های خانه)</strong>
+                <strong>بنر شماره <?php echo (int) ($i + 1); ?> (نمایش تمام‌عرض در صفحه اصلی)</strong>
                 <button type="button" class="button zabilo-remove-banner">حذف بنر</button>
               </p>
-              <input type="text" name="banners[<?php echo (int) $i; ?>][title]" value="<?php echo esc_attr($b['title']); ?>" placeholder="عنوان بنر" style="width:22%;" />
-              <input type="text" name="banners[<?php echo (int) $i; ?>][highlight]" value="<?php echo esc_attr($b['highlight']); ?>" placeholder="متن تخفیف (مثلاً ۳۰٪ تخفیف)" style="width:20%;" />
-              <input type="text" name="banners[<?php echo (int) $i; ?>][subtitle]" value="<?php echo esc_attr($b['subtitle']); ?>" placeholder="توضیح بنر" style="width:28%;" />
-              <input type="text" name="banners[<?php echo (int) $i; ?>][ctaText]" value="<?php echo esc_attr($b['ctaText'] ?? 'مشاهده'); ?>" placeholder="متن دکمه" style="width:12%;" />
-              <input type="text" dir="ltr" name="banners[<?php echo (int) $i; ?>][targetCategoryId]" value="<?php echo esc_attr($b['targetCategoryId'] ?? ''); ?>" placeholder="اسلاگ دسته مقصد" style="width:15%;" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <input type="text" name="banners[<?php echo (int) $i; ?>][title]" value="<?php echo esc_attr($b['title']); ?>" placeholder="عنوان بنر" style="flex:1;min-width:150px;" />
+                <input type="text" name="banners[<?php echo (int) $i; ?>][highlight]" value="<?php echo esc_attr($b['highlight']); ?>" placeholder="متن تخفیف (مثلاً ۳۰٪ تخفیف)" style="flex:1;min-width:130px;" />
+                <input type="text" name="banners[<?php echo (int) $i; ?>][subtitle]" value="<?php echo esc_attr($b['subtitle']); ?>" placeholder="توضیح بنر" style="flex:2;min-width:180px;" />
+                <input type="text" name="banners[<?php echo (int) $i; ?>][ctaText]" value="<?php echo esc_attr($b['ctaText'] ?? 'مشاهده'); ?>" placeholder="متن دکمه" style="width:120px;" />
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                <label><strong>نوع لینک دکمه:</strong>
+                  <select name="banners[<?php echo (int) $i; ?>][linkType]">
+                    <option value="category" <?php selected($b_link_type, 'category'); ?>>لینک به دسته‌بندی</option>
+                    <option value="product" <?php selected($b_link_type, 'product'); ?>>لینک به محصول</option>
+                    <option value="url" <?php selected($b_link_type, 'url'); ?>>لینک دلخواه (URL)</option>
+                  </select>
+                </label>
+                <input type="text" dir="ltr" name="banners[<?php echo (int) $i; ?>][targetCategoryId]" value="<?php echo esc_attr($b['targetCategoryId'] ?? ''); ?>" placeholder="اسلاگ دسته (مثلاً dairy)" style="width:160px;" />
+                <select name="banners[<?php echo (int) $i; ?>][targetProductId]" style="max-width:220px;">
+                  <option value="0">— انتخاب محصول —</option>
+                  <?php foreach ($wc_product_list as $prod_obj): ?>
+                    <option value="<?php echo (int) $prod_obj->get_id(); ?>" <?php selected($b_pid, (int) $prod_obj->get_id()); ?>>
+                      <?php echo esc_html($prod_obj->get_name() . ' (#' . $prod_obj->get_id() . ')'); ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+                <input type="url" dir="ltr" name="banners[<?php echo (int) $i; ?>][targetUrl]" value="<?php echo esc_attr($b_url); ?>" placeholder="لینک دلخواه https://..." style="flex:1;min-width:200px;" />
+              </div>
               <div style="margin-top:8px;">
-                <input type="url" dir="ltr" class="zabilo-img-input" name="banners[<?php echo (int) $i; ?>][imageUrl]" value="<?php echo esc_attr($b['imageUrl'] ?? ''); ?>" placeholder="لینک تصویر بنر (URL)" style="width:70%;" />
+                <input type="url" dir="ltr" class="zabilo-img-input" name="banners[<?php echo (int) $i; ?>][imageUrl]" value="<?php echo esc_attr($b['imageUrl'] ?? ''); ?>" placeholder="لینک تصویر بنر تمام‌عرض (URL)" style="width:70%;" />
                 <button type="button" class="button zabilo-pick-media">انتخاب از رسانه</button>
               </div>
             </div>
           <?php endforeach; ?>
         </div>
         <button type="button" id="zabilo-add-banner" class="button">+ افزودن بنر جدید</button>
-        <p class="description" style="margin-top:8px;">بنرها بلافاصله پس از ذخیره زیر بخش دسته‌بندی‌های صفحه اصلی اپلیکیشن نمایش داده می‌شوند.</p>
+        <p class="description" style="margin-top:8px;">تصویر بنر تمام فضای بنر را می‌پوشاند و دکمه آن بر اساس انتخاب شما به محصول، دسته‌بندی یا لینک دلخواه هدایت می‌شود.</p>
       </div>
 
       <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
@@ -1763,11 +2874,16 @@ function zabilo_render_admin_page() {
     </form>
 
     <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin-top:20px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;flex-wrap:wrap;">
         <h2 style="margin:0;">درخواست‌های محصول مشتریان</h2>
-        <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-product-requests')); ?>">
-          مدیریت کامل درخواست‌ها (<?php echo is_array($requests) ? (int) count($requests) : 0; ?>)
-        </a>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-product-requests')); ?>">
+            درخواست‌های محصول (<?php echo is_array($requests) ? (int) count($requests) : 0; ?>)
+          </a>
+          <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-faqs')); ?>">سوالات متداول</a>
+          <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-support-tickets')); ?>">تیکت‌های پشتیبانی</a>
+          <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-wallet-referrals')); ?>">کیف پول و دعوت دوستان</a>
+        </div>
       </div>
       <?php if (!empty($requests) && is_array($requests)): ?>
         <ul style="margin:8px 0 0 0;">
@@ -1804,13 +2920,18 @@ function zabilo_render_admin_page() {
         var html = '<div class="zabilo-banner-row" style="border:1px solid #e5e7eb;padding:12px;border-radius:6px;margin-bottom:10px;background:#f9fafb;">' +
           '<p style="display:flex;justify-content:space-between;align-items:center;"><strong>بنر جدید ' + (idx + 1) + '</strong>' +
           '<button type="button" class="button zabilo-remove-banner">حذف بنر</button></p>' +
-          '<input type="text" name="banners[' + idx + '][title]" value="" placeholder="عنوان بنر" style="width:22%;" /> ' +
-          '<input type="text" name="banners[' + idx + '][highlight]" value="" placeholder="متن تخفیف" style="width:20%;" /> ' +
-          '<input type="text" name="banners[' + idx + '][subtitle]" value="" placeholder="توضیح بنر" style="width:28%;" /> ' +
-          '<input type="text" name="banners[' + idx + '][ctaText]" value="مشاهده" placeholder="متن دکمه" style="width:12%;" /> ' +
-          '<input type="text" dir="ltr" name="banners[' + idx + '][targetCategoryId]" value="" placeholder="اسلاگ دسته مقصد" style="width:15%;" />' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
+          '<input type="text" name="banners[' + idx + '][title]" value="" placeholder="عنوان بنر" style="flex:1;min-width:150px;" />' +
+          '<input type="text" name="banners[' + idx + '][highlight]" value="" placeholder="متن تخفیف" style="flex:1;min-width:130px;" />' +
+          '<input type="text" name="banners[' + idx + '][subtitle]" value="" placeholder="توضیح بنر" style="flex:2;min-width:180px;" />' +
+          '<input type="text" name="banners[' + idx + '][ctaText]" value="مشاهده" placeholder="متن دکمه" style="width:120px;" /></div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">' +
+          '<select name="banners[' + idx + '][linkType]"><option value="category">لینک به دسته‌بندی</option><option value="product">لینک به محصول</option><option value="url">لینک دلخواه (URL)</option></select>' +
+          '<input type="text" dir="ltr" name="banners[' + idx + '][targetCategoryId]" value="" placeholder="اسلاگ دسته مقصد" style="width:160px;" />' +
+          '<input type="number" dir="ltr" name="banners[' + idx + '][targetProductId]" value="0" placeholder="شناسه محصول" style="width:120px;" />' +
+          '<input type="url" dir="ltr" name="banners[' + idx + '][targetUrl]" value="" placeholder="لینک دلخواه https://..." style="flex:1;min-width:200px;" /></div>' +
           '<div style="margin-top:8px;">' +
-          '<input type="url" dir="ltr" class="zabilo-img-input" name="banners[' + idx + '][imageUrl]" value="" placeholder="لینک تصویر بنر (URL)" style="width:70%;" /> ' +
+          '<input type="url" dir="ltr" class="zabilo-img-input" name="banners[' + idx + '][imageUrl]" value="" placeholder="لینک تصویر بنر تمام‌عرض (URL)" style="width:70%;" /> ' +
           '<button type="button" class="button zabilo-pick-media">انتخاب از رسانه</button></div></div>';
         $('#zabilo-banners-wrap').append(html);
       });
