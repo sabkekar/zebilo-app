@@ -12,6 +12,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
   toPersianDigits,
@@ -26,6 +27,7 @@ interface SearchViewProps {
   categories: AppCategory[];
   initialQuery?: string;
   initialCategoryId?: string;
+  userPhone?: string;
   cartQuantities: Record<number, number>;
   favoriteIds: Set<number>;
   cartUnits: number;
@@ -43,6 +45,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   categories,
   initialQuery = '',
   initialCategoryId,
+  userPhone,
   cartQuantities,
   favoriteIds,
   cartUnits,
@@ -60,7 +63,16 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [onlyDiscounted, setOnlyDiscounted] = useState(false);
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [requestText, setRequestText] = useState('');
-  const [requestStatus, setRequestStatus] = useState<string>('');
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
+  const [requestResult, setRequestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
+    useVoiceSearch((spokenText) => {
+      setQuery(spokenText);
+    });
 
   const suggestedQueries = useMemo(() => {
     const terms: string[] = [];
@@ -118,13 +130,32 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!requestText.trim()) return;
+    const cleanText = requestText.trim();
+    if (cleanText.length < 2) {
+      setRequestResult({
+        ok: false,
+        text: 'لطفاً نام محصول درخواستی را با حداقل ۲ حرف وارد کنید.',
+      });
+      return;
+    }
+    setIsSubmittingRequest(true);
+    setRequestResult(null);
     try {
-      const data = await submitProductRequest(requestText.trim());
-      setRequestStatus(data.message || 'درخواست شما با موفقیت ثبت شد.');
-      setRequestText('');
+      const data = await submitProductRequest(cleanText, userPhone);
+      setRequestResult({
+        ok: data.ok,
+        text: data.message,
+      });
+      if (data.ok) {
+        setRequestText('');
+      }
     } catch {
-      setRequestStatus('درخواست شما ثبت شد.');
+      setRequestResult({
+        ok: false,
+        text: 'ثبت درخواست محصول ناموفق بود. لطفاً اتصال اینترنت خود را بررسی کنید.',
+      });
+    } finally {
+      setIsSubmittingRequest(false);
     }
   };
 
@@ -174,11 +205,57 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           )}
-          <span className="w-8 h-8 flex items-center justify-center text-[#0F7B33]">
+          <button
+            type="button"
+            onClick={() => (isListening ? stopListening() : startListening())}
+            aria-label={isListening ? 'توقف جستجوی صوتی' : 'جستجوی صوتی'}
+            aria-pressed={isListening}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition ${
+              isListening
+                ? 'bg-[#0F7B33] text-white animate-pulse'
+                : 'text-[#0F7B33] hover:bg-[#EFF7F1]'
+            }`}
+          >
             <Mic className="w-4 h-4" />
-          </span>
+          </button>
         </div>
       </div>
+
+      {isListening && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#EBF7EE] border border-[#CBE5D2] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-[#0F7B33]"
+        >
+          <div className="flex items-center gap-2">
+            <Mic className="w-4 h-4 animate-pulse shrink-0" />
+            <span>در حال شنیدن صدای شما... نام محصول را بگویید</span>
+          </div>
+          <button
+            type="button"
+            onClick={stopListening}
+            className="text-[11px] px-2.5 py-1 rounded-lg bg-white border border-[#CBE5D2]"
+          >
+            توقف
+          </button>
+        </div>
+      )}
+
+      {voiceError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-800"
+        >
+          <span>{voiceError}</span>
+          <button
+            type="button"
+            onClick={clearVoiceError}
+            aria-label="بستن پیام خطای صوتی"
+            className="text-amber-600 hover:text-amber-900 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Suggested Searches + Active Category Filter */}
       {(suggestedQueries.length > 0 || selectedCategory) && (
@@ -419,7 +496,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           type="button"
           onClick={() => {
             setRequestText(query);
-            setRequestStatus('');
+            setRequestResult(null);
             setShowRequestModal(true);
           }}
           className="px-4 py-2.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] whitespace-nowrap shrink-0"
@@ -429,7 +506,12 @@ export const SearchView: React.FC<SearchViewProps> = ({
       </div>
 
       {showRequestModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="درخواست افزودن محصول"
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-extrabold text-slate-900">
@@ -437,6 +519,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               </h3>
               <button
                 type="button"
+                aria-label="بستن پنجره درخواست محصول"
                 onClick={() => setShowRequestModal(false)}
                 className="text-slate-400 hover:text-slate-700"
               >
@@ -444,21 +527,38 @@ export const SearchView: React.FC<SearchViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleRequestSubmit} className="space-y-3">
+              <label htmlFor="product-request-input" className="sr-only">
+                نام محصول درخواستی
+              </label>
               <input
+                id="product-request-input"
                 type="text"
                 value={requestText}
-                onChange={(e) => setRequestText(e.target.value)}
+                onChange={(e) => {
+                  setRequestText(e.target.value);
+                  if (requestResult) setRequestResult(null);
+                }}
                 placeholder="نام محصول مورد نظر را بنویسید"
                 className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:outline-none focus:border-[#0F7B33]"
               />
-              {requestStatus && (
-                <p className="text-xs text-[#0F7B33] font-medium">{requestStatus}</p>
+              {requestResult && (
+                <p
+                  role="status"
+                  className={`text-xs font-semibold rounded-xl px-3 py-2 border ${
+                    requestResult.ok
+                      ? 'bg-[#EFF7F1] text-[#0F7B33] border-[#CBE5D2]'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  {requestResult.text}
+                </p>
               )}
               <button
                 type="submit"
-                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold"
+                disabled={isSubmittingRequest}
+                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] disabled:opacity-60 transition"
               >
-                ارسال درخواست به تیم تامین
+                {isSubmittingRequest ? 'در حال ارسال درخواست...' : 'ارسال درخواست به تیم تامین'}
               </button>
             </form>
           </div>

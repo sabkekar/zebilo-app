@@ -10,7 +10,9 @@ import {
   Search,
   ShoppingBasket,
   Star,
+  X,
 } from 'lucide-react';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
   toPersianDigits,
@@ -78,6 +80,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [searchInput, setSearchInput] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [bannerImgFailed, setBannerImgFailed] = useState(false);
+
+  const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
+    useVoiceSearch((spokenText) => {
+      setSearchInput(spokenText);
+      onOpenSearch(spokenText);
+    });
 
   const firstName = userName.split(' ')[0] || 'کاربر';
 
@@ -171,13 +179,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onOpenSearch(searchInput.trim())}
-            aria-label="باز کردن صفحه جستجو"
-            className="absolute left-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center text-[#0F7B33] hover:bg-[#EFF7F1]"
+            onClick={() => (isListening ? stopListening() : startListening())}
+            aria-label={isListening ? 'توقف جستجوی صوتی' : 'جستجوی صوتی'}
+            aria-pressed={isListening}
+            className={`absolute left-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center transition ${
+              isListening
+                ? 'bg-[#0F7B33] text-white animate-pulse'
+                : 'text-[#0F7B33] hover:bg-[#EFF7F1]'
+            }`}
           >
             <Mic className="w-5 h-5" />
           </button>
         </form>
+
+        {isListening && (
+          <div
+            role="status"
+            className="rounded-xl bg-[#EBF7EE] border border-[#CBE5D2] px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold text-[#0F7B33]"
+          >
+            <div className="flex items-center gap-2">
+              <Mic className="w-3.5 h-3.5 animate-pulse shrink-0" />
+              <span>در حال شنیدن صدای شما...</span>
+            </div>
+            <button
+              type="button"
+              onClick={stopListening}
+              className="text-[11px] px-2 py-0.5 rounded-lg bg-white border border-[#CBE5D2]"
+            >
+              توقف
+            </button>
+          </div>
+        )}
+
+        {voiceError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-800"
+          >
+            <span>{voiceError}</span>
+            <button
+              type="button"
+              onClick={clearVoiceError}
+              aria-label="بستن پیام خطای صوتی"
+              className="text-amber-600 hover:text-amber-900 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Horizontal Category Strip */}

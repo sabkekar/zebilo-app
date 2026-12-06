@@ -87,11 +87,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Telephony;
+import android.speech.RecognizerIntent;
 import android.telephony.SmsMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -104,12 +106,16 @@ import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.auth.api.phone.SmsRetriever;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Status;
+import java.util.ArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_SMS_PERMISSION = 4101;
     private static final int REQ_LOCATION_PERMISSION = 4102;
+    private static final String AUTH_PREFS_NAME = "zabilo_secure_auth";
+    private static final String AUTH_SESSION_KEY = "session_v1";
     private static final Pattern OTP_PATTERN = Pattern.compile("(?<!\\\\d)(\\\\d{6})(?!\\\\d)");
 
     private BroadcastReceiver directSmsReceiver;
@@ -124,6 +130,23 @@ public class MainActivity extends BridgeActivity {
                 if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
                     String message = result.getData().getStringExtra(SmsRetriever.EXTRA_SMS_MESSAGE);
                     dispatchOtpFromText(message);
+                }
+            }
+        );
+
+    private final ActivityResultLauncher<Intent> voiceSearchLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                    ArrayList<String> matches =
+                        result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                    String spoken = (matches != null && !matches.isEmpty() && matches.get(0) != null)
+                        ? matches.get(0).trim()
+                        : "";
+                    dispatchVoiceResult(spoken, "");
+                } else {
+                    dispatchVoiceResult("", "cancelled");
                 }
             }
         );
@@ -143,6 +166,7 @@ public class MainActivity extends BridgeActivity {
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeBridge(), "ZabiloNativeSms");
+            this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeStorageBridge(), "ZabiloNativeStorage");
         }
     }
 
@@ -304,6 +328,61 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void launchVoiceSearch() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR");
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fa-IR");
+                intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "نام محصول مورد نظر را بگویید...");
+                voiceSearchLauncher.launch(intent);
+            } catch (Exception e) {
+                dispatchVoiceResult("", "unavailable");
+            }
+        });
+    }
+
+    private void launchNativeShare(String title, String text, String url) {
+        runOnUiThread(() -> {
+            try {
+                StringBuilder body = new StringBuilder();
+                if (text != null && !text.trim().isEmpty()) {
+                    body.append(text.trim());
+                }
+                if (url != null && !url.trim().isEmpty()) {
+                    if (body.length() > 0) body.append("\\n");
+                    body.append(url.trim());
+                }
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType("text/plain");
+                if (title != null && !title.trim().isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+                }
+                sendIntent.putExtra(Intent.EXTRA_TEXT, body.toString());
+                Intent chooser = Intent.createChooser(sendIntent, "اشتراک‌گذاری با دوستان");
+                startActivity(chooser);
+            } catch (Exception ignored) {
+                // Handled by JS fallback modal if native chooser unavailable
+            }
+        });
+    }
+
+    private void dispatchVoiceResult(String text, String error) {
+        if (this.bridge == null || this.bridge.getWebView() == null) {
+            return;
+        }
+        WebView webView = this.bridge.getWebView();
+        String quotedText = JSONObject.quote(text != null ? text : "");
+        String quotedError = JSONObject.quote(error != null ? error : "");
+        String js = "window.dispatchEvent(new CustomEvent('zabilo-voice-search',{detail:{text:"
+            + quotedText
+            + ",error:"
+            + quotedError
+            + "}}));";
+        webView.post(() -> webView.evaluateJavascript(js, null));
+    }
+
     private void dispatchOtpFromText(String rawText) {
         String code = extractOtpCode(rawText);
         if (code.length() != 6 || !code.matches("\\\\d{6}")) {
@@ -313,9 +392,9 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         WebView webView = this.bridge.getWebView();
-        String js = "window.dispatchEvent(new CustomEvent('zabilo-sms-otp',{detail:{code:'"
-            + code
-            + "'}}));";
+        String js = "window.dispatchEvent(new CustomEvent('zabilo-sms-otp',{detail:{code:"
+            + JSONObject.quote(code)
+            + "}}));";
         webView.post(() -> webView.evaluateJavascript(js, null));
     }
 
@@ -339,6 +418,28 @@ public class MainActivity extends BridgeActivity {
         return "";
     }
 
+    private final class ZabiloNativeStorageBridge {
+        @JavascriptInterface
+        public boolean saveAuthSession(String json) {
+            if (json == null || json.isEmpty()) return false;
+            SharedPreferences prefs = getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.edit().putString(AUTH_SESSION_KEY, json).commit();
+        }
+
+        @JavascriptInterface
+        public String loadAuthSession() {
+            SharedPreferences prefs = getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE);
+            String val = prefs.getString(AUTH_SESSION_KEY, "");
+            return val != null ? val : "";
+        }
+
+        @JavascriptInterface
+        public boolean clearAuthSession() {
+            SharedPreferences prefs = getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.edit().remove(AUTH_SESSION_KEY).commit();
+        }
+    }
+
     private final class ZabiloNativeBridge {
         @JavascriptInterface
         public void startListening() {
@@ -354,9 +455,23 @@ public class MainActivity extends BridgeActivity {
         public void requestLocationPermission() {
             requestLocationPermissions();
         }
+
+        @JavascriptInterface
+        public void startVoiceSearch() {
+            launchVoiceSearch();
+        }
+
+        @JavascriptInterface
+        public boolean shareText(String title, String text, String url) {
+            if ((text == null || text.trim().isEmpty()) && (url == null || url.trim().isEmpty())) {
+                return false;
+            }
+            launchNativeShare(title, text, url);
+            return true;
+        }
     }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with SMS OTP autofill, location permission helper, and status bar contrast.');
+console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, and status bar contrast.');

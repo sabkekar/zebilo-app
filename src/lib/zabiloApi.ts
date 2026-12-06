@@ -89,17 +89,36 @@ export interface CustomerProfile {
   phone: string;
   email?: string;
   avatar?: string;
+  addresses?: DeliveryAddress[];
 }
 
 // Session Bearer token lives strictly in memory on web and in Android private SharedPreferences inside Capacitor APK
 let inMemorySessionToken = '';
 let inMemoryCustomer: CustomerProfile | null = null;
+let backendAuthenticatedState: boolean | null = null;
+let pendingBackendSessionCheck: Promise<boolean> | null = null;
 const NATIVE_AUTH_PREFS_KEY = 'zabilo_native_auth_v1';
 
 interface CapacitorPreferencesPlugin {
   get: (opts: { key: string }) => Promise<{ value: string | null }>;
   set: (opts: { key: string; value: string }) => Promise<void>;
   remove: (opts: { key: string }) => Promise<void>;
+}
+
+interface NativeStorageBridge {
+  saveAuthSession?: (json: string) => boolean;
+  loadAuthSession?: () => string;
+  clearAuthSession?: () => boolean;
+}
+
+function getNativeStorageBridge(): NativeStorageBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (
+    window as unknown as {
+      ZabiloNativeStorage?: NativeStorageBridge;
+    }
+  ).ZabiloNativeStorage;
+  return bridge ?? null;
 }
 
 function getNativePreferences(): CapacitorPreferencesPlugin | null {
@@ -112,16 +131,37 @@ function getNativePreferences(): CapacitorPreferencesPlugin | null {
   return prefs ?? null;
 }
 
+function buildWpCustomerHeaders(
+  token: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  return {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+    'X-Zabilo-Token': token,
+    ...extra,
+  };
+}
+
 async function saveNativeSession(token: string, customer: CustomerProfile): Promise<void> {
+  if (!token) return;
+  const serialized = JSON.stringify({ token, customer });
+  const nativeStorage = getNativeStorageBridge();
+  try {
+    nativeStorage?.saveAuthSession?.(serialized);
+  } catch {
+    // Non-fatal
+  }
+
   const prefs = getNativePreferences();
-  if (!prefs || !token) return;
+  if (!prefs) return;
   try {
     await prefs.set({
       key: NATIVE_AUTH_PREFS_KEY,
-      value: JSON.stringify({ token, customer }),
+      value: serialized,
     });
   } catch {
-    // Non-fatal if native Preferences unavailable
+    // Non-fatal if native Preferences plugin absent
   }
 }
 
@@ -129,6 +169,24 @@ async function loadNativeSession(): Promise<{
   token: string;
   customer: CustomerProfile;
 } | null> {
+  const nativeStorage = getNativeStorageBridge();
+  if (nativeStorage?.loadAuthSession) {
+    try {
+      const raw = nativeStorage.loadAuthSession();
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          token?: string;
+          customer?: CustomerProfile;
+        };
+        if (parsed.token && parsed.customer?.phone) {
+          return { token: parsed.token, customer: parsed.customer };
+        }
+      }
+    } catch {
+      // Fall through to Capacitor Preferences
+    }
+  }
+
   const prefs = getNativePreferences();
   if (!prefs) return null;
   try {
@@ -139,6 +197,11 @@ async function loadNativeSession(): Promise<{
       customer?: CustomerProfile;
     };
     if (parsed.token && parsed.customer?.phone) {
+      try {
+        nativeStorage?.saveAuthSession?.(res.value);
+      } catch {
+        // Ignore backfill error
+      }
       return { token: parsed.token, customer: parsed.customer };
     }
   } catch {
@@ -148,6 +211,12 @@ async function loadNativeSession(): Promise<{
 }
 
 async function clearNativeSession(): Promise<void> {
+  const nativeStorage = getNativeStorageBridge();
+  try {
+    nativeStorage?.clearAuthSession?.();
+  } catch {
+    // Ignore
+  }
   const prefs = getNativePreferences();
   if (!prefs) return;
   try {
@@ -155,6 +224,17 @@ async function clearNativeSession(): Promise<void> {
   } catch {
     // Ignore cleanup error
   }
+}
+
+async function ensureNativeTokenLoaded(): Promise<string> {
+  if (inMemorySessionToken) return inMemorySessionToken;
+  const restored = await loadNativeSession();
+  if (restored) {
+    inMemorySessionToken = restored.token;
+    inMemoryCustomer = restored.customer;
+    return restored.token;
+  }
+  return '';
 }
 
 export function isNativeCapacitorRuntime(): boolean {
@@ -217,34 +297,48 @@ export async function getSessionStatus(): Promise<{
         credentials: 'include',
       });
       if (res.ok) {
-        return (await res.json()) as {
+        const data = (await res.json()) as {
           authenticated: boolean;
           customer?: Partial<CustomerProfile>;
         };
+        backendAuthenticatedState = Boolean(data.authenticated);
+        return data;
       }
     } catch {
+      backendAuthenticatedState = false;
       return { authenticated: false };
     }
+    backendAuthenticatedState = false;
     return { authenticated: false };
   }
 
-  if (!inMemorySessionToken || !inMemoryCustomer?.phone) {
-    const restored = await loadNativeSession();
-    if (restored) {
-      inMemorySessionToken = restored.token;
-      inMemoryCustomer = restored.customer;
-    }
-  }
+  const restoredToken = await ensureNativeTokenLoaded();
 
   return {
-    authenticated: Boolean(inMemorySessionToken && inMemoryCustomer?.phone),
+    authenticated: Boolean(restoredToken && inMemoryCustomer?.phone),
     customer: inMemoryCustomer ?? undefined,
   };
+}
+
+async function isBackendSessionAuthenticated(): Promise<boolean> {
+  if (backendAuthenticatedState !== null) {
+    return backendAuthenticatedState;
+  }
+  if (!pendingBackendSessionCheck) {
+    pendingBackendSessionCheck = getSessionStatus()
+      .then((s) => Boolean(s.authenticated))
+      .catch(() => false)
+      .finally(() => {
+        pendingBackendSessionCheck = null;
+      });
+  }
+  return pendingBackendSessionCheck;
 }
 
 export async function logoutSession(): Promise<void> {
   inMemorySessionToken = '';
   inMemoryCustomer = null;
+  backendAuthenticatedState = false;
   await clearNativeSession();
   if (await hasBackendServer()) {
     try {
@@ -453,6 +547,9 @@ export async function verifyOtpCode(
         message?: string;
         customer?: Partial<CustomerProfile>;
       };
+      if (res.ok && data.ok) {
+        backendAuthenticatedState = true;
+      }
       return {
         ok: Boolean(res.ok && data.ok),
         message: data.message,
@@ -499,6 +596,9 @@ export async function verifyOtpCode(
         phone: data.customer?.phone || normalized,
         email: data.customer?.email || '',
         avatar: data.customer?.avatar || '',
+        addresses: Array.isArray(data.customer?.addresses)
+          ? data.customer.addresses
+          : undefined,
       };
       if (data.token) {
         await saveNativeSession(data.token, inMemoryCustomer);
@@ -522,11 +622,10 @@ export async function getUserProfile(): Promise<{
   customer?: Partial<CustomerProfile>;
 }> {
   if (await hasBackendServer()) {
+    if (!(await isBackendSessionAuthenticated())) {
+      return { ok: false };
+    }
     try {
-      const sess = await getSessionStatus();
-      if (!sess.authenticated) {
-        return { ok: false };
-      }
       const res = await fetch('/api/auth/profile', {
         headers: { Accept: 'application/json' },
         credentials: 'include',
@@ -541,21 +640,26 @@ export async function getUserProfile(): Promise<{
     }
   }
 
-  if (!inMemorySessionToken) {
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
     return { ok: false };
   }
 
   try {
     const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/profile`, {
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${inMemorySessionToken}`,
-      },
+      headers: buildWpCustomerHeaders(token),
     });
     if (res.status === 401) {
-      inMemorySessionToken = '';
-      inMemoryCustomer = null;
-      await clearNativeSession();
+      try {
+        const errData = (await res.json()) as { code?: string };
+        if (errData?.code === 'zabilo_invalid_token') {
+          inMemorySessionToken = '';
+          inMemoryCustomer = null;
+          await clearNativeSession();
+        }
+      } catch {
+        // Keep stored native session if 401 body wasn't JSON
+      }
       return { ok: false };
     }
     if (!res.ok) return { ok: false };
@@ -569,14 +673,140 @@ export async function getUserProfile(): Promise<{
         phone: data.customer.phone || inMemoryCustomer?.phone || '',
         email: data.customer.email ?? inMemoryCustomer?.email ?? '',
         avatar: data.customer.avatar ?? inMemoryCustomer?.avatar ?? '',
+        addresses: Array.isArray(data.customer.addresses)
+          ? data.customer.addresses
+          : inMemoryCustomer?.addresses,
       };
-      await saveNativeSession(inMemorySessionToken, inMemoryCustomer);
+      await saveNativeSession(token, inMemoryCustomer);
       return { ok: true, customer: inMemoryCustomer };
     }
     return { ok: false };
   } catch {
     return { ok: false };
   }
+}
+
+export async function getCustomerAddresses(): Promise<DeliveryAddress[]> {
+  if (await hasBackendServer()) {
+    if (!(await isBackendSessionAuthenticated())) {
+      return readStorage<DeliveryAddress[]>('zabilo_addresses_v1', []);
+    }
+    try {
+      const res = await fetch('/api/store/addresses', {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          addresses?: DeliveryAddress[];
+        };
+        if (Array.isArray(data.addresses)) {
+          return data.addresses;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  const phoneKey = inMemoryCustomer?.phone
+    ? `zabilo_addresses_${normalizeIranPhone(inMemoryCustomer.phone)}`
+    : '';
+  const localCached = phoneKey ? readStorage<DeliveryAddress[]>(phoneKey, []) : [];
+
+  if (!token) {
+    return localCached;
+  }
+
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/addresses`, {
+      headers: buildWpCustomerHeaders(token),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        addresses?: DeliveryAddress[];
+      };
+      if (data.ok && Array.isArray(data.addresses)) {
+        if (phoneKey) {
+          writeStorage(phoneKey, data.addresses);
+        }
+        return data.addresses;
+      }
+    }
+  } catch {
+    // Keep offline cached addresses on network error
+  }
+
+  return localCached;
+}
+
+export async function saveCustomerAddresses(
+  addresses: DeliveryAddress[]
+): Promise<{ ok: boolean; addresses: DeliveryAddress[] }> {
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/addresses', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ addresses }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          addresses?: DeliveryAddress[];
+        };
+        return {
+          ok: Boolean(data.ok),
+          addresses: Array.isArray(data.addresses) ? data.addresses : addresses,
+        };
+      }
+    } catch {
+      // Fall back to direct/local below
+    }
+  }
+
+  const phoneKey = inMemoryCustomer?.phone
+    ? `zabilo_addresses_${normalizeIranPhone(inMemoryCustomer.phone)}`
+    : '';
+  if (phoneKey) {
+    writeStorage(phoneKey, addresses);
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
+    return { ok: true, addresses };
+  }
+
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/addresses`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ addresses }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        addresses?: DeliveryAddress[];
+      };
+      const cleanList = Array.isArray(data.addresses) ? data.addresses : addresses;
+      if (phoneKey) {
+        writeStorage(phoneKey, cleanList);
+      }
+      return { ok: Boolean(data.ok), addresses: cleanList };
+    }
+  } catch {
+    // Kept locally on transient offline error
+  }
+
+  return { ok: true, addresses };
 }
 
 export async function updateUserProfile(payload: {
@@ -629,15 +859,12 @@ export async function updateUserProfile(payload: {
     }
   }
 
-  if (inMemorySessionToken) {
+  const token = await ensureNativeTokenLoaded();
+  if (token) {
     try {
       const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/profile`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${inMemorySessionToken}`,
-        },
+        headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
       if (res.status !== 404) {
@@ -652,8 +879,11 @@ export async function updateUserProfile(payload: {
             phone: data.customer.phone || inMemoryCustomer?.phone || '',
             email: data.customer.email ?? payload.email ?? '',
             avatar: data.customer.avatar ?? payload.avatar ?? '',
+            addresses: Array.isArray(data.customer.addresses)
+              ? data.customer.addresses
+              : inMemoryCustomer?.addresses,
           };
-          await saveNativeSession(inMemorySessionToken, inMemoryCustomer);
+          await saveNativeSession(token, inMemoryCustomer);
           return { ok: true, customer: inMemoryCustomer };
         }
         return {
@@ -853,34 +1083,44 @@ export async function getStoreOrders(): Promise<AppOrder[]> {
     }
   }
 
-  const localOrders = readStorage<AppOrder[]>(STORAGE_KEYS.orders, []);
-  if (!inMemorySessionToken) {
-    return localOrders;
+  const token = await ensureNativeTokenLoaded();
+  const phoneFilter = inMemoryCustomer?.phone
+    ? normalizeIranPhone(inMemoryCustomer.phone)
+    : '';
+  const allLocalOrders = readStorage<AppOrder[]>(STORAGE_KEYS.orders, []);
+  const userLocalOrders = phoneFilter
+    ? allLocalOrders.filter((o) => normalizeIranPhone(o.customerPhone) === phoneFilter)
+    : allLocalOrders;
+
+  if (!token) {
+    return userLocalOrders;
   }
 
   try {
     const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/orders`, {
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${inMemorySessionToken}`,
-      },
+      headers: buildWpCustomerHeaders(token),
     });
     if (res.ok) {
       const data = (await res.json()) as { ok?: boolean; orders?: WooOrderRaw[] };
       if (data.ok && Array.isArray(data.orders)) {
         const mapped = data.orders.map(mapWooOrderToAppOrder);
         const wpOrderIds = new Set(mapped.map((o) => o.wpOrderId));
-        const unsyncedLocals = localOrders.filter(
+        const unsyncedLocals = userLocalOrders.filter(
           (o) => !o.wpSynced && (!o.wpOrderId || !wpOrderIds.has(o.wpOrderId))
         );
-        return [...unsyncedLocals, ...mapped];
+        const combined = [...unsyncedLocals, ...mapped];
+        const otherUsers = phoneFilter
+          ? allLocalOrders.filter((o) => normalizeIranPhone(o.customerPhone) !== phoneFilter)
+          : [];
+        writeStorage(STORAGE_KEYS.orders, [...combined, ...otherUsers]);
+        return combined;
       }
     }
   } catch {
     // Keep locally saved orders on transient offline error
   }
 
-  return localOrders;
+  return userLocalOrders;
 }
 
 export async function createStoreOrder(
@@ -984,14 +1224,12 @@ export async function createStoreOrder(
     newOrder.createdAtLabel = 'هم‌اکنون';
   }
 
-  if (inMemorySessionToken) {
+  const sessionToken = await ensureNativeTokenLoaded();
+  if (sessionToken) {
     try {
       const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/orders`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${inMemorySessionToken}`,
-        },
+        headers: buildWpCustomerHeaders(sessionToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           customerName: payload.customerName,
           address: payload.address,
@@ -1067,7 +1305,8 @@ export async function syncOrderToWp(
     return { ok: false, message: 'سفارش مورد نظر پیدا نشد.' };
   }
 
-  if (!inMemorySessionToken) {
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
     return {
       ok: false,
       message: 'برای ثبت مستقیم سفارش در فروشگاه، لطفاً با کد پیامکی وارد شوید.',
@@ -1078,10 +1317,7 @@ export async function syncOrderToWp(
   try {
     const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/orders`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${inMemorySessionToken}`,
-      },
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         customerName: order.customerName,
         address: {
@@ -1205,40 +1441,90 @@ export async function submitProductRequest(
   phone?: string
 ): Promise<{ ok: boolean; message: string }> {
   const query = rawQuery.trim();
-  if (!query) {
-    return { ok: false, message: 'نام محصول درخواستی را وارد کنید.' };
+  if (query.length < 2) {
+    return { ok: false, message: 'نام محصول درخواستی باید حداقل ۲ حرف باشد.' };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      message: 'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت را وصل کنید و دوباره تلاش کنید.',
+    };
   }
 
   if (await hasBackendServer()) {
-    const res = await fetch('/api/store/product-request', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, phone }),
-    });
-    return (await res.json()) as { ok: boolean; message: string };
+    try {
+      const res = await fetch('/api/store/product-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ query, phone }),
+      });
+      const data = (await res.json()) as { ok?: boolean; message?: string };
+      return {
+        ok: Boolean(res.ok && data.ok),
+        message:
+          data.message ||
+          (res.ok
+            ? `درخواست «${query}» ثبت شد و به تیم تامین ارسال گردید.`
+            : 'ثبت درخواست محصول ناموفق بود. لطفاً دوباره تلاش کنید.'),
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'ارتباط برای ثبت درخواست برقرار نشد. لطفاً دوباره تلاش کنید.',
+      };
+    }
   }
 
+  const token = await ensureNativeTokenLoaded();
+  const resolvedPhone = normalizeIranPhone(phone || inMemoryCustomer?.phone || '');
   try {
-    await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/product-request`, {
+    const headers = token
+      ? buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' })
+      : { 'Content-Type': 'application/json', Accept: 'application/json' };
+
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/product-request`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, phone }),
+      headers,
+      body: JSON.stringify({
+        query,
+        phone: resolvedPhone,
+        customerName: inMemoryCustomer?.name || '',
+      }),
     });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+    };
+
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        message:
+          data.message || 'ثبت درخواست محصول با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
+      };
+    }
+
+    const entries = readStorage<ProductRequestEntry[]>(STORAGE_KEYS.requests, []);
+    entries.unshift({
+      id: `req-${Date.now()}`,
+      query,
+      phone: resolvedPhone,
+      createdAt: new Date().toISOString(),
+    });
+    writeStorage(STORAGE_KEYS.requests, entries.slice(0, 50));
+
+    return {
+      ok: true,
+      message:
+        data.message || `درخواست «${query}» با موفقیت ثبت شد و به زودی بررسی می‌شود.`,
+    };
   } catch {
-    // Ignore if bridge plugin is absent
+    return {
+      ok: false,
+      message: 'ارتباط با فروشگاه برای ارسال درخواست برقرار نشد. لطفاً اینترنت خود را بررسی کنید.',
+    };
   }
-
-  const entries = readStorage<ProductRequestEntry[]>(STORAGE_KEYS.requests, []);
-  entries.unshift({
-    id: `req-${Date.now()}`,
-    query,
-    phone,
-    createdAt: new Date().toISOString(),
-  });
-  writeStorage(STORAGE_KEYS.requests, entries);
-
-  return {
-    ok: true,
-    message: `درخواست «${query}» ثبت شد و به مدیریت فروشگاه ارسال گردید.`,
-  };
 }

@@ -2,20 +2,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Headphones,
   Heart,
+  MessageCircle,
   Minus,
   Plus,
+  Send,
   Share2,
   ShieldCheck,
   ShoppingBasket,
   Star,
   Truck,
+  X,
 } from 'lucide-react';
 import {
   formatToman,
@@ -53,6 +58,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [descOpen, setDescOpen] = useState(true);
   const [specsOpen, setSpecsOpen] = useState(true);
   const [shareNote, setShareNote] = useState('');
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const [copiedFlag, setCopiedFlag] = useState(false);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const touchStartX = useRef<number | null>(null);
 
@@ -82,23 +89,88 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     setActiveSlideIdx((i) => (i + 1) % galleryImages.length);
   };
 
-  const handleShare = async () => {
+  const shareUrl = product.wpProductId
+    ? `https://zebilo.ir/?p=${product.wpProductId}`
+    : 'https://zebilo.ir';
+  const shareSummary = `${product.name} — ${formatToman(product.price)} در فروشگاه زبیلو\n${shareUrl}`;
+
+  const copyShareDetails = async () => {
+    let copied = false;
     try {
-      if (navigator.share) {
-        await navigator.share({
-          title: product.name,
-          text: `${product.name} - ${formatToman(product.price)} در زبیلو`,
-        });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(
-          `${product.name} (${formatToman(product.price)})`
-        );
-        setShareNote('مشخصات محصول کپی شد');
-        window.setTimeout(() => setShareNote(''), 2000);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareSummary);
+        copied = true;
       }
     } catch {
-      // User dismissed share
+      // Fallback below
     }
+
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareSummary;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedFlag(true);
+      setShareNote('مشخصات محصول کپی شد');
+      window.setTimeout(() => {
+        setCopiedFlag(false);
+        setShareNote('');
+      }, 2200);
+    }
+  };
+
+  const handleShare = async () => {
+    const nativeBridge = (
+      window as unknown as {
+        ZabiloNativeSms?: {
+          shareText?: (title: string, text: string, url: string) => boolean;
+        };
+      }
+    ).ZabiloNativeSms;
+
+    if (nativeBridge?.shareText) {
+      try {
+        const ok = nativeBridge.shareText(
+          product.name,
+          `${product.name} — ${formatToman(product.price)} در زبیلو`,
+          shareUrl
+        );
+        if (ok) return;
+      } catch {
+        // Fall through to Web Share / Share sheet
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: product.name,
+          text: `${product.name} — ${formatToman(product.price)} در زبیلو`,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to in-app Share sheet
+      }
+    }
+
+    setCopiedFlag(false);
+    setShareSheetOpen(true);
   };
 
   return (
@@ -433,6 +505,81 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Share Product Sheet */}
+      {shareSheetOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="اشتراک‌گذاری محصول"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-extrabold text-slate-900">
+                اشتراک‌گذاری محصول
+              </h2>
+              <button
+                type="button"
+                aria-label="بستن پنجره اشتراک‌گذاری"
+                onClick={() => setShareSheetOpen(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-[#F6FAF7] border border-[#E3EDE6] p-3.5 space-y-1">
+              <p className="text-sm font-extrabold text-slate-900">{product.name}</p>
+              <p className="text-xs font-bold text-[#0F7B33] tabular-nums">
+                {formatToman(product.price)}
+              </p>
+              <p dir="ltr" className="text-[11px] text-slate-500 truncate text-right">
+                {shareUrl}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void copyShareDetails()}
+              className="w-full h-11 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
+            >
+              {copiedFlag ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              <span>
+                {copiedFlag ? 'مشخصات محصول کپی شد' : 'کپی لینک و مشخصات محصول'}
+              </span>
+            </button>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(shareSummary)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-2xl bg-[#EBF7EE] text-[#0F7B33] py-3 px-2 flex flex-col items-center gap-1.5 text-xs font-bold hover:bg-[#DCEFE2] transition"
+              >
+                <MessageCircle className="w-5 h-5" />
+                <span>واتساپ</span>
+              </a>
+              <a
+                href={`https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`${product.name} — ${formatToman(product.price)}`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-2xl bg-sky-50 text-sky-700 py-3 px-2 flex flex-col items-center gap-1.5 text-xs font-bold hover:bg-sky-100 transition"
+              >
+                <Send className="w-5 h-5" />
+                <span>تلگرام</span>
+              </a>
+              <a
+                href={`sms:?body=${encodeURIComponent(shareSummary)}`}
+                className="rounded-2xl bg-slate-100 text-slate-700 py-3 px-2 flex flex-col items-center gap-1.5 text-xs font-bold hover:bg-slate-200 transition"
+              >
+                <Share2 className="w-5 h-5" />
+                <span>پیامک</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

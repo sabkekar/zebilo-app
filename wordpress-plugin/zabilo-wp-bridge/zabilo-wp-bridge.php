@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، اتصال ایمن و بدون نیاز به کلید ادمین و ارسال پیامک تایید (فراز اس‌ام‌اس) برای اپلیکیشن موبایل زبیلو.
- * Version: 1.4.0
+ * Version: 1.5.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -125,7 +125,15 @@ function zabilo_issue_customer_token($phone) {
   return 'zbl1.' . $encoded . '.' . $sig;
 }
 
-function zabilo_verify_customer_token_from_request(WP_REST_Request $req) {
+function zabilo_extract_token_from_request(WP_REST_Request $req) {
+  $custom = $req->get_header('x_zabilo_token');
+  if (!$custom && isset($_SERVER['HTTP_X_ZABILO_TOKEN'])) {
+    $custom = sanitize_text_field(wp_unslash($_SERVER['HTTP_X_ZABILO_TOKEN']));
+  }
+  if (is_string($custom) && trim($custom) !== '') {
+    return trim($custom);
+  }
+
   $auth = $req->get_header('authorization');
   if (!$auth && isset($_SERVER['HTTP_AUTHORIZATION'])) {
     $auth = sanitize_text_field(wp_unslash($_SERVER['HTTP_AUTHORIZATION']));
@@ -133,11 +141,19 @@ function zabilo_verify_customer_token_from_request(WP_REST_Request $req) {
   if (!$auth && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
     $auth = sanitize_text_field(wp_unslash($_SERVER['REDIRECT_HTTP_AUTHORIZATION']));
   }
-  if (!is_string($auth) || stripos($auth, 'Bearer ') !== 0) {
+  if (is_string($auth) && stripos($auth, 'Bearer ') === 0) {
+    return trim(substr($auth, 7));
+  }
+
+  return '';
+}
+
+function zabilo_verify_customer_token_from_request(WP_REST_Request $req) {
+  $token = zabilo_extract_token_from_request($req);
+  if ($token === '') {
     return null;
   }
 
-  $token = trim(substr($auth, 7));
   $parts = explode('.', $token);
   if (count($parts) !== 3 || $parts[0] !== 'zbl1') {
     return null;
@@ -167,6 +183,26 @@ function zabilo_verify_customer_token_from_request(WP_REST_Request $req) {
     return null;
   }
   return $phone;
+}
+
+function zabilo_rest_require_customer_token(WP_REST_Request $req) {
+  $token = zabilo_extract_token_from_request($req);
+  if ($token === '') {
+    return new WP_Error(
+      'zabilo_missing_token',
+      'توکن احراز هویت ارسال نشده است.',
+      array('status' => 401)
+    );
+  }
+  $phone = zabilo_verify_customer_token_from_request($req);
+  if ($phone === null) {
+    return new WP_Error(
+      'zabilo_invalid_token',
+      'نشست کاربری نامعتبر یا منقضی شده است.',
+      array('status' => 401)
+    );
+  }
+  return true;
 }
 
 function zabilo_normalize_iran_phone($raw) {
@@ -329,6 +365,135 @@ function zabilo_find_or_create_customer_by_phone($phone, $requested_name = '') {
   return get_userdata($user_id);
 }
 
+function zabilo_sanitize_addresses_list($raw) {
+  if (!is_array($raw)) {
+    return array();
+  }
+  $clean = array();
+  foreach ($raw as $idx => $item) {
+    if (!is_array($item)) {
+      continue;
+    }
+    $line = sanitize_text_field((string) ($item['addressLine'] ?? $item['address_1'] ?? ''));
+    if ($line === '') {
+      continue;
+    }
+    $id_raw = (string) ($item['id'] ?? ('addr-' . ($idx + 1)));
+    $id = preg_replace('/[^a-zA-Z0-9_-]/', '', $id_raw);
+    if ($id === '') {
+      $id = 'addr-' . ($idx + 1);
+    }
+    $entry = array(
+      'id'          => $id,
+      'label'       => sanitize_text_field((string) ($item['label'] ?? 'آدرس من')) ?: 'آدرس من',
+      'addressLine' => $line,
+      'city'        => sanitize_text_field((string) ($item['city'] ?? '')),
+      'postalCode'  => sanitize_text_field((string) ($item['postalCode'] ?? '')),
+      'isDefault'   => !empty($item['isDefault']),
+    );
+    if (isset($item['lat'], $item['lng']) && is_numeric($item['lat']) && is_numeric($item['lng'])) {
+      $lat_num = (float) $item['lat'];
+      $lng_num = (float) $item['lng'];
+      if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
+        $entry['lat'] = round($lat_num, 6);
+        $entry['lng'] = round($lng_num, 6);
+      }
+    }
+    $clean[] = $entry;
+    if (count($clean) >= 20) {
+      break;
+    }
+  }
+  if (!empty($clean)) {
+    $has_default = false;
+    foreach ($clean as $c) {
+      if (!empty($c['isDefault'])) {
+        $has_default = true;
+        break;
+      }
+    }
+    if (!$has_default) {
+      $clean[0]['isDefault'] = true;
+    }
+  }
+  return $clean;
+}
+
+function zabilo_get_customer_addresses(WP_User $user) {
+  $stored = get_user_meta($user->ID, '_zabilo_saved_addresses', true);
+  if (is_array($stored) && !empty($stored)) {
+    return zabilo_sanitize_addresses_list($stored);
+  }
+  $wc_line = trim((string) get_user_meta($user->ID, 'billing_address_1', true));
+  if ($wc_line !== '') {
+    $wc_city = trim((string) get_user_meta($user->ID, 'billing_city', true));
+    $wc_post = trim((string) get_user_meta($user->ID, 'billing_postcode', true));
+    $initial = array(
+      array(
+        'id'          => 'wc-billing',
+        'label'       => 'آدرس ثبت‌شده',
+        'addressLine' => sanitize_text_field($wc_line),
+        'city'        => sanitize_text_field($wc_city ?: 'ایران'),
+        'postalCode'  => sanitize_text_field($wc_post),
+        'isDefault'   => true,
+      ),
+    );
+    update_user_meta($user->ID, '_zabilo_saved_addresses', $initial);
+    return $initial;
+  }
+  return array();
+}
+
+function zabilo_sync_default_address_to_wc_user(WP_User $user, array $addresses) {
+  if (empty($addresses)) {
+    return;
+  }
+  $def = $addresses[0];
+  foreach ($addresses as $addr) {
+    if (!empty($addr['isDefault'])) {
+      $def = $addr;
+      break;
+    }
+  }
+  update_user_meta($user->ID, 'billing_address_1', $def['addressLine']);
+  update_user_meta($user->ID, 'billing_city', $def['city']);
+  update_user_meta($user->ID, 'billing_postcode', $def['postalCode'] ?? '');
+  update_user_meta($user->ID, 'shipping_address_1', $def['addressLine']);
+  update_user_meta($user->ID, 'shipping_city', $def['city']);
+  update_user_meta($user->ID, 'shipping_postcode', $def['postalCode'] ?? '');
+}
+
+function zabilo_save_customer_addresses(WP_User $user, $raw_addresses) {
+  $clean = zabilo_sanitize_addresses_list($raw_addresses);
+  update_user_meta($user->ID, '_zabilo_saved_addresses', $clean);
+  zabilo_sync_default_address_to_wc_user($user, $clean);
+  return $clean;
+}
+
+function zabilo_upsert_order_address_for_user(WP_User $user, array $address_input) {
+  $sanitized_list = zabilo_sanitize_addresses_list(array($address_input));
+  if (empty($sanitized_list)) {
+    return;
+  }
+  $new_addr = $sanitized_list[0];
+  $existing = zabilo_get_customer_addresses($user);
+  $updated = array();
+  $found = false;
+  foreach ($existing as $item) {
+    if ($item['id'] === $new_addr['id'] || $item['addressLine'] === $new_addr['addressLine']) {
+      $updated[] = array_merge($item, $new_addr, array('isDefault' => !empty($item['isDefault']) || empty($existing)));
+      $found = true;
+    } else {
+      $updated[] = $item;
+    }
+  }
+  if (!$found) {
+    $new_addr['isDefault'] = empty($existing);
+    $updated[] = $new_addr;
+  }
+  zabilo_save_customer_addresses($user, $updated);
+}
+
 function zabilo_format_customer_profile(WP_User $user, $fallback_phone = '') {
   $full_name = trim($user->first_name . ' ' . $user->last_name);
   if ($full_name === '') {
@@ -344,13 +509,15 @@ function zabilo_format_customer_profile(WP_User $user, $fallback_phone = '') {
     $raw_email = '';
   }
   $avatar = zabilo_sanitize_avatar_value(get_user_meta($user->ID, '_zabilo_avatar', true));
+  $addresses = zabilo_get_customer_addresses($user);
 
   return array(
-    'id'     => (int) $user->ID,
-    'name'   => $full_name,
-    'phone'  => $phone,
-    'email'  => $raw_email,
-    'avatar' => $avatar,
+    'id'        => (int) $user->ID,
+    'name'      => $full_name,
+    'phone'     => $phone,
+    'email'     => $raw_email,
+    'avatar'    => $avatar,
+    'addresses' => $addresses,
   );
 }
 
@@ -453,7 +620,7 @@ add_action('rest_api_init', function () {
       header('Access-Control-Allow-Credentials: true');
     }
     header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-    header('Access-Control-Allow-Headers: Authorization, Content-Type, X-WP-Nonce, X-Requested-With');
+    header('Access-Control-Allow-Headers: Authorization, X-Zabilo-Token, Content-Type, X-WP-Nonce, X-Requested-With');
     return $value;
   });
 }, 15);
@@ -770,9 +937,7 @@ add_action('rest_api_init', function () {
   // Fetch authenticated customer profile synced with WordPress user
   register_rest_route('zabilo/v1', '/profile', array(
     'methods'             => 'GET',
-    'permission_callback' => function (WP_REST_Request $req) {
-      return zabilo_verify_customer_token_from_request($req) !== null;
-    },
+    'permission_callback' => 'zabilo_rest_require_customer_token',
     'callback'            => function (WP_REST_Request $req) {
       $verified_phone = zabilo_verify_customer_token_from_request($req);
       $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
@@ -786,12 +951,10 @@ add_action('rest_api_init', function () {
     },
   ));
 
-  // Update authenticated customer profile (name, email, avatar) in WordPress
+  // Update authenticated customer profile (name, email, avatar, addresses) in WordPress
   register_rest_route('zabilo/v1', '/profile', array(
     'methods'             => 'POST',
-    'permission_callback' => function (WP_REST_Request $req) {
-      return zabilo_verify_customer_token_from_request($req) !== null;
-    },
+    'permission_callback' => 'zabilo_rest_require_customer_token',
     'callback'            => function (WP_REST_Request $req) {
       $verified_phone = zabilo_verify_customer_token_from_request($req);
       $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
@@ -802,6 +965,7 @@ add_action('rest_api_init', function () {
       $name = trim(sanitize_text_field((string) ($req->get_param('name') ?: '')));
       $email = trim(sanitize_email((string) ($req->get_param('email') ?: '')));
       $avatar_raw = $req->get_param('avatar');
+      $addresses_raw = $req->get_param('addresses');
 
       $update_args = array('ID' => $wp_user->ID);
       if ($name !== '') {
@@ -835,6 +999,10 @@ add_action('rest_api_init', function () {
         }
       }
 
+      if (is_array($addresses_raw)) {
+        zabilo_save_customer_addresses($wp_user, $addresses_raw);
+      }
+
       $res = wp_update_user($update_args);
       if (is_wp_error($res)) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در بروزرسانی پروفایل کاربری.'), 500);
@@ -848,12 +1016,48 @@ add_action('rest_api_init', function () {
     },
   ));
 
-  // Fetch authenticated customer's own WooCommerce orders ONLY (IDOR-safe)
+  // Fetch and sync authenticated customer's saved delivery addresses with WordPress user
+  register_rest_route('zabilo/v1', '/addresses', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      if (!($wp_user instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری یافت نشد.'), 404);
+      }
+      return rest_ensure_response(array(
+        'ok'        => true,
+        'addresses' => zabilo_get_customer_addresses($wp_user),
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/addresses', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone);
+      if (!($wp_user instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری یافت نشد.'), 404);
+      }
+      $raw_list = $req->get_param('addresses');
+      if (!is_array($raw_list)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'لیست آدرس‌ها نامعتبر است.'), 400);
+      }
+      $saved = zabilo_save_customer_addresses($wp_user, $raw_list);
+      return rest_ensure_response(array(
+        'ok'        => true,
+        'addresses' => $saved,
+      ));
+    },
+  ));
+
+  // Fetch authenticated customer's own WooCommerce orders ONLY (HPOS + legacy postmeta safe)
   register_rest_route('zabilo/v1', '/orders', array(
     'methods'             => 'GET',
-    'permission_callback' => function (WP_REST_Request $req) {
-      return zabilo_verify_customer_token_from_request($req) !== null;
-    },
+    'permission_callback' => 'zabilo_rest_require_customer_token',
     'callback'            => function (WP_REST_Request $req) {
       if (!function_exists('wc_get_orders')) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
@@ -861,25 +1065,71 @@ add_action('rest_api_init', function () {
 
       $verified_phone = zabilo_verify_customer_token_from_request($req);
       $alt_phone = '+98' . substr($verified_phone, 1);
+      $no_zero = substr($verified_phone, 1);
+      $phone_variants = array($verified_phone, $alt_phone, $no_zero);
+      $wp_user = zabilo_find_user_by_phone($verified_phone);
 
-      $wc_orders = wc_get_orders(array(
+      $orders_by_id = array();
+
+      if ($wp_user instanceof WP_User) {
+        $by_customer = wc_get_orders(array(
+          'limit'       => 30,
+          'customer_id' => (int) $wp_user->ID,
+          'orderby'     => 'date',
+          'order'       => 'DESC',
+        ));
+        foreach ((array) $by_customer as $ord) {
+          if ($ord instanceof WC_Order) {
+            $orders_by_id[(int) $ord->get_id()] = $ord;
+          }
+        }
+      }
+
+      foreach ($phone_variants as $candidate_phone) {
+        $by_billing_phone = wc_get_orders(array(
+          'limit'         => 25,
+          'billing_phone' => $candidate_phone,
+          'orderby'       => 'date',
+          'order'         => 'DESC',
+        ));
+        foreach ((array) $by_billing_phone as $ord) {
+          if ($ord instanceof WC_Order) {
+            $orders_by_id[(int) $ord->get_id()] = $ord;
+          }
+        }
+      }
+
+      $by_legacy_meta = wc_get_orders(array(
         'limit'      => 25,
         'orderby'    => 'date',
         'order'      => 'DESC',
         'meta_query' => array(
           array(
             'key'     => '_billing_phone',
-            'value'   => array($verified_phone, $alt_phone),
+            'value'   => $phone_variants,
             'compare' => 'IN',
           ),
         ),
       ));
+      foreach ((array) $by_legacy_meta as $ord) {
+        if ($ord instanceof WC_Order) {
+          $orders_by_id[(int) $ord->get_id()] = $ord;
+        }
+      }
+
+      $merged = array_values($orders_by_id);
+      usort($merged, function ($a, $b) {
+        $da = $a->get_date_created();
+        $db = $b->get_date_created();
+        $ta = $da ? $da->getTimestamp() : 0;
+        $tb = $db ? $db->getTimestamp() : 0;
+        return $tb - $ta;
+      });
+      $merged = array_slice($merged, 0, 30);
 
       $formatted = array();
-      foreach ($wc_orders as $order) {
-        if ($order instanceof WC_Order) {
-          $formatted[] = zabilo_format_wc_order_for_app($order);
-        }
+      foreach ($merged as $order) {
+        $formatted[] = zabilo_format_wc_order_for_app($order);
       }
 
       return rest_ensure_response(array(
@@ -892,9 +1142,7 @@ add_action('rest_api_init', function () {
   // Create a verified WooCommerce order with server-side prices, shipping fees, and coupons
   register_rest_route('zabilo/v1', '/orders', array(
     'methods'             => 'POST',
-    'permission_callback' => function (WP_REST_Request $req) {
-      return zabilo_verify_customer_token_from_request($req) !== null;
-    },
+    'permission_callback' => 'zabilo_rest_require_customer_token',
     'callback'            => function (WP_REST_Request $req) {
       if (!function_exists('wc_create_order') || !function_exists('wc_get_product')) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
@@ -1057,6 +1305,10 @@ add_action('rest_api_init', function () {
       $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
       $order->save();
 
+      if ($wp_user instanceof WP_User && is_array($address_input)) {
+        zabilo_upsert_order_address_for_user($wp_user, $address_input);
+      }
+
       set_transient($rate_key, 1, 10);
 
       return rest_ensure_response(array(
@@ -1066,7 +1318,7 @@ add_action('rest_api_init', function () {
     },
   ));
 
-  // Save Product Request from mobile app (rate-limited)
+  // Save Product Request from mobile app (rate-limited + optional authenticated user enrichment)
   register_rest_route('zabilo/v1', '/product-request', array(
     'methods'             => 'POST',
     'permission_callback' => '__return_true',
@@ -1074,29 +1326,43 @@ add_action('rest_api_init', function () {
       $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
       $rl_key = 'zabilo_req_rl_' . md5($ip);
       $count = (int) get_transient($rl_key);
-      if ($count >= 10) {
+      if ($count >= 15) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد درخواست بیش از حد مجاز است.'), 429);
       }
       set_transient($rl_key, $count + 1, 3600);
 
       $query = sanitize_text_field((string) $req->get_param('query'));
-      $phone = zabilo_normalize_iran_phone($req->get_param('phone'));
-      if (!$query) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'نام محصول الزامی است.'), 400);
+      if (!$query || mb_strlen($query) < 2) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'نام محصول باید حداقل ۲ حرف باشد.'), 400);
       }
+
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $phone = $verified_phone ?: zabilo_normalize_iran_phone($req->get_param('phone'));
+      $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: ''));
+      $wp_user = $phone ? zabilo_find_user_by_phone($phone) : null;
+      if ($wp_user instanceof WP_User && $customer_name === '') {
+        $customer_name = trim($wp_user->first_name . ' ' . $wp_user->last_name) ?: (string) $wp_user->display_name;
+      }
+
       $list = get_option(ZABILO_REQUESTS_OPTION, array());
       if (!is_array($list)) {
         $list = array();
       }
+      $entry_id = 'req_' . wp_generate_password(8, false, false);
       array_unshift($list, array(
-        'query'     => $query,
-        'phone'     => $phone,
-        'createdAt' => gmdate('c'),
+        'id'           => $entry_id,
+        'query'        => $query,
+        'phone'        => $phone,
+        'customerName' => $customer_name,
+        'status'       => 'new',
+        'createdAt'    => gmdate('c'),
       ));
-      update_option(ZABILO_REQUESTS_OPTION, array_slice($list, 0, 50));
+      update_option(ZABILO_REQUESTS_OPTION, array_slice($list, 0, 200));
+
       return rest_ensure_response(array(
         'ok'      => true,
-        'message' => 'درخواست «' . $query . '» با موفقیت در زبیلو ثبت شد.',
+        'id'      => $entry_id,
+        'message' => 'درخواست «' . $query . '» با موفقیت برای تیم تامین زبیلو ثبت شد.',
       ));
     },
   ));
@@ -1136,16 +1402,36 @@ add_action('woocommerce_admin_order_data_after_shipping_address', function ($ord
   }
 });
 
-// 4. WordPress Admin Menu Page for Zabilo App Management
+// 4. WordPress Admin Menu & Submenu Pages for Zabilo App Management
 add_action('admin_menu', function () {
+  $requests = get_option(ZABILO_REQUESTS_OPTION, array());
+  $new_count = 0;
+  if (is_array($requests)) {
+    foreach ($requests as $r) {
+      if (is_array($r) && ($r['status'] ?? 'new') === 'new') {
+        $new_count++;
+      }
+    }
+  }
+  $menu_badge = $new_count > 0 ? ' <span class="awaiting-mod">' . (int) $new_count . '</span>' : '';
+
   add_menu_page(
     'تنظیمات اپلیکیشن زبیلو',
-    'اپلیکیشن زبیلو',
+    'اپلیکیشن زبیلو' . $menu_badge,
     'manage_options',
     'zabilo-app-bridge',
     'zabilo_render_admin_page',
     'dashicons-smartphone',
     56
+  );
+
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'درخواست‌های محصول مشتریان',
+    'درخواست‌های محصول' . $menu_badge,
+    'manage_options',
+    'zabilo-product-requests',
+    'zabilo_render_product_requests_page'
   );
 });
 
@@ -1154,6 +1440,116 @@ add_action('admin_enqueue_scripts', function ($hook) {
     wp_enqueue_media();
   }
 });
+
+function zabilo_request_status_label($status) {
+  $map = array(
+    'new'      => 'جدید',
+    'reviewed' => 'در حال بررسی',
+    'stocked'  => 'موجود شده',
+    'rejected' => 'ناممکن',
+  );
+  return $map[$status] ?? 'جدید';
+}
+
+function zabilo_render_product_requests_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+
+  $requests = get_option(ZABILO_REQUESTS_OPTION, array());
+  if (!is_array($requests)) {
+    $requests = array();
+  }
+
+  $notice = '';
+  if (isset($_POST['zabilo_req_action'], $_POST['zabilo_req_idx']) && check_admin_referer('zabilo_manage_requests')) {
+    $idx = absint($_POST['zabilo_req_idx']);
+    $action = sanitize_key((string) $_POST['zabilo_req_action']);
+    if (isset($requests[$idx]) && is_array($requests[$idx])) {
+      if ($action === 'delete') {
+        array_splice($requests, $idx, 1);
+        update_option(ZABILO_REQUESTS_OPTION, $requests);
+        $notice = 'درخواست مورد نظر حذف شد.';
+      } elseif (in_array($action, array('new', 'reviewed', 'stocked', 'rejected'), true)) {
+        $requests[$idx]['status'] = $action;
+        update_option(ZABILO_REQUESTS_OPTION, $requests);
+        $notice = 'وضعیت درخواست بروزرسانی شد.';
+      }
+    }
+  }
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>درخواست‌های محصول ارسال‌شده از اپلیکیشن زبیلو</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:12px;">
+      <?php if (empty($requests)): ?>
+        <p style="margin:0;color:#646970;">هنوز درخواست محصولی از طرف مشتریان در اپلیکیشن ثبت نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th style="width:60px;">ردیف</th>
+              <th>نام محصول درخواستی</th>
+              <th>مشتری / شماره موبایل</th>
+              <th style="width:170px;">تاریخ ثبت</th>
+              <th style="width:130px;">وضعیت</th>
+              <th style="width:260px;">مدیریت</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($requests as $idx => $item): ?>
+              <?php
+                $st = (string) ($item['status'] ?? 'new');
+                $phone = (string) ($item['phone'] ?? '');
+                $cname = (string) ($item['customerName'] ?? '');
+                $created_raw = (string) ($item['createdAt'] ?? '');
+                $ts = $created_raw ? strtotime($created_raw) : false;
+                $created_fmt = $ts ? date_i18n('Y/m/d H:i', $ts) : $created_raw;
+              ?>
+              <tr>
+                <td><?php echo (int) ($idx + 1); ?></td>
+                <td><strong><?php echo esc_html($item['query'] ?? ''); ?></strong></td>
+                <td>
+                  <?php if ($cname): ?>
+                    <span><?php echo esc_html($cname); ?></span><br />
+                  <?php endif; ?>
+                  <?php if ($phone): ?>
+                    <code dir="ltr"><?php echo esc_html($phone); ?></code>
+                  <?php elseif (!$cname): ?>
+                    <span style="color:#888;">مهمان</span>
+                  <?php endif; ?>
+                </td>
+                <td dir="ltr"><?php echo esc_html($created_fmt); ?></td>
+                <td><strong><?php echo esc_html(zabilo_request_status_label($st)); ?></strong></td>
+                <td>
+                  <form method="post" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <?php wp_nonce_field('zabilo_manage_requests'); ?>
+                    <input type="hidden" name="zabilo_req_idx" value="<?php echo (int) $idx; ?>" />
+                    <select name="zabilo_req_action" onchange="this.form.submit()">
+                      <option value="new" <?php selected($st, 'new'); ?>>جدید</option>
+                      <option value="reviewed" <?php selected($st, 'reviewed'); ?>>در حال بررسی</option>
+                      <option value="stocked" <?php selected($st, 'stocked'); ?>>موجود شده</option>
+                      <option value="rejected" <?php selected($st, 'rejected'); ?>>ناممکن</option>
+                    </select>
+                    <button type="submit" name="zabilo_req_action" value="delete" class="button button-link-delete" onclick="return confirm('آیا از حذف این درخواست مطمئن هستید؟');">حذف</button>
+                  </form>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+  </div>
+  <?php
+}
 
 function zabilo_render_admin_page() {
   if (!current_user_can('manage_options')) {
@@ -1230,8 +1626,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۴.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، موقعیت مکانی پیک روی نقشه، سفارش‌ها و کدهای پیامکی فراز اس‌ام‌اس).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۵.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل دوطرفه، همگام‌سازی سفارش‌ها و آدرس‌ها، درخواست‌های محصول و کدهای پیامکی فراز اس‌ام‌اس).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -1366,16 +1762,29 @@ function zabilo_render_admin_page() {
       <p><button type="submit" name="zabilo_save_btn" class="button button-primary button-large">ذخیره تنظیمات اپلیکیشن زبیلو</button></p>
     </form>
 
-    <?php if (!empty($requests) && is_array($requests)): ?>
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin-top:20px;">
-        <h2>درخواست‌های محصول ارسال‌شده از اپلیکیشن</h2>
-        <ul>
-          <?php foreach ($requests as $req): ?>
-            <li><strong><?php echo esc_html($req['query'] ?? ''); ?></strong> — <?php echo esc_html($req['createdAt'] ?? ''); ?></li>
+    <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin-top:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+        <h2 style="margin:0;">درخواست‌های محصول مشتریان</h2>
+        <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-product-requests')); ?>">
+          مدیریت کامل درخواست‌ها (<?php echo is_array($requests) ? (int) count($requests) : 0; ?>)
+        </a>
+      </div>
+      <?php if (!empty($requests) && is_array($requests)): ?>
+        <ul style="margin:8px 0 0 0;">
+          <?php foreach (array_slice($requests, 0, 5) as $req): ?>
+            <li>
+              <strong><?php echo esc_html($req['query'] ?? ''); ?></strong>
+              <?php if (!empty($req['phone'])): ?>
+                — <code dir="ltr"><?php echo esc_html($req['phone']); ?></code>
+              <?php endif; ?>
+              — <?php echo esc_html(zabilo_request_status_label($req['status'] ?? 'new')); ?>
+            </li>
           <?php endforeach; ?>
         </ul>
-      </div>
-    <?php endif; ?>
+      <?php else: ?>
+        <p style="margin:0;color:#646970;">هنوز درخواست محصولی ثبت نشده است. درخواست‌های ثبت‌شده از بخش جستجوی اپلیکیشن در این بخش و منوی «درخواست‌های محصول» نمایش داده می‌شوند.</p>
+      <?php endif; ?>
+    </div>
   </div>
   <script>
     jQuery(function($){

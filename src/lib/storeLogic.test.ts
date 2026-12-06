@@ -459,4 +459,35 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
+test('WP plugin v1.5.0 supports X-Zabilo-Token, address sync, HPOS orders, and WP admin product requests', () => {
+  const phpPluginSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(phpPluginSource.includes('Version: 1.5.0'));
+  assert.ok(phpPluginSource.includes('X-Zabilo-Token'));
+  assert.ok(phpPluginSource.includes('zabilo_rest_require_customer_token'));
+  assert.ok(phpPluginSource.includes("'zabilo_invalid_token'"));
+  assert.ok(phpPluginSource.includes('zabilo_get_customer_addresses'));
+  assert.ok(phpPluginSource.includes("'/addresses'"));
+  assert.ok(phpPluginSource.includes("'customer_id'"));
+  assert.ok(phpPluginSource.includes("'billing_phone'"));
+  assert.ok(phpPluginSource.includes('zabilo-product-requests'));
+  assert.ok(phpPluginSource.includes('zabilo_manage_requests'));
+});
+
+test('Android native configuration embeds synchronous SharedPreferences auth storage, speech search, and share bridges', () => {
+  const androidScript = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
+    'utf-8'
+  );
+  assert.ok(androidScript.includes('ZabiloNativeStorage'));
+  assert.ok(androidScript.includes('saveAuthSession'));
+  assert.ok(androidScript.includes('loadAuthSession'));
+  assert.ok(androidScript.includes('.commit()'));
+  assert.ok(androidScript.includes('startVoiceSearch'));
+  assert.ok(androidScript.includes('RecognizerIntent.ACTION_RECOGNIZE_SPEECH'));
+  assert.ok(androidScript.includes('shareText'));
+  assert.ok(androidScript.includes('JSONObject.quote'));
+});
 

@@ -24,6 +24,7 @@ import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   calculateCartSummary,
+  normalizeIranPhone,
   toPersianDigits,
   type AppCategory,
   type AppOrder,
@@ -35,12 +36,14 @@ import {
   type ZabiloRemoteConfig,
 } from './lib/storeLogic';
 import {
+  getCustomerAddresses,
   getRemoteConfig,
   getSessionStatus,
   getStoreCatalog,
   getStoreOrders,
   getUserProfile,
   logoutSession,
+  saveCustomerAddresses,
   syncOrderToWp,
   updateUserProfile,
 } from './lib/zabiloApi';
@@ -116,7 +119,13 @@ export default function App() {
   const [addresses, setAddresses] = useState<DeliveryAddress[]>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const raw = window.localStorage.getItem('zabilo_addresses_v1');
+        const storedPhone = window.localStorage.getItem('zabilo_user_phone') || '';
+        const phoneKey = storedPhone
+          ? `zabilo_addresses_${normalizeIranPhone(storedPhone)}`
+          : 'zabilo_addresses_v1';
+        const raw =
+          window.localStorage.getItem(phoneKey) ||
+          window.localStorage.getItem('zabilo_addresses_v1');
         if (raw) return JSON.parse(raw) as DeliveryAddress[];
       } catch {
         // Ignore parse error
@@ -164,12 +173,15 @@ export default function App() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage.setItem('zabilo_addresses_v1', JSON.stringify(addresses));
+        const phoneKey = userPhone
+          ? `zabilo_addresses_${normalizeIranPhone(userPhone)}`
+          : 'zabilo_addresses_v1';
+        window.localStorage.setItem(phoneKey, JSON.stringify(addresses));
       } catch {
         // Ignore quota error
       }
     }
-  }, [addresses]);
+  }, [addresses, userPhone]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -243,6 +255,9 @@ export default function App() {
             setUserAvatar(sess.customer.avatar);
             window.localStorage.setItem('zabilo_user_avatar', sess.customer.avatar);
           }
+          if (Array.isArray(sess.customer?.addresses)) {
+            setAddresses(sess.customer.addresses);
+          }
           setIsAuthenticated(true);
         } finally {
           if (active) {
@@ -254,23 +269,40 @@ export default function App() {
 
       setIsCheckingSession(false);
 
-      const prof = await getUserProfile().catch(() => ({ ok: false as const }));
-      if (!active || !prof.ok || !prof.customer) return;
-      if (prof.customer.name) {
-        setUserName(prof.customer.name);
-        window.localStorage.setItem('zabilo_user_name', prof.customer.name);
+      const [prof, remoteAddresses, remoteOrders] = await Promise.all([
+        getUserProfile().catch(() => ({ ok: false as const })),
+        getCustomerAddresses().catch(() => null),
+        getStoreOrders().catch(() => null),
+      ]);
+      if (!active) return;
+
+      if (prof.ok && prof.customer) {
+        if (prof.customer.name) {
+          setUserName(prof.customer.name);
+          window.localStorage.setItem('zabilo_user_name', prof.customer.name);
+        }
+        if (prof.customer.phone) {
+          setUserPhone(prof.customer.phone);
+          window.localStorage.setItem('zabilo_user_phone', prof.customer.phone);
+        }
+        if (typeof prof.customer.email === 'string') {
+          setUserEmail(prof.customer.email);
+          window.localStorage.setItem('zabilo_user_email', prof.customer.email);
+        }
+        if (typeof prof.customer.avatar === 'string') {
+          setUserAvatar(prof.customer.avatar);
+          window.localStorage.setItem('zabilo_user_avatar', prof.customer.avatar);
+        }
       }
-      if (prof.customer.phone) {
-        setUserPhone(prof.customer.phone);
-        window.localStorage.setItem('zabilo_user_phone', prof.customer.phone);
+
+      if (Array.isArray(remoteAddresses) && (remoteAddresses.length > 0 || prof.ok)) {
+        setAddresses(remoteAddresses);
+      } else if (prof.ok && Array.isArray(prof.customer?.addresses)) {
+        setAddresses(prof.customer.addresses);
       }
-      if (typeof prof.customer.email === 'string') {
-        setUserEmail(prof.customer.email);
-        window.localStorage.setItem('zabilo_user_email', prof.customer.email);
-      }
-      if (typeof prof.customer.avatar === 'string') {
-        setUserAvatar(prof.customer.avatar);
-        window.localStorage.setItem('zabilo_user_avatar', prof.customer.avatar);
+
+      if (Array.isArray(remoteOrders)) {
+        setOrders(remoteOrders);
       }
     };
     void syncProfile();
@@ -374,13 +406,25 @@ export default function App() {
   if (!isAuthenticated) {
     return (
       <OnboardingAuthScreen
-        onAuthenticated={({ name, phone, email, avatar }) => {
+        onAuthenticated={({ name, phone, email, avatar, addresses: authAddresses }) => {
           const cleanEmail = email || '';
           const cleanAvatar = avatar || '';
+          const normPhone = normalizeIranPhone(phone);
           setUserName(name);
           setUserPhone(phone);
           setUserEmail(cleanEmail);
           setUserAvatar(cleanAvatar);
+          if (Array.isArray(authAddresses)) {
+            setAddresses(authAddresses);
+            try {
+              window.localStorage.setItem(
+                `zabilo_addresses_${normPhone}`,
+                JSON.stringify(authAddresses)
+              );
+            } catch {
+              // Ignore quota error
+            }
+          }
           setIsAuthenticated(true);
           window.localStorage.setItem('zabilo_user_name', name);
           window.localStorage.setItem('zabilo_user_phone', phone);
@@ -512,6 +556,7 @@ export default function App() {
             categories={categories}
             initialQuery={searchInitQuery}
             initialCategoryId={searchInitCategory}
+            userPhone={userPhone}
             cartQuantities={cartQuantities}
             favoriteIds={favoriteIds}
             cartUnits={cartSummary.totalUnits}
@@ -582,7 +627,15 @@ export default function App() {
               setAppliedCoupon(null);
             }}
             onApplyCoupon={setAppliedCoupon}
-            onAddAddress={(addr) => setAddresses((prev) => [...prev, addr])}
+            onAddAddress={(addr) =>
+              setAddresses((prev) => {
+                const next = addr.isDefault
+                  ? [...prev.map((a) => ({ ...a, isDefault: false })), addr]
+                  : [...prev, addr];
+                void saveCustomerAddresses(next);
+                return next;
+              })
+            }
             onOrderCreated={(order) => setOrders((prev) => [order, ...prev])}
             onAddMoreProducts={() => navigateTo('home')}
             onGoToOrders={() => {
@@ -620,6 +673,23 @@ export default function App() {
               navigateTo('orders');
             }}
             onOpenNotifications={() => setNotificationsOpen(true)}
+            onDeleteAddress={(addrId) => {
+              setAddresses((prev) => {
+                const next = prev.filter((a) => a.id !== addrId);
+                void saveCustomerAddresses(next);
+                return next;
+              });
+            }}
+            onSetDefaultAddress={(addrId) => {
+              setAddresses((prev) => {
+                const next = prev.map((a) => ({
+                  ...a,
+                  isDefault: a.id === addrId,
+                }));
+                void saveCustomerAddresses(next);
+                return next;
+              });
+            }}
             onUpdateProfile={async ({ name, email, avatar }) => {
               const res = await updateUserProfile({ name, email, avatar });
               if (!res.ok) {
@@ -637,13 +707,23 @@ export default function App() {
               return { ok: true };
             }}
             onLogout={() => {
+              const prevPhone = userPhone;
               void logoutSession();
               window.localStorage.removeItem('zabilo_user_name');
               window.localStorage.removeItem('zabilo_user_phone');
               window.localStorage.removeItem('zabilo_user_email');
               window.localStorage.removeItem('zabilo_user_avatar');
+              window.localStorage.removeItem('zabilo_addresses_v1');
+              if (prevPhone) {
+                window.localStorage.removeItem(
+                  `zabilo_addresses_${normalizeIranPhone(prevPhone)}`
+                );
+              }
+              setUserName('کاربر زبیلو');
+              setUserPhone('');
               setUserEmail('');
               setUserAvatar('');
+              setAddresses([]);
               setOrders([]);
               setIsAuthenticated(false);
             }}

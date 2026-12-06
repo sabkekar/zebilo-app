@@ -28,7 +28,9 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { isNativeCapacitorRuntime } from '../lib/zabiloApi';
 import {
   AVATAR_PRESET_IDS,
+  buildCourierMapUrl,
   formatIranPhoneDisplay,
+  isValidCoordinatePair,
   toPersianDigits,
   type AppOrder,
   type DeliveryAddress,
@@ -48,6 +50,8 @@ interface ProfileViewProps {
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
+  onDeleteAddress?: (addressId: string) => void;
+  onSetDefaultAddress?: (addressId: string) => void;
   onUpdateProfile: (payload: {
     name: string;
     email?: string;
@@ -106,11 +110,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenCart,
   onOpenOrdersWithFilter,
   onOpenNotifications,
+  onDeleteAddress,
+  onSetDefaultAddress,
   onUpdateProfile,
   onLogout,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [addressesModalOpen, setAddressesModalOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(userName);
   const [emailDraft, setEmailDraft] = useState(userEmail);
   const [avatarDraft, setAvatarDraft] = useState(userAvatar);
@@ -299,20 +306,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <button
             type="button"
-            onClick={() =>
-              setInfoModal({
-                title: 'آدرس‌های ثبت‌شده',
-                body:
-                  addresses.length > 0
-                    ? addresses
-                        .map(
-                          (a) =>
-                            `${a.label}: ${a.city ? `${a.city}، ` : ''}${a.addressLine}`
-                        )
-                        .join('\n')
-                    : 'هنوز آدرسی ثبت نشده است. هنگام ثبت سفارش در مرحله تسویه حساب می‌توانید آدرس خود را اضافه کنید.',
-              })
-            }
+            onClick={() => setAddressesModalOpen(true)}
             className="space-y-1 hover:opacity-80"
           >
             <MapPin className="w-5 h-5 text-[#0F7B33] mx-auto" />
@@ -450,19 +444,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {
             label: 'آدرس‌های من',
             Icon: MapPin,
-            action: () =>
-              setInfoModal({
-                title: 'آدرس‌های ذخیره‌شده',
-                body:
-                  addresses.length > 0
-                    ? addresses
-                        .map(
-                          (a) =>
-                            `${a.label}: ${a.city ? `${a.city}، ` : ''}${a.addressLine}`
-                        )
-                        .join('\n')
-                    : 'هنوز آدرسی ثبت نشده است. در مرحله تسویه حساب می‌توانید آدرس تحویل اضافه کنید.',
-              }),
+            action: () => setAddressesModalOpen(true),
           },
           {
             label: 'روش‌های پرداخت',
@@ -567,6 +549,118 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <button
               type="button"
               onClick={() => setInfoModal(null)}
+              className="w-full h-11 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold"
+            >
+              بستن
+            </button>
+          </div>
+        </div>
+      )}
+
+      {addressesModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="آدرس‌های من"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-extrabold text-slate-900">
+                آدرس‌های ذخیره‌شده ({toPersianDigits(addresses.length)})
+              </h2>
+              <button
+                type="button"
+                aria-label="بستن پنجره آدرس‌ها"
+                onClick={() => setAddressesModalOpen(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {addresses.length === 0 ? (
+              <div className="rounded-2xl bg-slate-50 p-4 text-center space-y-1.5">
+                <MapPin className="w-6 h-6 text-[#0F7B33] mx-auto" />
+                <p className="text-xs font-bold text-slate-800">
+                  هنوز آدرسی ذخیره نشده است.
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  در مرحله تسویه حساب می‌توانید آدرس و لوکیشن نقشه خود را ثبت کنید تا در تمام ورودهای بعدی ذخیره بماند.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {addresses.map((addr) => {
+                  const hasMapCoords = isValidCoordinatePair(addr.lat, addr.lng);
+                  return (
+                    <div
+                      key={addr.id}
+                      className={`rounded-2xl border p-3.5 space-y-2 ${
+                        addr.isDefault
+                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-extrabold text-slate-900">
+                              {addr.label}
+                            </span>
+                            {addr.isDefault && (
+                              <span className="px-2 py-0.5 rounded-lg bg-[#0F7B33] text-white text-[10px] font-bold">
+                                آدرس پیش‌فرض
+                              </span>
+                            )}
+                            {hasMapCoords && (
+                              <a
+                                href={buildCourierMapUrl(addr.lat!, addr.lng!)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F7B33] bg-[#EBF7EE] px-2 py-0.5 rounded-lg hover:underline"
+                              >
+                                <MapPin className="w-3 h-3" />
+                                <span>موقعیت نقشه</span>
+                              </a>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 leading-5">
+                            {addr.city ? `${addr.city}، ` : ''}
+                            {addr.addressLine}
+                          </p>
+                        </div>
+
+                        {onDeleteAddress && (
+                          <button
+                            type="button"
+                            aria-label={`حذف آدرس ${addr.label}`}
+                            onClick={() => onDeleteAddress(addr.id)}
+                            className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center shrink-0 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {!addr.isDefault && onSetDefaultAddress && (
+                        <button
+                          type="button"
+                          onClick={() => onSetDefaultAddress(addr.id)}
+                          className="text-[11px] font-bold text-[#0F7B33] hover:underline"
+                        >
+                          تنظیم به عنوان آدرس پیش‌فرض
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setAddressesModalOpen(false)}
               className="w-full h-11 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold"
             >
               بستن

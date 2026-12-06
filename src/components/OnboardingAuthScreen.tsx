@@ -144,6 +144,9 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
           phone: res.customer?.phone || normalizeIranPhone(phoneInput),
           email: res.customer?.email || '',
           avatar: res.customer?.avatar || '',
+          addresses: Array.isArray(res.customer?.addresses)
+            ? res.customer.addresses
+            : undefined,
         });
       } catch {
         setOtpError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت گوشی خود را بررسی کنید.');
