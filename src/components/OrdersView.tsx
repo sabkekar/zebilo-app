@@ -215,6 +215,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       <p className="text-sm sm:text-base font-black text-[#0F7B33] tabular-nums whitespace-nowrap">
                         {formatToman(order.totalAmount)}
                       </p>
+                      {typeof order.walletUsed === 'number' && order.walletUsed > 0 && (
+                        <p className="text-[10px] font-bold text-emerald-700 tabular-nums mt-0.5">
+                          کسر از کیف پول: {formatToman(order.walletUsed)}
+                        </p>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -375,6 +380,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   {selectedOrder.paymentMethodTitle}
                 </span>
               </div>
+              {typeof selectedOrder.walletUsed === 'number' && selectedOrder.walletUsed > 0 && (
+                <div className="flex justify-between text-[#0F7B33]">
+                  <span>کسر از کیف پول زبیلو</span>
+                  <span className="font-bold tabular-nums">
+                    - {formatToman(selectedOrder.walletUsed)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between pt-2 border-t border-slate-100 text-sm">
                 <span className="font-extrabold text-slate-900">مبلغ کل</span>
                 <span className="font-black text-[#0F7B33] tabular-nums">

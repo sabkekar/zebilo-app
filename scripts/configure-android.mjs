@@ -35,19 +35,52 @@ const manifestEntries = [
     check: 'android.permission.ACCESS_COARSE_LOCATION',
     xml: '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
   },
+  {
+    check: 'android.permission.POST_NOTIFICATIONS',
+    xml: '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+  },
 ];
 
 const missingManifestLines = manifestEntries
   .filter((entry) => !manifest.includes(entry.check))
   .map((entry) => entry.xml);
 
+let manifestUpdated = false;
 if (missingManifestLines.length > 0) {
   manifest = manifest.replace(
     '</manifest>',
     `\n${missingManifestLines.join('\n')}\n</manifest>`
   );
+  manifestUpdated = true;
+}
+
+if (!manifest.includes('com.google.firebase.messaging.default_notification_channel_id')) {
+  manifest = manifest.replace(
+    '</application>',
+    `        <meta-data\n            android:name="com.google.firebase.messaging.default_notification_channel_id"\n            android:value="zabilo_general_notifications" />\n    </application>`
+  );
+  manifestUpdated = true;
+}
+
+if (!manifest.includes('ZABILO_OPEN_CONTENT')) {
+  manifest = manifest.replace(
+    '</activity>',
+    `            <intent-filter>\n                <action android:name="ZABILO_OPEN_CONTENT" />\n                <category android:name="android.intent.category.DEFAULT" />\n            </intent-filter>\n        </activity>`
+  );
+  manifestUpdated = true;
+}
+
+if (manifestUpdated) {
   fs.writeFileSync(manifestPath, manifest, 'utf-8');
-  console.log('Updated AndroidManifest.xml with SMS & location permissions.');
+  console.log('Updated AndroidManifest.xml with SMS, location, POST_NOTIFICATIONS, and FCM channel/click_action.');
+}
+
+// 1b. Copy optional google-services.json from repo root into android/app/
+const rootGoogleServices = path.join(rootDir, 'google-services.json');
+const appGoogleServices = path.join(androidDir, 'app', 'google-services.json');
+if (fs.existsSync(rootGoogleServices)) {
+  fs.copyFileSync(rootGoogleServices, appGoogleServices);
+  console.log('Copied google-services.json into android/app/google-services.json.');
 }
 
 // 2. Patch android/app/build.gradle with Google Play Services Auth API Phone (SMS User Consent fallback)
@@ -122,6 +155,9 @@ const mainActivityJava = `package ir.zabilo.shop;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -139,6 +175,7 @@ import android.webkit.WebView;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
@@ -153,6 +190,8 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private static final int REQ_SMS_PERMISSION = 4101;
     private static final int REQ_LOCATION_PERMISSION = 4102;
+    private static final int REQ_POST_NOTIFICATIONS = 4103;
+    private static final String PUSH_CHANNEL_ID = "zabilo_general_notifications";
     private static final String AUTH_PREFS_NAME = "zabilo_secure_auth";
     private static final String AUTH_SESSION_KEY = "session_v1";
     private static final Pattern OTP_PATTERN = Pattern.compile("(?<!\\\\d)(\\\\d{6})(?!\\\\d)");
@@ -161,6 +200,7 @@ public class MainActivity extends BridgeActivity {
     private BroadcastReceiver consentSmsReceiver;
     private boolean directReceiverRegistered = false;
     private boolean consentReceiverRegistered = false;
+    private String pendingPushLaunchJson = "";
 
     private final ActivityResultLauncher<Intent> smsConsentLauncher =
         registerForActivityResult(
@@ -203,16 +243,99 @@ public class MainActivity extends BridgeActivity {
             // Non-fatal styling guard
         }
 
+        ensurePushNotificationChannel();
+        capturePushIntent(getIntent(), false);
+
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeBridge(), "ZabiloNativeSms");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeStorageBridge(), "ZabiloNativeStorage");
+            this.bridge.getWebView().addJavascriptInterface(new ZabiloNativePushBridge(), "ZabiloNativePush");
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        capturePushIntent(intent, true);
     }
 
     @Override
     public void onDestroy() {
         stopSmsListeners();
         super.onDestroy();
+    }
+
+    private void ensurePushNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                if (manager != null) {
+                    NotificationChannel channel = new NotificationChannel(
+                        PUSH_CHANNEL_ID,
+                        "اعلان‌ها و سفارش‌های زبیلو",
+                        NotificationManager.IMPORTANCE_HIGH
+                    );
+                    channel.setDescription("اطلاع‌رسانی وضعیت سفارش‌ها، تخفیف‌ها و محصولات جدید");
+                    channel.enableVibration(true);
+                    manager.createNotificationChannel(channel);
+                }
+            } catch (Exception ignored) {
+                // Ignore if notification service unavailable
+            }
+        }
+    }
+
+    private void capturePushIntent(Intent intent, boolean dispatchImmediately) {
+        if (intent == null) return;
+        Bundle extras = intent.getExtras();
+        if (extras == null) return;
+
+        String action = intent.getAction();
+        boolean isPushAction = "ZABILO_OPEN_CONTENT".equals(action)
+            || extras.containsKey("notification_id")
+            || extras.containsKey("type")
+            || extras.containsKey("target_id")
+            || extras.containsKey("google.message_id");
+        if (!isPushAction) return;
+
+        try {
+            JSONObject payload = new JSONObject();
+            String[] keys = { "notification_id", "type", "target_id", "url", "title", "body", "image" };
+            for (String key : keys) {
+                Object val = extras.get(key);
+                if (val != null) {
+                    payload.put(key, String.valueOf(val));
+                }
+            }
+            if (payload.length() == 0) return;
+            String json = payload.toString();
+            pendingPushLaunchJson = json;
+            if (dispatchImmediately && this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                String js = "window.dispatchEvent(new CustomEvent('zabilo-push-action',{detail:"
+                    + json
+                    + "}));";
+                webView.post(() -> webView.evaluateJavascript(js, null));
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed intent extras
+        }
+    }
+
+    private void requestPostNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            runOnUiThread(() -> {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                        REQ_POST_NOTIFICATIONS
+                    );
+                }
+            });
+        }
     }
 
     private void startSmsListeners() {
@@ -509,8 +632,68 @@ public class MainActivity extends BridgeActivity {
             return true;
         }
     }
+    private final class ZabiloNativePushBridge {
+        @JavascriptInterface
+        public boolean hasFirebaseConfigured() {
+            int resId = getResources().getIdentifier("google_app_id", "string", getPackageName());
+            return resId != 0;
+        }
+
+        @JavascriptInterface
+        public String consumePendingPushLaunch() {
+            String copy = pendingPushLaunchJson != null ? pendingPushLaunchJson : "";
+            pendingPushLaunchJson = "";
+            return copy;
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            requestPostNotificationPermission();
+        }
+
+        @JavascriptInterface
+        public boolean showLocalNotification(String title, String body, String dataJson) {
+            try {
+                ensurePushNotificationChannel();
+                Intent tapIntent = new Intent(MainActivity.this, MainActivity.class);
+                tapIntent.setAction("ZABILO_OPEN_CONTENT");
+                tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                if (dataJson != null && !dataJson.trim().isEmpty()) {
+                    JSONObject obj = new JSONObject(dataJson);
+                    String[] keys = { "notification_id", "type", "target_id", "url", "title", "body", "image" };
+                    for (String key : keys) {
+                        if (obj.has(key) && !obj.isNull(key)) {
+                            tapIntent.putExtra(key, obj.optString(key, ""));
+                        }
+                    }
+                }
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+                PendingIntent pi = PendingIntent.getActivity(
+                    MainActivity.this,
+                    (int) (System.currentTimeMillis() & 0xffff),
+                    tapIntent,
+                    flags
+                );
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(MainActivity.this, PUSH_CHANNEL_ID)
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentTitle(title != null && !title.isEmpty() ? title : "زبیلو")
+                    .setContentText(body != null ? body : "")
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setContentIntent(pi);
+                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    manager.notify((int) (System.currentTimeMillis() & 0xffff), builder.build());
+                    return true;
+                }
+            } catch (Exception ignored) {
+                return false;
+            }
+            return false;
+        }
+    }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, and status bar contrast.');
+console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, and status bar contrast.');

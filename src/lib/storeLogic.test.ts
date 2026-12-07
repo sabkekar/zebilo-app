@@ -10,6 +10,7 @@ import {
   calculateCartSummary,
   canPayWithWallet,
   computeAvailableDeliverySlots,
+  computeWalletSplit,
   extractOtpDigits,
   formatToman,
   inferCategoryVisualKey,
@@ -464,12 +465,12 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.6.0 supports X-Zabilo-Token, FAQs, support tickets, wallet, referrals, and linked banners', () => {
+test('WP plugin v1.7.0 supports X-Zabilo-Token, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, and linked banners', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.6.0'));
+  assert.ok(phpPluginSource.includes('Version: 1.7.0'));
   assert.ok(phpPluginSource.includes('X-Zabilo-Token'));
   assert.ok(phpPluginSource.includes('zabilo_rest_require_customer_token'));
   assert.ok(phpPluginSource.includes("'zabilo_invalid_token'"));
@@ -487,6 +488,11 @@ test('WP plugin v1.6.0 supports X-Zabilo-Token, FAQs, support tickets, wallet, r
   assert.ok(phpPluginSource.includes('zabilo-support-tickets'));
   assert.ok(phpPluginSource.includes('zabilo-wallet-referrals'));
   assert.ok(phpPluginSource.includes('zabilo_maybe_reward_referral_on_first_order'));
+  assert.ok(phpPluginSource.includes('signup_gift_amount'));
+  assert.ok(phpPluginSource.includes('_zabilo_signup_gift_granted'));
+  assert.ok(phpPluginSource.includes('WC_Order_Item_Fee'));
+  assert.ok(phpPluginSource.includes('_zabilo_wallet_used'));
+  assert.ok(phpPluginSource.includes('useWallet'));
   assert.ok(phpPluginSource.includes('targetProductId'));
   assert.ok(phpPluginSource.includes('targetUrl'));
 });
@@ -557,6 +563,51 @@ test('buildInviteMessage, validateReferralPhone, and canPayWithWallet enforce sa
   assert.equal(canPayWithWallet(49000, 50000), false);
   assert.equal(canPayWithWallet(50000, 50000), true);
   assert.equal(canPayWithWallet(120000, 50000), true);
+
+  assert.deepEqual(computeWalletSplit(25000, 170000, false), {
+    walletUsed: 0,
+    remainingPayable: 170000,
+    coveredByWalletFull: false,
+  });
+  assert.deepEqual(computeWalletSplit(0, 170000, true), {
+    walletUsed: 0,
+    remainingPayable: 170000,
+    coveredByWalletFull: false,
+  });
+  assert.deepEqual(computeWalletSplit(25000, 170000, true), {
+    walletUsed: 25000,
+    remainingPayable: 145000,
+    coveredByWalletFull: false,
+  });
+  assert.deepEqual(computeWalletSplit(170000, 170000, true), {
+    walletUsed: 170000,
+    remainingPayable: 0,
+    coveredByWalletFull: true,
+  });
+  assert.deepEqual(computeWalletSplit(250000, 170000, true), {
+    walletUsed: 170000,
+    remainingPayable: 0,
+    coveredByWalletFull: true,
+  });
+
+  const partialWalletOrder = mapWooOrderToAppOrder({
+    id: 5002,
+    status: 'processing',
+    total: '145000',
+    shipping_total: '0',
+    discount_total: '0',
+    payment_method: 'cod',
+    payment_method_title: 'پرداخت درب منزل (مابقی پس از کسر کیف پول)',
+    meta_data: [
+      { key: '_zabilo_payment_channel', value: 'cod' },
+      { key: '_zabilo_wallet_used', value: '25000' },
+    ],
+    line_items: [{ product_id: 1002, name: 'برنج ایرانی طارم', quantity: 1, total: '170000' }],
+  });
+  assert.equal(partialWalletOrder.walletUsed, 25000);
+  assert.equal(partialWalletOrder.totalAmount, 145000);
+  assert.equal(partialWalletOrder.subtotal, 170000);
+  assert.equal(partialWalletOrder.paymentMethod, 'cod');
 });
 
 test('Android native configuration embeds synchronous SharedPreferences auth storage, speech search, and share bridges', () => {
@@ -575,6 +626,12 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('ic_launcher_foreground.png'));
   assert.ok(androidScript.includes('ic_launcher_background.xml'));
   assert.ok(androidScript.includes('mipmap-anydpi-v26'));
+  assert.ok(androidScript.includes('POST_NOTIFICATIONS'));
+  assert.ok(androidScript.includes('ZABILO_OPEN_CONTENT'));
+  assert.ok(androidScript.includes('zabilo_general_notifications'));
+  assert.ok(androidScript.includes('ZabiloNativePush'));
+  assert.ok(androidScript.includes('consumePendingPushLaunch'));
+  assert.ok(androidScript.includes('hasFirebaseConfigured'));
 
   for (const rel of [
     'public/pwa-192x192.png',
@@ -590,4 +647,77 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
     assert.ok(buf.length > 1000, `Expected non-empty icon asset: ${rel}`);
   }
 });
+
+test('extractPushNotificationPayload, resolvePushDestination, and mergePushNotifications handle WP push schemas safely', async () => {
+  const {
+    extractPushNotificationPayload,
+    resolvePushDestination,
+    mergePushNotifications,
+  } = await import('./storeLogic');
+
+  const extracted = extractPushNotificationPayload({
+    title: 'وضعیت سفارش تغییر کرد',
+    body: 'سفارش شما ارسال شد.',
+    data: {
+      type: 'order',
+      target_id: '5512',
+      notification_id: '89',
+      image: 'https://zebilo.ir/banner.jpg',
+    },
+  });
+  assert.deepEqual(extracted, {
+    notification_id: '89',
+    title: 'وضعیت سفارش تغییر کرد',
+    body: 'سفارش شما ارسال شد.',
+    type: 'order',
+    target_id: '5512',
+    image: 'https://zebilo.ir/banner.jpg',
+  });
+
+  assert.deepEqual(
+    resolvePushDestination({ type: 'product', target_id: '420' }),
+    { kind: 'product', productId: 420 }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'product', url: 'https://zebilo.ir/?p=712' }),
+    { kind: 'product', productId: 712 }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'category', target_id: 'dairy' }),
+    { kind: 'category', categoryId: 'dairy' }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'order', target_id: '9001' }),
+    { kind: 'order', orderId: '9001' }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'wallet' }),
+    { kind: 'wallet' }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'url', url: 'https://zebilo.ir/promo' }),
+    { kind: 'url', url: 'https://zebilo.ir/promo' }
+  );
+  assert.deepEqual(
+    resolvePushDestination({ type: 'url', url: 'javascript:alert(1)' }),
+    { kind: 'home' }
+  );
+
+  const merged = mergePushNotifications(
+    [
+      { id: 10, title: 'جدید', body: 'متن ۱', data: { type: 'general' }, created_at: '2026-12-06' },
+      { id: 12, title: 'تخفیف', body: 'متن ۲', data: { type: 'wallet' }, created_at: '2026-12-07' },
+    ],
+    [
+      { id: 10, title: 'قدیمی', body: 'متن', data: {}, created_at: '2026-12-05', read: true },
+    ],
+    [12]
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 12);
+  assert.equal(merged[0].read, true);
+  assert.equal(merged[1].id, 10);
+  assert.equal(merged[1].read, true);
+});
+
 

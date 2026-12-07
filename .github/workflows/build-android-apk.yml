@@ -36,9 +36,13 @@ jobs:
 
       - name: Add Capacitor Android platform
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/preferences@^7
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/preferences@^7 @capacitor/push-notifications@^7
           if [ ! -d "android" ]; then
             npx cap add android
+          fi
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
+            printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > google-services.json
+            printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
           fi
           npx cap sync android
           node scripts/configure-android.mjs

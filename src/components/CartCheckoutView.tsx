@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import {
   calculateCartSummary,
-  canPayWithWallet,
+  computeWalletSplit,
   computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
@@ -128,6 +128,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   }, [deliveryEval.slots, selectedSlotId]);
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('online');
+  const [useWallet, setUseWallet] = useState(false);
   const [orderNote, setOrderNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -162,7 +163,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   );
 
-  const walletAffordable = canPayWithWallet(walletBalance, summary.totalPayable);
+  const walletSplit = computeWalletSplit(walletBalance, summary.totalPayable, useWallet);
 
   useEffect(() => {
     if (activeAddress && submitError) {
@@ -171,10 +172,16 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   }, [activeAddress, submitError]);
 
   useEffect(() => {
-    if (paymentMethod === 'wallet' && !walletAffordable) {
-      setPaymentMethod('online');
+    if (walletBalance <= 0 && useWallet) {
+      setUseWallet(false);
     }
-  }, [paymentMethod, walletAffordable]);
+  }, [walletBalance, useWallet]);
+
+  useEffect(() => {
+    if (paymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
+      setPaymentMethod('cod');
+    }
+  }, [paymentMethod, walletSplit.coveredByWalletFull]);
 
   const handleValidateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,12 +238,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setSubmitError('لطفاً بازه زمانی تحویل را انتخاب کنید.');
       return;
     }
-    if (paymentMethod === 'wallet' && !walletAffordable) {
-      setSubmitError('موجودی کیف پول برای پرداخت این سفارش کافی نیست.');
-      return;
-    }
     setIsSubmitting(true);
     setSubmitError('');
+
+    const submittedMethod: PaymentMethodId = walletSplit.coveredByWalletFull
+      ? 'wallet'
+      : paymentMethod === 'cod'
+        ? 'cod'
+        : 'online';
 
     try {
       const data = await createStoreOrder({
@@ -245,7 +254,8 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         address: activeAddress,
         deliverySlot: activeSlot,
         shippingMethod,
-        paymentMethod,
+        paymentMethod: submittedMethod,
+        useWallet,
         customerNote: orderNote.trim() || undefined,
         couponCode: appliedCoupon?.code,
         items,
@@ -324,14 +334,26 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 {createdOrder.deliveryWindowLabel}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">روش پرداخت</span>
-              <span className="font-bold text-slate-800">
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500 shrink-0">روش پرداخت</span>
+              <span className="font-bold text-slate-800 text-left">
                 {createdOrder.paymentMethodTitle}
               </span>
             </div>
+            {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0 && (
+              <div className="flex justify-between text-[#0F7B33]">
+                <span>کسر از کیف پول زبیلو</span>
+                <span className="font-bold tabular-nums">
+                  - {formatToman(createdOrder.walletUsed)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between pt-2 border-t border-slate-200">
-              <span className="font-bold text-slate-700">مبلغ کل</span>
+              <span className="font-bold text-slate-700">
+                {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0
+                  ? 'مبلغ باقی‌مانده قابل پرداخت'
+                  : 'مبلغ کل'}
+              </span>
               <span className="font-extrabold text-[#0F7B33] tabular-nums">
                 {formatToman(createdOrder.totalAmount)}
               </span>
@@ -927,83 +949,155 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     </span>
                   </div>
                 )}
+                {walletSplit.walletUsed > 0 && (
+                  <div className="flex justify-between text-[#0F7B33]">
+                    <span>کسر از کیف پول زبیلو</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(walletSplit.walletUsed)}
+                    </span>
+                  </div>
+                )}
                 <div className="pt-2 border-t border-slate-100 flex justify-between text-sm">
-                  <span className="font-extrabold text-slate-900">مبلغ قابل پرداخت</span>
+                  <span className="font-extrabold text-slate-900">
+                    {walletSplit.walletUsed > 0 ? 'مبلغ باقی‌مانده قابل پرداخت' : 'مبلغ قابل پرداخت'}
+                  </span>
                   <span className="font-black text-[#0F7B33] tabular-nums">
-                    {formatToman(summary.totalPayable)}
+                    {formatToman(walletSplit.remainingPayable)}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Payment Method */}
-            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
+            {/* Wallet Deduction + Remainder Payment Method */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
               <h2 className="text-sm font-extrabold text-slate-900">روش پرداخت</h2>
-              {[
-                {
-                  id: 'online' as PaymentMethodId,
-                  title: 'پرداخت آنلاین',
-                  sub: 'کلیه کارت‌های بانکی شتاب',
-                  icon: CreditCard,
-                  disabled: false,
-                },
-                {
-                  id: 'cod' as PaymentMethodId,
-                  title: 'پرداخت درب منزل',
-                  sub: 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
-                  icon: Banknote,
-                  disabled: false,
-                },
-                ...(walletBalance > 0
-                  ? [
-                      {
-                        id: 'wallet' as PaymentMethodId,
-                        title: 'کیف پول زبیلو',
-                        sub: walletAffordable
-                          ? `موجودی کیف پول شما: ${formatToman(walletBalance)}`
-                          : `موجودی: ${formatToman(walletBalance)} (${formatToman(
-                              summary.totalPayable - walletBalance
-                            )} کمبود برای این سفارش)`,
-                        icon: Wallet,
-                        disabled: !walletAffordable,
-                      },
-                    ]
-                  : []),
-              ].map((method) => {
-                const selected = paymentMethod === method.id;
-                return (
-                  <button
-                    key={method.id}
-                    type="button"
-                    disabled={method.disabled}
-                    onClick={() => setPaymentMethod(method.id)}
-                    className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
-                      method.disabled
-                        ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
-                        : selected
-                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
-                          : 'border-slate-200 hover:border-slate-300'
+
+              {walletBalance > 0 && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useWallet}
+                  data-testid="checkout-wallet-toggle"
+                  onClick={() => setUseWallet((prev) => !prev)}
+                  className={`w-full text-right rounded-2xl border p-3.5 flex items-center justify-between gap-3 transition ${
+                    useWallet
+                      ? 'border-[#0F7B33] bg-[#EFF7F1]'
+                      : 'border-emerald-200/80 bg-[#F7FBF8] hover:border-[#0F7B33]/60'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-white border border-emerald-100 text-[#0F7B33] flex items-center justify-center shrink-0">
+                      <Wallet className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-extrabold text-slate-900">
+                        استفاده از موجودی کیف پول زبیلو
+                      </p>
+                      <p className="text-[11px] text-slate-600 tabular-nums">
+                        موجودی شما: <strong className="text-[#0F7B33]">{formatToman(walletBalance)}</strong>
+                      </p>
+                      {useWallet ? (
+                        <p className="text-[11px] font-bold text-[#0F7B33] tabular-nums pt-0.5">
+                          {walletSplit.coveredByWalletFull
+                            ? `کل مبلغ (${formatToman(walletSplit.walletUsed)}) از کیف پول پرداخت می‌شود.`
+                            : `${formatToman(walletSplit.walletUsed)} از کیف پول کسر و مابقی (${formatToman(
+                                walletSplit.remainingPayable
+                              )}) پرداخت می‌شود.`}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 pt-0.5">
+                          برای کسر خودکار از مبلغ سبد خرید فعال کنید (مابقی نقدی یا آنلاین)
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`w-11 h-6 rounded-full p-0.5 flex items-center transition shrink-0 ${
+                      useWallet ? 'bg-[#0F7B33] justify-start' : 'bg-slate-300 justify-end'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <method.icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
-                      <div>
-                        <p className="text-xs font-bold text-slate-900">{method.title}</p>
-                        <p className="text-[11px] text-slate-500">{method.sub}</p>
-                      </div>
-                    </div>
-                    <span
-                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                        selected ? 'border-[#0F7B33]' : 'border-slate-300'
-                      }`}
-                    >
-                      {selected && (
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+                    <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                  </span>
+                </button>
+              )}
+
+              {walletSplit.coveredByWalletFull ? (
+                <div className="rounded-2xl bg-[#EBF7EE] border border-[#CBE5D2] p-3 text-xs font-bold text-[#114222] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                  <span>کل سفارش با موجودی کیف پول تسویه می‌شود</span>
+                  <span className="tabular-nums text-[11px] text-[#0F7B33] shrink-0">
+                    مبلغ نقدی/آنلاین: ۰ تومان
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {walletSplit.walletUsed > 0 && (
+                    <p className="text-[11px] font-bold text-slate-600 pt-1">
+                      روش پرداخت مبلغ باقی‌مانده ({formatToman(walletSplit.remainingPayable)}):
+                    </p>
+                  )}
+                  {[
+                    {
+                      id: 'cod' as PaymentMethodId,
+                      title:
+                        walletSplit.walletUsed > 0
+                          ? 'پرداخت نقدی / درب منزل (مابقی مبلغ)'
+                          : 'پرداخت درب منزل',
+                      sub:
+                        walletSplit.walletUsed > 0
+                          ? `مبلغ ${formatToman(
+                              walletSplit.remainingPayable
+                            )} را زمان تحویل نقدی یا با کارتخوان بپردازید`
+                          : 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
+                      icon: Banknote,
+                    },
+                    {
+                      id: 'online' as PaymentMethodId,
+                      title:
+                        walletSplit.walletUsed > 0
+                          ? 'پرداخت آنلاین (مابقی مبلغ)'
+                          : 'پرداخت آنلاین',
+                      sub:
+                        walletSplit.walletUsed > 0
+                          ? `پرداخت آنلاین مبلغ ${formatToman(
+                              walletSplit.remainingPayable
+                            )} با کارت بانکی`
+                          : 'کلیه کارت‌های بانکی شتاب',
+                      icon: CreditCard,
+                    },
+                  ].map((method) => {
+                    const selected = paymentMethod === method.id;
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(method.id)}
+                        className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
+                          selected
+                            ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                            : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <method.icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
+                          <div>
+                            <p className="text-xs font-bold text-slate-900">{method.title}</p>
+                            <p className="text-[11px] text-slate-500">{method.sub}</p>
+                          </div>
+                        </div>
+                        <span
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            selected ? 'border-[#0F7B33]' : 'border-slate-300'
+                          }`}
+                        >
+                          {selected && (
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {submitError && (
@@ -1018,7 +1112,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               onClick={handleSubmitOrder}
               className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 transition"
             >
-              <span>{isSubmitting ? 'در حال ثبت سفارش...' : 'ثبت سفارش و پرداخت'}</span>
+              <span>
+                {isSubmitting
+                  ? 'در حال ثبت سفارش...'
+                  : walletSplit.coveredByWalletFull
+                    ? 'ثبت سفارش و پرداخت کامل با کیف پول'
+                    : walletSplit.walletUsed > 0
+                      ? `ثبت سفارش · ${formatToman(walletSplit.remainingPayable)}`
+                      : 'ثبت سفارش و پرداخت'}
+              </span>
               <ChevronLeft className="w-4 h-4" />
             </button>
           </div>

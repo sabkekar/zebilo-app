@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   ClipboardList,
   Home,
   LayoutGrid,
@@ -13,6 +14,7 @@ import {
 import { CartCheckoutView } from './components/CartCheckoutView';
 import { CategoriesView } from './components/CategoriesView';
 import { HomeView } from './components/HomeView';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { OnboardingAuthScreen } from './components/OnboardingAuthScreen';
 import { OrdersView } from './components/OrdersView';
 import { ProductDetailView } from './components/ProductDetailView';
@@ -23,9 +25,17 @@ import { ZabiloBasketBadgeIcon, ZabiloLogo } from './components/ZabiloVisuals';
 import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  initializePushNotifications,
+  setCustomerPushConsent,
+  syncPushRegistration,
+  unregisterPushOnLogout,
+} from './lib/pushNotifications';
+import {
   calculateCartSummary,
+  formatToman,
   normalizeIranPhone,
   resolveBannerAction,
+  resolvePushDestination,
   toPersianDigits,
   type AppCategory,
   type AppOrder,
@@ -35,10 +45,15 @@ import {
   type CouponInfo,
   type DeliveryAddress,
   type OrderStatus,
+  type PushNotificationData,
+  type PushNotificationItem,
   type ZabiloRemoteConfig,
 } from './lib/storeLogic';
 import {
+  fetchPushNotifications,
+  getCachedPushNotifications,
   getCustomerAddresses,
+  getPushConsent,
   getRemoteConfig,
   getSessionStatus,
   getStoreCatalog,
@@ -46,8 +61,10 @@ import {
   getUserProfile,
   getWalletSummary,
   logoutSession,
+  markPushNotificationReadLocal,
   saveCustomerAddresses,
   syncOrderToWp,
+  trackPushNotificationOpen,
   updateUserProfile,
 } from './lib/zabiloApi';
 
@@ -170,6 +187,26 @@ export default function App() {
   });
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [pushNotifications, setPushNotifications] = useState<PushNotificationItem[]>(() =>
+    getCachedPushNotifications()
+  );
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushConsent, setPushConsentState] = useState<boolean>(() => getPushConsent());
+  const [pushConsentMessage, setPushConsentMessage] = useState('');
+  const [foregroundPushToast, setForegroundPushToast] = useState<PushNotificationItem | null>(
+    null
+  );
+  const [walletOpenSignal, setWalletOpenSignal] = useState(0);
+  const productsRef = useRef<AppProduct[]>(products);
+  const userPhoneRef = useRef<string>(userPhone);
+
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  useEffect(() => {
+    userPhoneRef.current = userPhone;
+  }, [userPhone]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -236,6 +273,98 @@ export default function App() {
   useEffect(() => {
     void loadCatalogAndOrders(false);
   }, [loadCatalogAndOrders]);
+
+  const refreshPushInbox = useCallback(async () => {
+    setPushLoading(true);
+    try {
+      const items = await fetchPushNotifications(25);
+      setPushNotifications(items);
+    } finally {
+      setPushLoading(false);
+    }
+  }, []);
+
+  const handleOpenPushDestination = useCallback((payload: PushNotificationData) => {
+    const dest = resolvePushDestination(payload);
+    setNotificationsOpen(false);
+    setForegroundPushToast(null);
+
+    if (dest.kind === 'product') {
+      const matched = productsRef.current.find(
+        (p) => p.wpProductId === dest.productId || p.id === dest.productId
+      );
+      if (matched) {
+        setSelectedProduct(matched);
+        setRoute('product-detail');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      setSearchInitQuery('');
+      setSearchInitCategory(undefined);
+      setRoute('search');
+      return;
+    }
+
+    if (dest.kind === 'category') {
+      setSearchInitQuery('');
+      setSearchInitCategory(dest.categoryId);
+      setRoute('search');
+      return;
+    }
+
+    if (dest.kind === 'order') {
+      setOrdersFilter('all');
+      setRoute('orders');
+      void loadCatalogAndOrders(true);
+      return;
+    }
+
+    if (dest.kind === 'wallet') {
+      setWalletOpenSignal((prev) => prev + 1);
+      setRoute('profile');
+      return;
+    }
+
+    if (dest.kind === 'url') {
+      window.location.assign(dest.url);
+      return;
+    }
+
+    setRoute('home');
+  }, [loadCatalogAndOrders]);
+
+  useEffect(() => {
+    let cleanup = () => {};
+    void initializePushNotifications({
+      getPhone: () => userPhoneRef.current,
+      onForegroundNotification: (item) => {
+        setPushNotifications(getCachedPushNotifications());
+        setForegroundPushToast(item);
+      },
+      onNotificationTap: (payload) => {
+        setPushNotifications(getCachedPushNotifications());
+        handleOpenPushDestination(payload);
+      },
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    void refreshPushInbox();
+    return () => cleanup();
+  }, [handleOpenPushDestination, refreshPushInbox]);
+
+  useEffect(() => {
+    if (!foregroundPushToast) return;
+    const timer = window.setTimeout(() => {
+      setForegroundPushToast(null);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [foregroundPushToast]);
+
+  useEffect(() => {
+    if (isAuthenticated && userPhone) {
+      void syncPushRegistration(userPhone);
+    }
+  }, [isAuthenticated, userPhone]);
 
   useEffect(() => {
     let active = true;
@@ -614,7 +743,11 @@ export default function App() {
             onUpdateCartQty={handleUpdateCartQty}
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
-            onOpenNotifications={() => setNotificationsOpen(true)}
+            onOpenNotifications={() => {
+              setNotificationsOpen(true);
+              void refreshPushInbox();
+            }}
+            unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
             onOpenBanner={handleOpenBanner}
           />
         )}
@@ -754,12 +887,17 @@ export default function App() {
             addresses={addresses}
             cartUnits={cartSummary.totalUnits}
             supportPhone={remoteConfig.supportPhone}
+            unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
+            walletOpenSignal={walletOpenSignal}
             onOpenCart={() => navigateTo('cart')}
             onOpenOrdersWithFilter={(status) => {
               setOrdersFilter(status);
               navigateTo('orders');
             }}
-            onOpenNotifications={() => setNotificationsOpen(true)}
+            onOpenNotifications={() => {
+              setNotificationsOpen(true);
+              void refreshPushInbox();
+            }}
             onOpenProduct={handleOpenProduct}
             onToggleFavorite={handleToggleFavorite}
             onUpdateCartQty={handleUpdateCartQty}
@@ -800,6 +938,7 @@ export default function App() {
             }}
             onLogout={() => {
               const prevPhone = userPhone;
+              void unregisterPushOnLogout();
               void logoutSession();
               window.localStorage.removeItem('zabilo_user_name');
               window.localStorage.removeItem('zabilo_user_phone');
@@ -848,6 +987,35 @@ export default function App() {
         })}
       </nav>
 
+      {/* Mobile Floating Cart Bubble above Bottom Bar (left side, non-checkout views) */}
+      {cartSummary.totalUnits > 0 &&
+        (route === 'home' ||
+          route === 'categories' ||
+          route === 'search' ||
+          route === 'orders' ||
+          route === 'profile') && (
+          <button
+            type="button"
+            data-testid="floating-cart-bubble"
+            onClick={() => navigateTo('cart')}
+            aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
+            className="md:hidden fixed bottom-[calc(4.85rem+var(--zabilo-safe-bottom))] left-4 z-30 min-h-[46px] rounded-full bg-[#0F7B33] text-white border-2 border-white shadow-lg shadow-emerald-950/20 px-3.5 py-2 flex items-center gap-2 hover:bg-[#0A5F26] active:scale-95 transition"
+          >
+            <span className="relative flex items-center justify-center">
+              <ShoppingBasket className="w-5 h-5" />
+              <span className="absolute -top-2 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0F7B33] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
+                {toPersianDigits(cartSummary.totalUnits)}
+              </span>
+            </span>
+            <span className="flex flex-col items-start leading-tight">
+              <span className="text-[11px] font-extrabold">سبد خرید</span>
+              <span className="text-[10px] text-emerald-100 font-bold tabular-nums">
+                {formatToman(cartSummary.subtotal)}
+              </span>
+            </span>
+          </button>
+        )}
+
       {/* Offline Banner */}
       {!isOnline && (
         <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] right-4 z-50 rounded-xl bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-lg flex items-center gap-2">
@@ -856,33 +1024,81 @@ export default function App() {
         </div>
       )}
 
-      {/* Notifications Drawer */}
-      {notificationsOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-xl space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <h2 className="text-base font-extrabold text-slate-900">اعلان‌های زبیلو</h2>
-              <button
-                type="button"
-                onClick={() => setNotificationsOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* Foreground Push Notification Toast */}
+      {foregroundPushToast && (
+        <div className="fixed top-[calc(var(--zabilo-safe-top)+12px)] left-4 right-4 z-50 flex justify-center pointer-events-none">
+          <div
+            role="alert"
+            className="pointer-events-auto w-full max-w-md bg-white border border-[#CBE5D2] rounded-2xl p-3.5 shadow-xl shadow-emerald-950/15 flex items-start gap-3"
+          >
+            <div className="w-10 h-10 rounded-xl bg-[#EBF7EE] text-[#0F7B33] flex items-center justify-center shrink-0">
+              <Bell className="w-5 h-5" />
             </div>
-            <div className="space-y-2.5 text-xs">
-              <div className="rounded-2xl bg-slate-50 p-3 space-y-1">
-                <p className="font-bold text-slate-900">وضعیت اتصال به فروشگاه</p>
-                <p className="text-slate-600">
-                  {catalogSource === 'wordpress'
-                    ? 'کاتالوگ، بنرها و سفارش‌ها به‌صورت خودکار و ایمن با فروشگاه زبیلو همگام هستند.'
-                    : 'در حال برقراری ارتباط با فروشگاه زبیلو؛ لطفاً اینترنت خود را بررسی کنید.'}
+            <button
+              type="button"
+              onClick={() => {
+                void trackPushNotificationOpen(foregroundPushToast.id);
+                setPushNotifications(getCachedPushNotifications());
+                handleOpenPushDestination({
+                  ...foregroundPushToast.data,
+                  notification_id:
+                    foregroundPushToast.data?.notification_id || foregroundPushToast.id,
+                  title: foregroundPushToast.title,
+                  body: foregroundPushToast.body,
+                });
+              }}
+              className="flex-1 text-right min-w-0"
+            >
+              <p className="text-xs font-extrabold text-slate-900 truncate">
+                {foregroundPushToast.title}
+              </p>
+              {foregroundPushToast.body && (
+                <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5 leading-4">
+                  {foregroundPushToast.body}
                 </p>
-              </div>
-            </div>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setForegroundPushToast(null)}
+              aria-label="بستن اعلان"
+              className="text-slate-400 hover:text-slate-700 p-1 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}
+
+      {/* Notifications Drawer */}
+      <NotificationsDrawer
+        open={notificationsOpen}
+        notifications={pushNotifications}
+        isLoading={pushLoading}
+        consentEnabled={pushConsent}
+        consentMessage={pushConsentMessage}
+        onClose={() => {
+          setNotificationsOpen(false);
+          setPushConsentMessage('');
+        }}
+        onRefresh={() => void refreshPushInbox()}
+        onToggleConsent={async (nextEnabled) => {
+          const res = await setCustomerPushConsent(nextEnabled, userPhone);
+          setPushConsentState(res.enabled);
+          setPushConsentMessage(res.message || '');
+        }}
+        onSelectNotification={(item) => {
+          markPushNotificationReadLocal(item.id);
+          void trackPushNotificationOpen(item.data?.notification_id || item.id);
+          setPushNotifications(getCachedPushNotifications());
+          handleOpenPushDestination({
+            ...item.data,
+            notification_id: item.data?.notification_id || item.id,
+            title: item.title,
+            body: item.body,
+          });
+        }}
+      />
     </div>
   );
 }

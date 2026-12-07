@@ -46,6 +46,7 @@ interface HomeViewProps {
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
   onOpenNotifications: () => void;
+  unreadNotificationsCount?: number;
   onOpenBanner?: (banner: AppPromoBanner) => void;
 }
 
@@ -77,6 +78,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleFavorite,
   onOpenCart,
   onOpenNotifications,
+  unreadNotificationsCount = 0,
   onOpenBanner,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -149,6 +151,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
             >
               <Bell className="w-5 h-5" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0F7B33] text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                  {toPersianDigits(unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount)}
+                </span>
+              )}
             </button>
 
             <div className="md:hidden">

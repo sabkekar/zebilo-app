@@ -3,6 +3,7 @@ import {
   buildCourierMapUrl,
   buildInviteMessage,
   calculateCartSummary,
+  computeWalletSplit,
   getPaymentMethodTitle,
   isValidCoordinatePair,
   isValidWooCategory,
@@ -10,6 +11,7 @@ import {
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
+  mergePushNotifications,
   normalizeIranPhone,
   toPersianDigits,
   validateReferralPhone,
@@ -22,6 +24,7 @@ import {
   type DeliverySlot,
   type FaqItem,
   type PaymentMethodId,
+  type PushNotificationItem,
   type ReferralConfig,
   type ReferralEntry,
   type ShippingMethodId,
@@ -65,6 +68,7 @@ export interface CreateOrderPayload {
   deliverySlot: DeliverySlot;
   shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
+  useWallet?: boolean;
   customerNote?: string;
   couponCode?: string;
   items: CartItem[];
@@ -85,6 +89,11 @@ const STORAGE_KEYS = {
   tickets: 'zabilo_tickets_v1',
   wallet: 'zabilo_wallet_summary_v1',
   referrals: 'zabilo_referrals_v1',
+  pushNotifications: 'zabilo_push_notifications_v1',
+  pushReadIds: 'zabilo_push_read_ids_v1',
+  pushDeviceId: 'zabilo_push_device_id_v1',
+  pushToken: 'zabilo_push_token_v1',
+  pushConsent: 'zabilo_push_consent_v1',
 };
 
 const WP_PLUGIN_SNIPPET = `<?php
@@ -1196,6 +1205,27 @@ export async function createStoreOrder(
     }
   );
 
+  const storedWallet = readStorage<WalletSummary>(STORAGE_KEYS.wallet, {
+    balance: 0,
+    transactions: [],
+    referralConfig: SEED_REFERRAL_CONFIG,
+    referrals: [],
+  });
+  const cachedBalance = Number(
+    inMemoryCustomer?.walletBalance ?? storedWallet.balance ?? 0
+  );
+  const useWalletFlag = Boolean(payload.useWallet) || payload.paymentMethod === 'wallet';
+  const offlineSplit = computeWalletSplit(cachedBalance, summary.totalPayable, useWalletFlag);
+  const offlineEffectiveMethod: PaymentMethodId = offlineSplit.coveredByWalletFull
+    ? 'wallet'
+    : payload.paymentMethod === 'cod'
+      ? 'cod'
+      : 'online';
+  const offlinePaymentTitle =
+    offlineSplit.walletUsed > 0 && offlineSplit.remainingPayable > 0
+      ? `${getPaymentMethodTitle(offlineEffectiveMethod)} (مابقی پس از کسر کیف پول)`
+      : getPaymentMethodTitle(offlineEffectiveMethod);
+
   const hasValidCoords = isValidCoordinatePair(payload.address.lat, payload.address.lng);
   const now = new Date();
   const orderIdNum = Math.floor(4280 + Math.random() * 5000);
@@ -1208,8 +1238,8 @@ export async function createStoreOrder(
     status: 'processing',
     deliveryWindowLabel: `${payload.deliverySlot.dayLabel} (${payload.deliverySlot.timeLabel})`,
     shippingMethod,
-    paymentMethod: payload.paymentMethod,
-    paymentMethodTitle: getPaymentMethodTitle(payload.paymentMethod),
+    paymentMethod: offlineEffectiveMethod,
+    paymentMethodTitle: offlinePaymentTitle,
     addressLabel: payload.address.label,
     addressLine: `${payload.address.city}، ${payload.address.addressLine}`,
     ...(hasValidCoords
@@ -1226,7 +1256,8 @@ export async function createStoreOrder(
     subtotal: summary.subtotal,
     shippingFee: summary.shippingFee,
     discountAmount: summary.discountAmount,
-    totalAmount: summary.totalPayable,
+    ...(offlineSplit.walletUsed > 0 ? { walletUsed: offlineSplit.walletUsed } : {}),
+    totalAmount: offlineSplit.remainingPayable,
     items: payload.items.map((item) => ({
       productId: item.product.id,
       wpProductId: item.product.wpProductId,
@@ -1262,6 +1293,7 @@ export async function createStoreOrder(
           deliverySlot: payload.deliverySlot,
           shippingMethod,
           paymentMethod: payload.paymentMethod,
+          useWallet: Boolean(payload.useWallet),
           customerNote: payload.customerNote,
           couponCode: coupon?.code,
           items: payload.items.map((it) => ({
@@ -1311,12 +1343,40 @@ export async function createStoreOrder(
     newOrder.syncError = 'برای ثبت نهایی سفارش در زبیلو، با شماره موبایل خود وارد شوید.';
   }
 
+  let nextOfflineWalletBalance: number | undefined;
+  if (offlineSplit.walletUsed > 0) {
+    nextOfflineWalletBalance = Math.max(0, cachedBalance - offlineSplit.walletUsed);
+    writeStorage(STORAGE_KEYS.wallet, {
+      ...storedWallet,
+      balance: nextOfflineWalletBalance,
+      transactions: [
+        {
+          id: `tx-off-${Date.now()}`,
+          amount: offlineSplit.walletUsed,
+          type: 'debit',
+          source: 'order',
+          description: offlineSplit.coveredByWalletFull
+            ? `پرداخت کامل سفارش #${newOrder.orderNumber}`
+            : `کسر بخشی از مبلغ سفارش #${newOrder.orderNumber}`,
+          createdAt: newOrder.createdAtIso || new Date().toISOString(),
+        },
+        ...(Array.isArray(storedWallet.transactions) ? storedWallet.transactions : []),
+      ],
+    });
+    if (inMemoryCustomer) {
+      inMemoryCustomer = { ...inMemoryCustomer, walletBalance: nextOfflineWalletBalance };
+    }
+  }
+
   const existing = readStorage<AppOrder[]>(STORAGE_KEYS.orders, []);
   writeStorage(STORAGE_KEYS.orders, [newOrder, ...existing]);
 
   return {
     ok: true,
     order: newOrder,
+    ...(typeof nextOfflineWalletBalance === 'number'
+      ? { walletBalance: nextOfflineWalletBalance }
+      : {}),
     message: newOrder.wpSynced
       ? `سفارش شما با کد #${toPersianDigits(newOrder.orderNumber)} ثبت شد.`
       : 'سفارش موقتاً ذخیره شد و به‌محض برقراری اتصال به زبیلو ارسال می‌شود.',
@@ -1934,3 +1994,282 @@ export async function createReferralInvite(
 
   return { ok: false, message: 'برای ثبت دعوت ابتدا وارد حساب کاربری شوید.' };
 }
+
+function buildDirectPushHeaders(
+  token: string | null,
+  extra?: Record<string, string>
+): Record<string, string> {
+  const pushSecret =
+    typeof import.meta !== 'undefined' &&
+    typeof import.meta.env?.VITE_ZABILO_PUSH_SECRET === 'string'
+      ? import.meta.env.VITE_ZABILO_PUSH_SECRET.trim()
+      : '';
+  return {
+    Accept: 'application/json',
+    ...(token
+      ? {
+          Authorization: `Bearer ${token}`,
+          'X-Zabilo-Token': token,
+        }
+      : {}),
+    ...(pushSecret ? { 'X-App-Secret': pushSecret } : {}),
+    ...extra,
+  };
+}
+
+export function getOrCreatePushDeviceId(): string {
+  if (typeof window === 'undefined') return 'zabilo-device-ssr';
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEYS.pushDeviceId);
+    if (saved && saved.trim()) return saved.trim();
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `zbl-${crypto.randomUUID()}`
+        : `zbl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(STORAGE_KEYS.pushDeviceId, generated);
+    return generated;
+  } catch {
+    return `zbl-${Date.now()}`;
+  }
+}
+
+export function getPushConsent(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.pushConsent);
+    return raw !== '0' && raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setPushConsent(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.pushConsent, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function getCachedPushToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(STORAGE_KEYS.pushToken) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setCachedPushToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(STORAGE_KEYS.pushToken, token);
+    } else {
+      window.localStorage.removeItem(STORAGE_KEYS.pushToken);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function getCachedPushNotifications(): PushNotificationItem[] {
+  const cached = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
+  return mergePushNotifications([], cached, readIds);
+}
+
+export function markPushNotificationReadLocal(notificationId: number): number[] {
+  const prev = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
+  if (!Number.isFinite(notificationId) || notificationId <= 0) return prev;
+  const next = Array.from(new Set([notificationId, ...prev])).slice(0, 100);
+  writeStorage(STORAGE_KEYS.pushReadIds, next);
+  const existing = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  writeStorage(
+    STORAGE_KEYS.pushNotifications,
+    existing.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
+  );
+  return next;
+}
+
+export function prependLocalPushNotification(
+  item: PushNotificationItem
+): PushNotificationItem[] {
+  const existing = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
+  const next = mergePushNotifications([item], existing, readIds);
+  writeStorage(STORAGE_KEYS.pushNotifications, next);
+  return next;
+}
+
+export async function registerPushDevice(payload: {
+  fcmToken: string;
+  deviceId?: string;
+  phone?: string;
+  platform?: 'android' | 'web' | 'ios';
+  appVersion?: string;
+  topic?: string;
+}): Promise<{ ok: boolean; message?: string }> {
+  const fcmToken = String(payload.fcmToken || '').trim();
+  if (!fcmToken) return { ok: false, message: 'توکن دستگاه نامعتبر است.' };
+  setCachedPushToken(fcmToken);
+
+  const body = {
+    fcm_token: fcmToken,
+    device_id: payload.deviceId || getOrCreatePushDeviceId(),
+    phone: normalizeIranPhone(payload.phone || inMemoryCustomer?.phone || ''),
+    platform: payload.platform || 'android',
+    app_version: payload.appVersion || '1.0.0',
+    topic: payload.topic || 'zabilo_all_users',
+  };
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/push/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        message?: string;
+      };
+      return { ok: res.ok && Boolean(data.success ?? true), message: data.message };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/push/register`, {
+      method: 'POST',
+      headers: buildDirectPushHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      message?: string;
+    };
+    return { ok: res.ok && Boolean(data.success ?? true), message: data.message };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function unregisterPushDevice(
+  fcmToken?: string
+): Promise<{ ok: boolean; message?: string }> {
+  const targetToken = String(fcmToken || getCachedPushToken() || '').trim();
+  if (!targetToken) return { ok: true };
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/push/unregister', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ fcm_token: targetToken }),
+      });
+      return { ok: res.ok };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/push/unregister`, {
+      method: 'POST',
+      headers: buildDirectPushHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ fcm_token: targetToken }),
+    });
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchPushNotifications(
+  perPage = 25
+): Promise<PushNotificationItem[]> {
+  const cached = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
+
+  try {
+    let res: Response;
+    if (await hasBackendServer()) {
+      res = await fetch(`/api/store/push/notifications?per_page=${perPage}`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+      });
+    } else {
+      const token = await ensureNativeTokenLoaded();
+      res = await fetch(
+        `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/push/notifications?per_page=${perPage}`,
+        { headers: buildDirectPushHeaders(token) }
+      );
+    }
+
+    if (res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        items?: PushNotificationItem[];
+      };
+      if (Array.isArray(data.items)) {
+        const merged = mergePushNotifications(data.items, cached, readIds);
+        writeStorage(STORAGE_KEYS.pushNotifications, merged);
+        return merged;
+      }
+    }
+  } catch {
+    // Keep cached inbox on network failure
+  }
+
+  return mergePushNotifications([], cached, readIds);
+}
+
+export async function trackPushNotificationOpen(
+  notificationId: number | string
+): Promise<void> {
+  const numId = Number(notificationId);
+  if (!Number.isFinite(numId) || numId <= 0) return;
+
+  markPushNotificationReadLocal(numId);
+
+  try {
+    if (await hasBackendServer()) {
+      await fetch('/api/store/push/track-open', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ notification_id: numId }),
+      });
+      return;
+    }
+
+    const token = await ensureNativeTokenLoaded();
+    await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/push/track-open`, {
+      method: 'POST',
+      headers: buildDirectPushHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ notification_id: numId }),
+    });
+  } catch {
+    // Ignore transient analytics tracking failure
+  }
+}
+

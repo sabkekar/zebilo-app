@@ -58,6 +58,8 @@ interface ProfileViewProps {
   addresses: DeliveryAddress[];
   cartUnits: number;
   supportPhone?: string;
+  unreadNotificationsCount?: number;
+  walletOpenSignal?: number;
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
@@ -127,6 +129,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   addresses,
   cartUnits,
   supportPhone,
+  unreadNotificationsCount = 0,
+  walletOpenSignal = 0,
   onOpenCart,
   onOpenOrdersWithFilter,
   onOpenNotifications,
@@ -158,6 +162,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     open: boolean;
     tab: 'invite' | 'wallet';
   }>({ open: false, tab: 'invite' });
+
+  React.useEffect(() => {
+    if (walletOpenSignal > 0) {
+      setInviteWalletModal({ open: true, tab: 'wallet' });
+    }
+  }, [walletOpenSignal]);
 
   const [nameDraft, setNameDraft] = useState(userName);
   const [emailDraft, setEmailDraft] = useState(userEmail);
@@ -269,6 +279,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="relative min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-slate-700"
           >
             <Bell className="w-5 h-5" />
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0F7B33] text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                {toPersianDigits(unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount)}
+              </span>
+            )}
           </button>
         </div>
       </header>
@@ -527,6 +542,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 title: 'کدهای تخفیف',
                 body: 'در صورت داشتن کد تخفیف از فروشگاه، می‌توانید آن را در صفحه سبد خرید وارد و اعمال کنید.',
               }),
+          },
+          {
+            label: 'اعلان‌ها و تنظیمات پوش',
+            Icon: Bell,
+            badge:
+              unreadNotificationsCount > 0
+                ? `${toPersianDigits(unreadNotificationsCount)} جدید`
+                : undefined,
+            action: onOpenNotifications,
           },
           {
             label: 'پشتیبانی و سوالات متداول',

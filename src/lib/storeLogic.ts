@@ -134,7 +134,7 @@ export interface WalletTransaction {
   type: 'credit' | 'debit';
   amount: number;
   reason: string;
-  source: 'referral' | 'admin' | 'order';
+  source: 'referral' | 'admin' | 'order' | 'signup';
   orderId?: number;
   createdAt: string;
 }
@@ -152,6 +152,7 @@ export interface ReferralEntry {
 
 export interface ReferralConfig {
   rewardAmount: number;
+  signupGiftAmount?: number;
   downloadUrl: string;
   inviteTemplate: string;
 }
@@ -224,6 +225,7 @@ export interface AppOrder {
   subtotal: number;
   shippingFee: number;
   discountAmount: number;
+  walletUsed?: number;
   totalAmount: number;
   items: OrderItemSummary[];
 }
@@ -681,6 +683,35 @@ export function canPayWithWallet(walletBalance: number, totalPayable: number): b
   return walletBalance > 0 && walletBalance >= Math.max(0, totalPayable);
 }
 
+export interface WalletPaymentSplit {
+  walletUsed: number;
+  remainingPayable: number;
+  coveredByWalletFull: boolean;
+}
+
+export function computeWalletSplit(
+  walletBalance: number,
+  totalPayable: number,
+  useWallet: boolean
+): WalletPaymentSplit {
+  const safePayable = Math.max(0, Math.round(Number(totalPayable) || 0));
+  const safeWallet = Math.max(0, Math.round(Number(walletBalance) || 0));
+  if (!useWallet || safeWallet <= 0 || safePayable <= 0) {
+    return {
+      walletUsed: 0,
+      remainingPayable: safePayable,
+      coveredByWalletFull: false,
+    };
+  }
+  const walletUsed = Math.min(safeWallet, safePayable);
+  const remainingPayable = Math.max(0, safePayable - walletUsed);
+  return {
+    walletUsed,
+    remainingPayable,
+    coveredByWalletFull: remainingPayable === 0,
+  };
+}
+
 export function stripHtml(html: string | undefined): string {
   if (!html) return '';
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1041,7 +1072,12 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   const totalAmount = Number(wc.total || 0);
   const shippingFee = Number(wc.shipping_total || 0);
   const discountAmount = Number(wc.discount_total || 0);
-  const subtotal = Math.max(0, totalAmount - shippingFee + discountAmount);
+  const walletUsedMeta = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_wallet_used')?.value || 0
+  );
+  const walletUsed =
+    Number.isFinite(walletUsedMeta) && walletUsedMeta > 0 ? Math.round(walletUsedMeta) : 0;
+  const subtotal = Math.max(0, totalAmount - shippingFee + discountAmount + walletUsed);
   const windowMeta = wc.meta_data?.find((m) => m.key === '_zabilo_delivery_window')?.value;
   const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
     | PaymentMethodId
@@ -1090,6 +1126,7 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     subtotal,
     shippingFee,
     discountAmount,
+    ...(walletUsed > 0 ? { walletUsed } : {}),
     totalAmount,
     items: (wc.line_items || []).map((li) => ({
       productId: li.product_id,
@@ -1102,3 +1139,157 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     })),
   };
 }
+
+export type PushLinkType =
+  | 'general'
+  | 'product'
+  | 'category'
+  | 'order'
+  | 'wallet'
+  | 'post'
+  | 'url';
+
+export interface PushNotificationData {
+  notification_id?: string | number;
+  title?: string;
+  body?: string;
+  type?: PushLinkType | string;
+  target_id?: string;
+  url?: string;
+  image?: string;
+}
+
+export interface PushNotificationItem {
+  id: number;
+  title: string;
+  body: string;
+  image?: string;
+  data: PushNotificationData;
+  created_at: string;
+  read?: boolean;
+}
+
+export type ResolvedPushDestination =
+  | { kind: 'product'; productId: number }
+  | { kind: 'category'; categoryId: string }
+  | { kind: 'order'; orderId: string }
+  | { kind: 'wallet' }
+  | { kind: 'url'; url: string }
+  | { kind: 'home' };
+
+export function extractPushNotificationPayload(raw: unknown): PushNotificationData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const nestedData =
+    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null;
+  const src: Record<string, unknown> = nestedData ? { ...obj, ...nestedData } : obj;
+
+  const title = typeof src.title === 'string' ? src.title.trim() : '';
+  const body = typeof src.body === 'string' ? src.body.trim() : '';
+  const type = typeof src.type === 'string' ? src.type.trim().toLowerCase() : 'general';
+  const targetId =
+    typeof src.target_id === 'string'
+      ? src.target_id.trim()
+      : typeof src.target_id === 'number'
+        ? String(src.target_id)
+        : '';
+  const url = typeof src.url === 'string' ? src.url.trim() : '';
+  const image = sanitizeSafeAssetUrl(typeof src.image === 'string' ? src.image : undefined);
+  const notificationIdRaw = src.notification_id ?? src.id;
+  const notificationId =
+    typeof notificationIdRaw === 'number' && notificationIdRaw > 0
+      ? String(notificationIdRaw)
+      : typeof notificationIdRaw === 'string' && /^\d+$/.test(notificationIdRaw.trim())
+        ? notificationIdRaw.trim()
+        : undefined;
+
+  if (!title && !body && !targetId && !url && !notificationId && type === 'general') {
+    return null;
+  }
+
+  return {
+    ...(notificationId ? { notification_id: notificationId } : {}),
+    ...(title ? { title } : {}),
+    ...(body ? { body } : {}),
+    type: type || 'general',
+    ...(targetId ? { target_id: targetId } : {}),
+    ...(url ? { url } : {}),
+    ...(image ? { image } : {}),
+  };
+}
+
+export function resolvePushDestination(
+  data: PushNotificationData | null | undefined
+): ResolvedPushDestination {
+  if (!data) return { kind: 'home' };
+  const type = String(data.type || 'general').trim().toLowerCase();
+  const targetId = String(data.target_id || '').trim();
+  const safeUrl = sanitizeSafeAssetUrl(data.url);
+
+  if (type === 'product') {
+    let productId = Number(targetId);
+    if ((!Number.isFinite(productId) || productId <= 0) && safeUrl) {
+      const match = safeUrl.match(/[?&]p=(\d+)/i);
+      if (match) productId = Number(match[1]);
+    }
+    if (Number.isFinite(productId) && productId > 0) {
+      return { kind: 'product', productId };
+    }
+    if (safeUrl) return { kind: 'url', url: safeUrl };
+    return { kind: 'home' };
+  }
+
+  if (type === 'category') {
+    if (targetId) return { kind: 'category', categoryId: targetId };
+    if (safeUrl) return { kind: 'url', url: safeUrl };
+    return { kind: 'home' };
+  }
+
+  if (type === 'order') {
+    if (targetId) return { kind: 'order', orderId: targetId };
+    return { kind: 'order', orderId: '' };
+  }
+
+  if (type === 'wallet') {
+    return { kind: 'wallet' };
+  }
+
+  if (type === 'post' || type === 'url') {
+    if (safeUrl) return { kind: 'url', url: safeUrl };
+    return { kind: 'home' };
+  }
+
+  if (safeUrl) return { kind: 'url', url: safeUrl };
+  return { kind: 'home' };
+}
+
+export function mergePushNotifications(
+  incoming: PushNotificationItem[],
+  existing: PushNotificationItem[],
+  readIds: number[] = []
+): PushNotificationItem[] {
+  const readSet = new Set(readIds.filter((n) => Number.isFinite(n) && n > 0));
+  const map = new Map<number, PushNotificationItem>();
+
+  for (const item of [...existing, ...incoming]) {
+    if (!item || !Number.isFinite(Number(item.id)) || Number(item.id) <= 0) continue;
+    const id = Number(item.id);
+    const prev = map.get(id);
+    const cleanImg = sanitizeSafeAssetUrl(item.image || item.data?.image);
+    const merged: PushNotificationItem = {
+      id,
+      title: String(item.title || item.data?.title || 'اعلان جدید زبیلو'),
+      body: String(item.body || item.data?.body || ''),
+      ...(cleanImg ? { image: cleanImg } : {}),
+      data: item.data || {},
+      created_at: item.created_at || prev?.created_at || new Date().toISOString(),
+      read: Boolean(prev?.read || item.read || readSet.has(id)),
+    };
+    map.set(id, merged);
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 50);
+}
+
