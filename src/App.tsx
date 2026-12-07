@@ -11,6 +11,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { AppUpdateModal } from './components/AppUpdateModal';
 import { CartCheckoutView } from './components/CartCheckoutView';
 import { CategoriesView } from './components/CategoriesView';
 import { HomeView } from './components/HomeView';
@@ -21,9 +22,21 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { ProfileView } from './components/ProfileView';
 import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
-import { ZabiloBasketBadgeIcon, ZabiloLogo } from './components/ZabiloVisuals';
+import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
 import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  applyWebInAppUpdate,
+  cancelInAppApkDownload,
+  checkForAppUpdate,
+  dismissUpdateVersion,
+  getDismissedUpdateVersion,
+  getInstalledAppVersion,
+  hasNativeApkInstaller,
+  openAndroidInstallSettings,
+  startNativeApkUpdate,
+  type InAppUpdateProgress,
+} from './lib/appUpdate';
 import {
   initializePushNotifications,
   setCustomerPushConsent,
@@ -31,16 +44,24 @@ import {
   unregisterPushOnLogout,
 } from './lib/pushNotifications';
 import {
+  APP_VERSION,
   calculateCartSummary,
+  evaluateAppUpdate,
   formatToman,
   normalizeIranPhone,
+  popNavigationStack,
+  pushNavigationStack,
   resolveBannerAction,
   resolvePushDestination,
+  sanitizeSafeUpdateUrl,
+  shouldTriggerHorizontalSwipeBack,
   toPersianDigits,
+  type ActiveAppRoute,
   type AppCategory,
   type AppOrder,
   type AppProduct,
   type AppPromoBanner,
+  type AppUpdateEvaluation,
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
@@ -68,16 +89,7 @@ import {
   updateUserProfile,
 } from './lib/zabiloApi';
 
-type ActiveRoute =
-  | 'home'
-  | 'categories'
-  | 'search'
-  | 'quick-buy'
-  | 'cart'
-  | 'checkout'
-  | 'orders'
-  | 'profile'
-  | 'product-detail';
+type ActiveRoute = ActiveAppRoute;
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -125,8 +137,8 @@ export default function App() {
     return 0;
   });
 
-  const [route, setRoute] = useState<ActiveRoute>('home');
-  const [previousRoute, setPreviousRoute] = useState<ActiveRoute>('home');
+  const [routeStack, setRouteStack] = useState<ActiveRoute[]>(['home']);
+  const route = routeStack[routeStack.length - 1] || 'home';
   const [selectedProduct, setSelectedProduct] = useState<AppProduct | null>(null);
   const [searchInitQuery, setSearchInitQuery] = useState('');
   const [searchInitCategory, setSearchInitCategory] = useState<string | undefined>(
@@ -197,8 +209,26 @@ export default function App() {
     null
   );
   const [walletOpenSignal, setWalletOpenSignal] = useState(0);
+  const [installedAppVersion] = useState<string>(() => getInstalledAppVersion());
+  const [updateEvaluation, setUpdateEvaluation] = useState<AppUpdateEvaluation>(() =>
+    evaluateAppUpdate(getInstalledAppVersion(), SEED_REMOTE_CONFIG.appUpdate)
+  );
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<InAppUpdateProgress>({
+    status: 'idle',
+    progress: 0,
+  });
+  const [isNativeAndroidUpdate, setIsNativeAndroidUpdate] = useState(() =>
+    hasNativeApkInstaller()
+  );
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateCheckFeedback, setUpdateCheckFeedback] = useState('');
+  const [backExitNotice, setBackExitNotice] = useState(false);
+  const nativeUpdateUnsubscribeRef = useRef<(() => void) | null>(null);
   const productsRef = useRef<AppProduct[]>(products);
   const userPhoneRef = useRef<string>(userPhone);
+  const routeStackRef = useRef<ActiveRoute[]>(routeStack);
+  const lastRootBackAtRef = useRef<number>(0);
 
   useEffect(() => {
     productsRef.current = products;
@@ -207,6 +237,10 @@ export default function App() {
   useEffect(() => {
     userPhoneRef.current = userPhone;
   }, [userPhone]);
+
+  useEffect(() => {
+    routeStackRef.current = routeStack;
+  }, [routeStack]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -262,6 +296,17 @@ export default function App() {
       }
       if (loadedRemoteConfig) {
         setRemoteConfig(loadedRemoteConfig);
+        const checked = await checkForAppUpdate(loadedRemoteConfig.appUpdate);
+        setUpdateEvaluation(checked.evaluation);
+        setIsNativeAndroidUpdate(checked.isNativeAndroid);
+        if (checked.evaluation.forceUpdate) {
+          setUpdateModalOpen(true);
+        } else if (
+          checked.evaluation.hasUpdate &&
+          getDismissedUpdateVersion() !== checked.evaluation.latestVersion
+        ) {
+          setUpdateModalOpen(true);
+        }
       }
     } catch {
       // Keep existing state on transient network error
@@ -272,7 +317,61 @@ export default function App() {
 
   useEffect(() => {
     void loadCatalogAndOrders(false);
+    return () => {
+      nativeUpdateUnsubscribeRef.current?.();
+      nativeUpdateUnsubscribeRef.current = null;
+    };
   }, [loadCatalogAndOrders]);
+
+  const handleManualUpdateCheck = useCallback(async () => {
+    setIsCheckingUpdate(true);
+    setUpdateCheckFeedback('');
+    try {
+      const checked = await checkForAppUpdate();
+      setUpdateEvaluation(checked.evaluation);
+      setIsNativeAndroidUpdate(checked.isNativeAndroid);
+      if (checked.evaluation.hasUpdate) {
+        setUpdateProgress({ status: 'idle', progress: 0 });
+        setUpdateModalOpen(true);
+      } else {
+        setUpdateCheckFeedback(
+          `شما از آخرین نسخه زبیلو (${toPersianDigits(checked.evaluation.currentVersion || APP_VERSION)}) استفاده می‌کنید.`
+        );
+      }
+    } catch {
+      setUpdateCheckFeedback('بررسی نسخه جدید انجام نشد. لطفاً اتصال اینترنت را بررسی کنید.');
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleStartInAppUpdate = useCallback(() => {
+    if (isNativeAndroidUpdate && updateEvaluation.apkUrl && hasNativeApkInstaller()) {
+      nativeUpdateUnsubscribeRef.current?.();
+      nativeUpdateUnsubscribeRef.current = startNativeApkUpdate(
+        updateEvaluation.apkUrl,
+        (next) => {
+          setUpdateProgress(next);
+        }
+      );
+      return;
+    }
+    void applyWebInAppUpdate((next) => {
+      setUpdateProgress(next);
+    });
+  }, [isNativeAndroidUpdate, updateEvaluation.apkUrl]);
+
+  const handleDownloadApkDirect = useCallback((rawApkUrl: string) => {
+    const safeUrl = sanitizeSafeUpdateUrl(rawApkUrl);
+    if (!safeUrl || typeof document === 'undefined') return;
+    const link = document.createElement('a');
+    link.href = safeUrl;
+    link.rel = 'noopener noreferrer';
+    link.download = `zabilo-${updateEvaluation.latestVersion}.apk`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }, [updateEvaluation.latestVersion]);
 
   const refreshPushInbox = useCallback(async () => {
     setPushLoading(true);
@@ -281,6 +380,17 @@ export default function App() {
       setPushNotifications(items);
     } finally {
       setPushLoading(false);
+    }
+  }, []);
+
+  const pushRoute = useCallback((next: ActiveRoute) => {
+    setRouteStack((prev) => {
+      const updated = pushNavigationStack(prev, next);
+      routeStackRef.current = updated;
+      return updated;
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, []);
 
@@ -295,33 +405,32 @@ export default function App() {
       );
       if (matched) {
         setSelectedProduct(matched);
-        setRoute('product-detail');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        pushRoute('product-detail');
         return;
       }
       setSearchInitQuery('');
       setSearchInitCategory(undefined);
-      setRoute('search');
+      pushRoute('search');
       return;
     }
 
     if (dest.kind === 'category') {
       setSearchInitQuery('');
       setSearchInitCategory(dest.categoryId);
-      setRoute('search');
+      pushRoute('search');
       return;
     }
 
     if (dest.kind === 'order') {
       setOrdersFilter('all');
-      setRoute('orders');
+      pushRoute('orders');
       void loadCatalogAndOrders(true);
       return;
     }
 
     if (dest.kind === 'wallet') {
       setWalletOpenSignal((prev) => prev + 1);
-      setRoute('profile');
+      pushRoute('profile');
       return;
     }
 
@@ -330,8 +439,8 @@ export default function App() {
       return;
     }
 
-    setRoute('home');
-  }, [loadCatalogAndOrders]);
+    pushRoute('home');
+  }, [loadCatalogAndOrders, pushRoute]);
 
   useEffect(() => {
     let cleanup = () => {};
@@ -528,11 +637,167 @@ export default function App() {
     });
   };
 
-  const navigateTo = (next: ActiveRoute) => {
-    setPreviousRoute(route);
-    setRoute(next);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const navigateTo = pushRoute;
+
+  const handleBackStep = useCallback(
+    (source: 'system' | 'swipe' | 'ui' = 'ui'): 'handled' | 'confirm_exit' | 'exit' => {
+      if (updateModalOpen && !updateEvaluation.forceUpdate) {
+        setUpdateModalOpen(false);
+        return 'handled';
+      }
+      if (notificationsOpen) {
+        setNotificationsOpen(false);
+        return 'handled';
+      }
+
+      if (typeof window !== 'undefined') {
+        const closeEv = new CustomEvent('zabilo-close-overlay', { cancelable: true });
+        window.dispatchEvent(closeEv);
+        if (closeEv.defaultPrevented) {
+          return 'handled';
+        }
+      }
+
+      const popped = popNavigationStack(routeStackRef.current);
+      if (!popped.atRoot) {
+        routeStackRef.current = popped.nextStack;
+        setRouteStack(popped.nextStack);
+        setBackExitNotice(false);
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return 'handled';
+      }
+
+      if (source !== 'system') {
+        return 'handled';
+      }
+
+      const now = Date.now();
+      if (now - lastRootBackAtRef.current < 2000) {
+        lastRootBackAtRef.current = 0;
+        setBackExitNotice(false);
+        return 'exit';
+      }
+
+      lastRootBackAtRef.current = now;
+      setBackExitNotice(true);
+      return 'confirm_exit';
+    },
+    [notificationsOpen, updateEvaluation.forceUpdate, updateModalOpen]
+  );
+
+  useEffect(() => {
+    if (!backExitNotice) return;
+    const timer = window.setTimeout(() => setBackExitNotice(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [backExitNotice]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as {
+      __zabiloHandleSystemBack?: () => 'handled' | 'confirm_exit' | 'exit';
+    };
+    win.__zabiloHandleSystemBack = () => {
+      if (!isAuthenticated) {
+        const closeEv = new CustomEvent('zabilo-close-overlay', { cancelable: true });
+        window.dispatchEvent(closeEv);
+        return closeEv.defaultPrevented ? 'handled' : 'exit';
+      }
+      return handleBackStep('system');
+    };
+    return () => {
+      delete win.__zabiloHandleSystemBack;
+    };
+  }, [handleBackStep, isAuthenticated]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isAuthenticated) return;
+    try {
+      const currentState = window.history.state as { zabiloGuard?: boolean } | null;
+      if (!currentState?.zabiloGuard) {
+        window.history.pushState({ zabiloGuard: true }, '');
+      }
+    } catch {
+      // Ignore restricted history environments
+    }
+
+    const onPopState = () => {
+      const outcome = handleBackStep('system');
+      if (outcome !== 'exit') {
+        try {
+          window.history.pushState({ zabiloGuard: true }, '');
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [handleBackStep, isAuthenticated]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isAuthenticated) return;
+    let startX: number | null = null;
+    let startY: number | null = null;
+    let startTime = 0;
+
+    const shouldSkipSwipeTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      if (target.closest('input, textarea, select, [data-no-swipe-back], .leaflet-container')) {
+        return true;
+      }
+      let cur: Element | null = target;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const style = window.getComputedStyle(cur);
+        const overflowX = style.overflowX;
+        if (
+          (overflowX === 'auto' || overflowX === 'scroll') &&
+          cur.scrollWidth > cur.clientWidth + 6
+        ) {
+          return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || shouldSkipSwipeTarget(e.target)) {
+        startX = null;
+        startY = null;
+        return;
+      }
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      startTime = Date.now();
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (startX === null || startY === null || e.changedTouches.length === 0) {
+        return;
+      }
+      const endX = e.changedTouches[0].clientX;
+      const endY = e.changedTouches[0].clientY;
+      const deltaX = endX - startX;
+      const deltaY = endY - startY;
+      const elapsedMs = Date.now() - startTime;
+      startX = null;
+      startY = null;
+
+      if (shouldTriggerHorizontalSwipeBack({ deltaX, deltaY, elapsedMs })) {
+        handleBackStep('swipe');
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [handleBackStep, isAuthenticated]);
 
   const handleOpenSearch = (query = '', categoryId?: string) => {
     setSearchInitQuery(query);
@@ -598,53 +863,72 @@ export default function App() {
 
   if (isCheckingSession) {
     return (
-      <div className="min-h-screen bg-white flex flex-col items-center justify-center gap-5 px-6 pt-[calc(var(--zabilo-safe-top)+16px)]">
-        <ZabiloLogo />
-        <p className="text-xs font-semibold text-slate-500">در حال بارگذاری فروشگاه زبیلو...</p>
+      <div
+        aria-busy="true"
+        aria-label="در حال آماده‌سازی زبیلو"
+        className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)]"
+      >
+        <span className="w-8 h-8 rounded-full border-[3px] border-[#D8E9DD] border-t-[#0F7B33] animate-spin" />
       </div>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <OnboardingAuthScreen
-        onAuthenticated={({
-          name,
-          phone,
-          email,
-          avatar,
-          walletBalance: authWallet,
-          addresses: authAddresses,
-        }) => {
-          const cleanEmail = email || '';
-          const cleanAvatar = avatar || '';
-          const nextWallet = typeof authWallet === 'number' ? authWallet : 0;
-          const normPhone = normalizeIranPhone(phone);
-          setUserName(name);
-          setUserPhone(phone);
-          setUserEmail(cleanEmail);
-          setUserAvatar(cleanAvatar);
-          setWalletBalance(nextWallet);
-          if (Array.isArray(authAddresses)) {
-            setAddresses(authAddresses);
-            try {
-              window.localStorage.setItem(
-                `zabilo_addresses_${normPhone}`,
-                JSON.stringify(authAddresses)
-              );
-            } catch {
-              // Ignore quota error
+      <>
+        <OnboardingAuthScreen
+          onAuthenticated={({
+            name,
+            phone,
+            email,
+            avatar,
+            walletBalance: authWallet,
+            addresses: authAddresses,
+          }) => {
+            const cleanEmail = email || '';
+            const cleanAvatar = avatar || '';
+            const nextWallet = typeof authWallet === 'number' ? authWallet : 0;
+            const normPhone = normalizeIranPhone(phone);
+            setUserName(name);
+            setUserPhone(phone);
+            setUserEmail(cleanEmail);
+            setUserAvatar(cleanAvatar);
+            setWalletBalance(nextWallet);
+            if (Array.isArray(authAddresses)) {
+              setAddresses(authAddresses);
+              try {
+                window.localStorage.setItem(
+                  `zabilo_addresses_${normPhone}`,
+                  JSON.stringify(authAddresses)
+                );
+              } catch {
+                // Ignore quota error
+              }
             }
-          }
-          setIsAuthenticated(true);
-          window.localStorage.setItem('zabilo_user_name', name);
-          window.localStorage.setItem('zabilo_user_phone', phone);
-          window.localStorage.setItem('zabilo_user_email', cleanEmail);
-          window.localStorage.setItem('zabilo_user_avatar', cleanAvatar);
-          window.localStorage.setItem('zabilo_user_wallet', String(nextWallet));
-          void loadCatalogAndOrders(true);
-        }}
-      />
+            setIsAuthenticated(true);
+            window.localStorage.setItem('zabilo_user_name', name);
+            window.localStorage.setItem('zabilo_user_phone', phone);
+            window.localStorage.setItem('zabilo_user_email', cleanEmail);
+            window.localStorage.setItem('zabilo_user_avatar', cleanAvatar);
+            window.localStorage.setItem('zabilo_user_wallet', String(nextWallet));
+            void loadCatalogAndOrders(true);
+          }}
+        />
+        <AppUpdateModal
+          open={updateModalOpen && updateEvaluation.forceUpdate}
+          evaluation={updateEvaluation}
+          progress={updateProgress}
+          isNativeAndroid={isNativeAndroidUpdate}
+          onStartUpdate={handleStartInAppUpdate}
+          onCancelDownload={() => {
+            cancelInAppApkDownload();
+            setUpdateProgress({ status: 'cancelled', progress: 0, message: 'دانلود متوقف شد.' });
+          }}
+          onOpenInstallPermission={openAndroidInstallSettings}
+          onDownloadApkExternal={handleDownloadApkDirect}
+          onDismiss={() => setUpdateModalOpen(false)}
+        />
+      </>
     );
   }
 
@@ -759,7 +1043,9 @@ export default function App() {
             expressBannerTitle={remoteConfig.expressBannerTitle}
             expressBannerSubtitle={remoteConfig.expressBannerSubtitle}
             freeShippingThreshold={remoteConfig.delivery.freeShippingThreshold}
-            onBack={() => navigateTo('home')}
+            onBack={() => {
+              handleBackStep('ui');
+            }}
             onSelectCategory={(catId) => handleOpenSearch('', catId)}
             onOpenSearch={(q) => handleOpenSearch(q)}
             onOpenCart={() => navigateTo('cart')}
@@ -777,7 +1063,9 @@ export default function App() {
             cartQuantities={cartQuantities}
             favoriteIds={favoriteIds}
             cartUnits={cartSummary.totalUnits}
-            onBack={() => navigateTo('home')}
+            onBack={() => {
+              handleBackStep('ui');
+            }}
             onOpenProduct={handleOpenProduct}
             onUpdateCartQty={handleUpdateCartQty}
             onToggleFavorite={handleToggleFavorite}
@@ -792,11 +1080,9 @@ export default function App() {
             cartSubtotal={cartSummary.subtotal}
             cartUnits={cartSummary.totalUnits}
             isFavorite={favoriteIds.has(selectedProduct.id)}
-            onBack={() =>
-              navigateTo(
-                previousRoute === 'product-detail' ? 'home' : previousRoute
-              )
-            }
+            onBack={() => {
+              handleBackStep('ui');
+            }}
             onUpdateCartQty={handleUpdateCartQty}
             onSetCartQty={handleSetCartQty}
             onToggleFavorite={handleToggleFavorite}
@@ -810,7 +1096,9 @@ export default function App() {
             cartQuantities={cartQuantities}
             cartSubtotal={cartSummary.subtotal}
             cartUnits={cartSummary.totalUnits}
-            onBack={() => navigateTo('home')}
+            onBack={() => {
+              handleBackStep('ui');
+            }}
             onOpenProduct={handleOpenProduct}
             onUpdateCartQty={handleUpdateCartQty}
             onQuickCheckout={() => navigateTo('checkout')}
@@ -829,7 +1117,9 @@ export default function App() {
             customerPhone={userPhone}
             walletBalance={walletBalance}
             initialStep={route === 'checkout' ? 'checkout' : 'cart'}
-            onBack={() => navigateTo('home')}
+            onBack={() => {
+              handleBackStep('ui');
+            }}
             onUpdateQty={(productId, delta) => {
               const found = cartItems.find((i) => i.product.id === productId);
               if (found) handleUpdateCartQty(found.product, delta);
@@ -889,6 +1179,13 @@ export default function App() {
             supportPhone={remoteConfig.supportPhone}
             unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
             walletOpenSignal={walletOpenSignal}
+            installedAppVersion={installedAppVersion}
+            availableUpdateVersion={
+              updateEvaluation.hasUpdate ? updateEvaluation.latestVersion : undefined
+            }
+            isCheckingUpdate={isCheckingUpdate}
+            updateCheckFeedback={updateCheckFeedback}
+            onCheckForUpdate={() => void handleManualUpdateCheck()}
             onOpenCart={() => navigateTo('cart')}
             onOpenOrdersWithFilter={(status) => {
               setOrdersFilter(status);
@@ -1016,6 +1313,17 @@ export default function App() {
           </button>
         )}
 
+      {/* Double-Back Exit Toast */}
+      {backExitNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(5.2rem+var(--zabilo-safe-bottom))] left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900/90 text-white px-4 py-2 text-xs font-bold shadow-lg whitespace-nowrap"
+        >
+          برای خروج از زبیلو دوباره دکمه بازگشت را بزنید
+        </div>
+      )}
+
       {/* Offline Banner */}
       {!isOnline && (
         <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] right-4 z-50 rounded-xl bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-lg flex items-center gap-2">
@@ -1097,6 +1405,27 @@ export default function App() {
             title: item.title,
             body: item.body,
           });
+        }}
+      />
+
+      {/* In-App Version Update Modal */}
+      <AppUpdateModal
+        open={updateModalOpen}
+        evaluation={updateEvaluation}
+        progress={updateProgress}
+        isNativeAndroid={isNativeAndroidUpdate}
+        onStartUpdate={handleStartInAppUpdate}
+        onCancelDownload={() => {
+          cancelInAppApkDownload();
+          setUpdateProgress({ status: 'cancelled', progress: 0, message: 'دانلود متوقف شد.' });
+        }}
+        onOpenInstallPermission={openAndroidInstallSettings}
+        onDownloadApkExternal={handleDownloadApkDirect}
+        onDismiss={() => {
+          if (!updateEvaluation.forceUpdate) {
+            dismissUpdateVersion(updateEvaluation.latestVersion);
+            setUpdateModalOpen(false);
+          }
         }}
       />
     </div>

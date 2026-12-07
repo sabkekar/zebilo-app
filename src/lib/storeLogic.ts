@@ -134,7 +134,7 @@ export interface WalletTransaction {
   type: 'credit' | 'debit';
   amount: number;
   reason: string;
-  source: 'referral' | 'admin' | 'order' | 'signup';
+  source: 'referral' | 'admin' | 'order' | 'signup' | 'refund';
   orderId?: number;
   createdAt: string;
 }
@@ -175,6 +175,16 @@ export interface DeliveryRuleConfig {
   slots: DeliverySlot[];
 }
 
+export interface AppUpdateConfig {
+  latestVersion: string;
+  minSupportedVersion: string;
+  forceUpdate: boolean;
+  title?: string;
+  releaseNotes?: string;
+  apkUrl?: string;
+  updatedAt?: string;
+}
+
 export interface ZabiloRemoteConfig {
   banners: AppPromoBanner[];
   delivery: DeliveryRuleConfig;
@@ -183,6 +193,7 @@ export interface ZabiloRemoteConfig {
   supportPhone?: string;
   otpEnabled?: boolean;
   pluginDetected?: boolean;
+  appUpdate?: AppUpdateConfig;
   updatedAt?: string;
 }
 
@@ -1292,4 +1303,168 @@ export function mergePushNotifications(
     .sort((a, b) => b.id - a.id)
     .slice(0, 50);
 }
+
+export const APP_VERSION = '1.8.0';
+export const APP_VERSION_CODE = 180;
+
+export interface AppUpdateEvaluation {
+  status: 'up_to_date' | 'optional' | 'required';
+  hasUpdate: boolean;
+  forceUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  minSupportedVersion: string;
+  title: string;
+  releaseNotes: string;
+  apkUrl?: string;
+}
+
+export function sanitizeSafeUpdateUrl(rawUrl: string | undefined | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function parseSemVerParts(rawVersion: string | undefined | null): [number, number, number] {
+  const clean = toEnglishDigits(String(rawVersion || ''))
+    .trim()
+    .replace(/^v/i, '')
+    .split(/[-+]/)[0];
+  if (!clean) return [0, 0, 0];
+  const segments = clean.split('.').map((part) => {
+    const digits = part.replace(/\D+/g, '');
+    return digits ? Math.max(0, Number.parseInt(digits, 10) || 0) : 0;
+  });
+  return [segments[0] || 0, segments[1] || 0, segments[2] || 0];
+}
+
+export function compareSemVer(a: string, b: string): -1 | 0 | 1 {
+  const [aMaj, aMin, aPatch] = parseSemVerParts(a);
+  const [bMaj, bMin, bPatch] = parseSemVerParts(b);
+  if (aMaj !== bMaj) return aMaj > bMaj ? 1 : -1;
+  if (aMin !== bMin) return aMin > bMin ? 1 : -1;
+  if (aPatch !== bPatch) return aPatch > bPatch ? 1 : -1;
+  return 0;
+}
+
+export function normalizeSemVerString(raw: string | undefined | null, fallback = APP_VERSION): string {
+  const [maj, min, pat] = parseSemVerParts(raw);
+  if (maj === 0 && min === 0 && pat === 0) return fallback;
+  return `${maj}.${min}.${pat}`;
+}
+
+export function evaluateAppUpdate(
+  currentVersion: string,
+  config: Partial<AppUpdateConfig> | null | undefined,
+  options?: { swUpdateAvailable?: boolean; dismissedVersion?: string }
+): AppUpdateEvaluation {
+  const current = normalizeSemVerString(currentVersion, APP_VERSION);
+  const latest = normalizeSemVerString(config?.latestVersion, current);
+  const minSupported = normalizeSemVerString(config?.minSupportedVersion, '1.0.0');
+  const apkUrl = sanitizeSafeUpdateUrl(config?.apkUrl);
+
+  const belowMinimum = compareSemVer(current, minSupported) < 0;
+  const newerVersionAvailable = compareSemVer(latest, current) > 0;
+  const swReady = Boolean(options?.swUpdateAvailable);
+
+  const forceUpdate = belowMinimum || (newerVersionAvailable && Boolean(config?.forceUpdate));
+  const hasUpdate = forceUpdate || newerVersionAvailable || swReady;
+
+  const status: AppUpdateEvaluation['status'] = forceUpdate
+    ? 'required'
+    : hasUpdate
+      ? 'optional'
+      : 'up_to_date';
+
+  const title =
+    (typeof config?.title === 'string' && config.title.trim()) ||
+    (forceUpdate
+      ? 'بروزرسانی اجباری نسخه جدید زبیلو'
+      : `نسخه جدید زبیلو (${toPersianDigits(latest)}) آماده است`);
+
+  const releaseNotes =
+    (typeof config?.releaseNotes === 'string' && config.releaseNotes.trim()) ||
+    'بهبود سرعت اپلیکیشن، رفع خطاها و ارتقای پایداری در ثبت سفارش‌ها';
+
+  return {
+    status,
+    hasUpdate,
+    forceUpdate,
+    currentVersion: current,
+    latestVersion: newerVersionAvailable ? latest : current,
+    minSupportedVersion: minSupported,
+    title,
+    releaseNotes,
+    ...(apkUrl ? { apkUrl } : {}),
+  };
+}
+
+export type ActiveAppRoute =
+  | 'home'
+  | 'categories'
+  | 'search'
+  | 'quick-buy'
+  | 'cart'
+  | 'checkout'
+  | 'orders'
+  | 'profile'
+  | 'product-detail';
+
+export function pushNavigationStack(
+  stack: ActiveAppRoute[],
+  nextRoute: ActiveAppRoute
+): ActiveAppRoute[] {
+  if (nextRoute === 'home') {
+    return ['home'];
+  }
+  const cleanStack: ActiveAppRoute[] = stack.length > 0 ? stack : ['home'];
+  if (cleanStack[cleanStack.length - 1] === nextRoute) {
+    return cleanStack;
+  }
+  return [...cleanStack.slice(-19), nextRoute];
+}
+
+export function popNavigationStack(stack: ActiveAppRoute[]): {
+  nextRoute: ActiveAppRoute;
+  nextStack: ActiveAppRoute[];
+  atRoot: boolean;
+} {
+  if (stack.length <= 1) {
+    const current = stack[0] || 'home';
+    if (current !== 'home') {
+      return { nextRoute: 'home', nextStack: ['home'], atRoot: false };
+    }
+    return { nextRoute: 'home', nextStack: ['home'], atRoot: true };
+  }
+  const nextStack = stack.slice(0, -1);
+  const nextRoute = nextStack[nextStack.length - 1] || 'home';
+  return { nextRoute, nextStack, atRoot: false };
+}
+
+export function shouldTriggerHorizontalSwipeBack(params: {
+  deltaX: number;
+  deltaY: number;
+  elapsedMs: number;
+}): boolean {
+  const absX = Math.abs(params.deltaX);
+  const absY = Math.abs(params.deltaY);
+  if (params.elapsedMs < 0 || params.elapsedMs > 700) {
+    return false;
+  }
+  if (absX < 70) {
+    return false;
+  }
+  return absX >= absY * 1.45;
+}
+
+
 

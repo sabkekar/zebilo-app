@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowDownCircle,
   Bell,
   Box,
   Camera,
@@ -60,6 +61,11 @@ interface ProfileViewProps {
   supportPhone?: string;
   unreadNotificationsCount?: number;
   walletOpenSignal?: number;
+  installedAppVersion?: string;
+  availableUpdateVersion?: string;
+  isCheckingUpdate?: boolean;
+  updateCheckFeedback?: string;
+  onCheckForUpdate?: () => void;
   onOpenCart: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
@@ -131,6 +137,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   supportPhone,
   unreadNotificationsCount = 0,
   walletOpenSignal = 0,
+  installedAppVersion = '1.8.0',
+  availableUpdateVersion,
+  isCheckingUpdate = false,
+  updateCheckFeedback,
+  onCheckForUpdate,
   onOpenCart,
   onOpenOrdersWithFilter,
   onOpenNotifications,
@@ -176,6 +187,55 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [infoModal, setInfoModal] = useState<{ title: string; body: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    const handleCloseOverlay = (ev: Event) => {
+      if (infoModal) {
+        ev.preventDefault();
+        setInfoModal(null);
+        return;
+      }
+      if (inviteWalletModal.open) {
+        ev.preventDefault();
+        setInviteWalletModal((prev) => ({ ...prev, open: false }));
+        return;
+      }
+      if (supportModalOpen) {
+        ev.preventDefault();
+        setSupportModalOpen(false);
+        return;
+      }
+      if (favoritesModalOpen) {
+        ev.preventDefault();
+        setFavoritesModalOpen(false);
+        return;
+      }
+      if (addAddressFormOpen) {
+        ev.preventDefault();
+        setAddAddressFormOpen(false);
+        return;
+      }
+      if (addressesModalOpen) {
+        ev.preventDefault();
+        setAddressesModalOpen(false);
+        return;
+      }
+      if (editProfileOpen) {
+        ev.preventDefault();
+        setEditProfileOpen(false);
+      }
+    };
+    window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
+    return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
+  }, [
+    addAddressFormOpen,
+    addressesModalOpen,
+    editProfileOpen,
+    favoritesModalOpen,
+    infoModal,
+    inviteWalletModal.open,
+    supportModalOpen,
+  ]);
 
   const openEditProfileModal = () => {
     setNameDraft(userName);
@@ -544,7 +604,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               }),
           },
           {
-            label: 'اعلان‌ها و تنظیمات پوش',
+            label: 'اعلان‌ها و تنظیمات',
             Icon: Bell,
             badge:
               unreadNotificationsCount > 0
@@ -559,13 +619,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () => setSupportModalOpen(true),
           },
           {
+            label: 'نسخه برنامه و بروزرسانی',
+            Icon: ArrowDownCircle,
+            badge: availableUpdateVersion
+              ? `نسخه جدید ${toPersianDigits(availableUpdateVersion)}`
+              : isCheckingUpdate
+                ? 'در حال بررسی...'
+                : `نسخه ${toPersianDigits(installedAppVersion)}`,
+            action: () => onCheckForUpdate?.(),
+          },
+          {
             label: 'درباره زبیلو',
             Icon: Info,
             badge: undefined,
             action: () =>
               setInfoModal({
                 title: 'درباره زبیلو',
-                body: 'اپلیکیشن فروشگاهی زبیلو برای خرید آسان و مستقیم محصولات تازه با تحویل سریع طراحی شده است.',
+                body: `اپلیکیشن فروشگاهی زبیلو (نسخه ${toPersianDigits(installedAppVersion)}) برای خرید آسان و مستقیم محصولات تازه با تحویل سریع طراحی شده است.`,
               }),
           },
         ].map((row) => (
@@ -581,7 +651,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {row.badge && (
-                <span className="text-[11px] font-bold text-[#0F7B33] tabular-nums">
+                <span
+                  className={`text-[11px] font-bold tabular-nums ${
+                    availableUpdateVersion && row.label === 'نسخه برنامه و بروزرسانی'
+                      ? 'px-2 py-0.5 rounded-lg bg-[#EBF7EE] text-[#0F7B33]'
+                      : 'text-[#0F7B33]'
+                  }`}
+                >
                   {row.badge}
                 </span>
               )}
@@ -589,6 +665,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </button>
         ))}
+
+        {updateCheckFeedback && (
+          <div
+            role="status"
+            className="px-4 py-2.5 bg-[#F4FBF6] text-[11px] font-semibold text-[#0F7B33]"
+          >
+            {updateCheckFeedback}
+          </div>
+        )}
 
         <button
           type="button"

@@ -74,6 +74,17 @@ export const SearchView: React.FC<SearchViewProps> = ({
       setQuery(spokenText);
     });
 
+  React.useEffect(() => {
+    const handleCloseOverlay = (ev: Event) => {
+      if (showRequestModal) {
+        ev.preventDefault();
+        setShowRequestModal(false);
+      }
+    };
+    window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
+    return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
+  }, [showRequestModal]);
+
   const suggestedQueries = useMemo(() => {
     const terms: string[] = [];
     for (const c of categories) {

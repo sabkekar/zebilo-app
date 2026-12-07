@@ -569,6 +569,14 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
     'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی مطمئن درب منزل دریافت کنید.',
   otpEnabled: false,
   pluginDetected: false,
+  appUpdate: {
+    latestVersion: '1.8.0',
+    minSupportedVersion: '1.0.0',
+    forceUpdate: false,
+    title: 'نسخه جدید زبیلو',
+    releaseNotes: 'بهبود سرعت، پایداری و پشتیبانی از بروزرسانی درون‌برنامه‌ای',
+    apkUrl: '',
+  },
 };
 
 export const SEED_ORDERS: AppOrder[] = [

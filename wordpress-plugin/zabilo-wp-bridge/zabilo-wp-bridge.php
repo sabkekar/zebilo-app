@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
- * Description: مدیریت بنرها، زمان تحویل هوشمند، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 1.7.0
+ * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
+ * Version: 1.8.1
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -19,6 +19,8 @@ define('ZABILO_FAQS_OPTION', 'zabilo_faqs_v1');
 define('ZABILO_TICKETS_OPTION', 'zabilo_support_tickets_v1');
 define('ZABILO_REFERRALS_OPTION', 'zabilo_referrals_v1');
 define('ZABILO_WALLET_SETTINGS_OPTION', 'zabilo_wallet_referral_settings_v1');
+define('ZABILO_WALLET_DB_VERSION', '1');
+define('ZABILO_WALLET_DB_VERSION_OPTION', 'zabilo_wallet_db_version');
 
 function zabilo_default_settings() {
   return array(
@@ -37,6 +39,12 @@ function zabilo_default_settings() {
     'cold_chain_categories'    => '',
     'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
+    'app_latest_version'       => '1.8.0',
+    'app_min_version'          => '1.0.0',
+    'app_force_update'         => false,
+    'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
+    'app_release_notes'        => 'بهبود سرعت، رفع خطاها و پشتیبانی از بروزرسانی درون‌برنامه‌ای',
+    'app_apk_url'              => '',
     'banners' => array(
       array(
         'id'               => 'b1',
@@ -378,7 +386,9 @@ function zabilo_find_or_create_customer_by_phone($phone, $requested_name = '', $
         $user_id,
         $signup_gift,
         'هدیه خوش‌آمدگویی ثبت‌نام در زبیلو',
-        'signup'
+        'signup',
+        0,
+        'signup_gift_' . $user_id
       );
     }
   }
@@ -618,68 +628,362 @@ function zabilo_get_wallet_referral_settings() {
   return $merged;
 }
 
+function zabilo_wallet_tables() {
+  global $wpdb;
+  return array(
+    'wallets' => $wpdb->prefix . 'zabilo_wallets',
+    'txs'     => $wpdb->prefix . 'zabilo_wallet_transactions',
+  );
+}
+
+function zabilo_ensure_wallet_tables($force = false) {
+  static $verified = false;
+  if ($verified && !$force) {
+    return;
+  }
+  $installed = (string) get_option(ZABILO_WALLET_DB_VERSION_OPTION, '');
+  if (!$force && $installed === ZABILO_WALLET_DB_VERSION) {
+    $verified = true;
+    return;
+  }
+
+  global $wpdb;
+  $tables = zabilo_wallet_tables();
+  $charset_collate = $wpdb->get_charset_collate();
+
+  if (!function_exists('dbDelta')) {
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+  }
+
+  $sql_wallets = "CREATE TABLE {$tables['wallets']} (
+    user_id BIGINT(20) UNSIGNED NOT NULL,
+    balance BIGINT(20) NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY  (user_id)
+  ) {$charset_collate};";
+
+  $sql_txs = "CREATE TABLE {$tables['txs']} (
+    id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+    tx_uid VARCHAR(64) NOT NULL,
+    user_id BIGINT(20) UNSIGNED NOT NULL,
+    type VARCHAR(16) NOT NULL,
+    amount BIGINT(20) UNSIGNED NOT NULL,
+    balance_after BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+    reason VARCHAR(255) NOT NULL,
+    source VARCHAR(32) NOT NULL DEFAULT 'admin',
+    order_id BIGINT(20) UNSIGNED NULL,
+    idempotency_key VARCHAR(96) NULL,
+    created_at DATETIME NOT NULL,
+    PRIMARY KEY  (id),
+    UNIQUE KEY idx_tx_uid (tx_uid),
+    UNIQUE KEY idx_idempotency (user_id, idempotency_key),
+    KEY idx_user_created (user_id, id)
+  ) {$charset_collate};";
+
+  dbDelta($sql_wallets);
+  dbDelta($sql_txs);
+  update_option(ZABILO_WALLET_DB_VERSION_OPTION, ZABILO_WALLET_DB_VERSION, true);
+  $verified = true;
+}
+
+register_activation_hook(__FILE__, 'zabilo_ensure_wallet_tables');
+add_action('plugins_loaded', 'zabilo_ensure_wallet_tables', 5);
+
+function zabilo_acquire_wallet_lock($user_id, $timeout_sec = 5) {
+  global $wpdb;
+  $uid = absint($user_id);
+  $lock_name = 'zabilo_wallet_' . $uid;
+  $acquired = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock_name, max(1, (int) $timeout_sec)));
+  return (string) $acquired === '1' ? $lock_name : false;
+}
+
+function zabilo_release_wallet_lock($lock_name) {
+  if (!$lock_name) {
+    return;
+  }
+  global $wpdb;
+  $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+}
+
+function zabilo_maybe_migrate_user_wallet($user_id) {
+  global $wpdb;
+  $uid = absint($user_id);
+  if ($uid <= 0) {
+    return;
+  }
+  zabilo_ensure_wallet_tables();
+  $tables = zabilo_wallet_tables();
+
+  $exists = $wpdb->get_var($wpdb->prepare("SELECT user_id FROM {$tables['wallets']} WHERE user_id = %d LIMIT 1", $uid));
+  if ($exists) {
+    return;
+  }
+
+  $lock_name = zabilo_acquire_wallet_lock($uid, 5);
+  try {
+    $exists_locked = $wpdb->get_var($wpdb->prepare("SELECT user_id FROM {$tables['wallets']} WHERE user_id = %d LIMIT 1", $uid));
+    if ($exists_locked) {
+      return;
+    }
+
+    $legacy_balance = max(0, (int) get_user_meta($uid, '_zabilo_wallet_balance', true));
+    $legacy_txs = get_user_meta($uid, '_zabilo_wallet_transactions', true);
+    $now_mysql = current_time('mysql', true);
+
+    $wpdb->query($wpdb->prepare(
+      "INSERT IGNORE INTO {$tables['wallets']} (user_id, balance, updated_at) VALUES (%d, %d, %s)",
+      $uid,
+      $legacy_balance,
+      $now_mysql
+    ));
+
+    if (is_array($legacy_txs) && !empty($legacy_txs)) {
+      $ordered = array_reverse($legacy_txs);
+      foreach ($ordered as $entry) {
+        if (!is_array($entry)) continue;
+        $amt = max(0, (int) ($entry['amount'] ?? 0));
+        if ($amt <= 0) continue;
+        $tx_uid = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) ($entry['id'] ?? ''));
+        if ($tx_uid === '') {
+          $tx_uid = 'tx_mig_' . wp_generate_password(12, false, false);
+        }
+        $type = ($entry['type'] ?? '') === 'debit' ? 'debit' : 'credit';
+        $source = sanitize_key((string) ($entry['source'] ?? 'admin')) ?: 'admin';
+        $reason = mb_substr(sanitize_text_field((string) ($entry['reason'] ?? 'تراکنش کیف پول')), 0, 250);
+        $order_id = !empty($entry['orderId']) ? absint($entry['orderId']) : null;
+        $ts = !empty($entry['createdAt']) ? strtotime((string) $entry['createdAt']) : false;
+        $created_mysql = $ts ? gmdate('Y-m-d H:i:s', $ts) : $now_mysql;
+
+        $wpdb->query($wpdb->prepare(
+          "INSERT IGNORE INTO {$tables['txs']} (tx_uid, user_id, type, amount, balance_after, reason, source, order_id, idempotency_key, created_at) VALUES (%s, %d, %s, %d, %d, %s, %s, %s, NULL, %s)",
+          $tx_uid,
+          $uid,
+          $type,
+          $amt,
+          $legacy_balance,
+          $reason,
+          $source,
+          $order_id ? (string) $order_id : null,
+          $created_mysql
+        ));
+      }
+    }
+
+    update_user_meta($uid, '_zabilo_wallet_migrated', '1');
+  } finally {
+    zabilo_release_wallet_lock($lock_name);
+  }
+}
+
 function zabilo_get_user_wallet_balance($user_id) {
+  global $wpdb;
   $uid = absint($user_id);
   if ($uid <= 0) return 0;
-  return max(0, (int) get_user_meta($uid, '_zabilo_wallet_balance', true));
+  zabilo_maybe_migrate_user_wallet($uid);
+  $tables = zabilo_wallet_tables();
+  $bal = $wpdb->get_var($wpdb->prepare("SELECT balance FROM {$tables['wallets']} WHERE user_id = %d LIMIT 1", $uid));
+  return $bal !== null ? max(0, (int) $bal) : 0;
 }
 
-function zabilo_get_user_wallet_transactions($user_id) {
+function zabilo_get_user_wallet_transactions($user_id, $limit = 500, $offset = 0) {
+  global $wpdb;
   $uid = absint($user_id);
   if ($uid <= 0) return array();
-  $raw = get_user_meta($uid, '_zabilo_wallet_transactions', true);
-  return is_array($raw) ? array_values($raw) : array();
+  zabilo_maybe_migrate_user_wallet($uid);
+  $tables = zabilo_wallet_tables();
+  $safe_limit = max(1, min(2000, (int) $limit));
+  $safe_offset = max(0, (int) $offset);
+
+  $rows = $wpdb->get_results($wpdb->prepare(
+    "SELECT tx_uid, type, amount, balance_after, reason, source, order_id, created_at FROM {$tables['txs']} WHERE user_id = %d ORDER BY id DESC LIMIT %d OFFSET %d",
+    $uid,
+    $safe_limit,
+    $safe_offset
+  ), ARRAY_A);
+
+  if (!is_array($rows)) {
+    return array();
+  }
+
+  $out = array();
+  foreach ($rows as $row) {
+    $ts = !empty($row['created_at']) ? strtotime((string) $row['created_at'] . ' UTC') : false;
+    $out[] = array(
+      'id'           => (string) $row['tx_uid'],
+      'type'         => ($row['type'] ?? '') === 'debit' ? 'debit' : 'credit',
+      'amount'       => max(0, (int) ($row['amount'] ?? 0)),
+      'balanceAfter' => max(0, (int) ($row['balance_after'] ?? 0)),
+      'reason'       => (string) ($row['reason'] ?? ''),
+      'source'       => (string) ($row['source'] ?? 'admin'),
+      'orderId'      => !empty($row['order_id']) ? (int) $row['order_id'] : null,
+      'createdAt'    => $ts ? gmdate('c', $ts) : gmdate('c'),
+    );
+  }
+  return $out;
 }
 
-function zabilo_credit_user_wallet($user_id, $amount, $reason, $source = 'admin', $order_id = 0) {
+function zabilo_credit_user_wallet($user_id, $amount, $reason, $source = 'admin', $order_id = 0, $idempotency_key = '') {
+  global $wpdb;
   $uid = absint($user_id);
   $amt = max(0, (int) round($amount));
   if ($uid <= 0 || $amt <= 0) {
     return zabilo_get_user_wallet_balance($uid);
   }
-  $current = zabilo_get_user_wallet_balance($uid);
-  $next = $current + $amt;
-  update_user_meta($uid, '_zabilo_wallet_balance', $next);
 
-  $txs = zabilo_get_user_wallet_transactions($uid);
-  array_unshift($txs, array(
-    'id'        => 'tx_' . wp_generate_password(10, false, false),
-    'type'      => 'credit',
-    'amount'    => $amt,
-    'reason'    => sanitize_text_field((string) $reason) ?: 'افزایش موجودی کیف پول',
-    'source'    => sanitize_key((string) $source) ?: 'admin',
-    'orderId'   => $order_id > 0 ? (int) $order_id : null,
-    'createdAt' => gmdate('c'),
-  ));
-  update_user_meta($uid, '_zabilo_wallet_transactions', array_slice($txs, 0, 100));
-  return $next;
+  zabilo_maybe_migrate_user_wallet($uid);
+  $tables = zabilo_wallet_tables();
+  $lock_name = zabilo_acquire_wallet_lock($uid, 5);
+  if ($lock_name === false) {
+    return new WP_Error('wallet_busy', 'سیستم کیف پول موقتاً مشغول است. لطفاً دوباره تلاش کنید.', array('status' => 429));
+  }
+
+  try {
+    $wpdb->query('START TRANSACTION');
+
+    $clean_idem = trim(sanitize_text_field((string) $idempotency_key));
+    $clean_idem = $clean_idem !== '' ? mb_substr($clean_idem, 0, 96) : '';
+    if ($clean_idem !== '') {
+      $dup_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM {$tables['txs']} WHERE user_id = %d AND idempotency_key = %s LIMIT 1",
+        $uid,
+        $clean_idem
+      ));
+      if ($dup_id) {
+        $existing_bal = max(0, (int) $wpdb->get_var($wpdb->prepare(
+          "SELECT balance FROM {$tables['wallets']} WHERE user_id = %d FOR UPDATE",
+          $uid
+        )));
+        $wpdb->query('COMMIT');
+        return $existing_bal;
+      }
+    }
+
+    $now_mysql = current_time('mysql', true);
+    $updated = $wpdb->query($wpdb->prepare(
+      "UPDATE {$tables['wallets']} SET balance = balance + %d, updated_at = %s WHERE user_id = %d",
+      $amt,
+      $now_mysql,
+      $uid
+    ));
+    if ($updated === false || (int) $wpdb->rows_affected !== 1) {
+      $wpdb->query('ROLLBACK');
+      return new WP_Error('wallet_credit_failed', 'خطا در به‌روزرسانی موجودی کیف پول.', array('status' => 500));
+    }
+
+    $next = max(0, (int) $wpdb->get_var($wpdb->prepare(
+      "SELECT balance FROM {$tables['wallets']} WHERE user_id = %d LIMIT 1",
+      $uid
+    )));
+
+    $tx_uid = 'tx_' . wp_generate_password(12, false, false);
+    $clean_reason = mb_substr(sanitize_text_field((string) $reason) ?: 'افزایش موجودی کیف پول', 0, 250);
+    $clean_source = sanitize_key((string) $source) ?: 'admin';
+    $clean_order_id = $order_id > 0 ? absint($order_id) : null;
+
+    $inserted = $wpdb->query($wpdb->prepare(
+      "INSERT INTO {$tables['txs']} (tx_uid, user_id, type, amount, balance_after, reason, source, order_id, idempotency_key, created_at) VALUES (%s, %d, 'credit', %d, %d, %s, %s, %s, %s, %s)",
+      $tx_uid,
+      $uid,
+      $amt,
+      $next,
+      $clean_reason,
+      $clean_source,
+      $clean_order_id ? (string) $clean_order_id : null,
+      $clean_idem !== '' ? $clean_idem : null,
+      $now_mysql
+    ));
+
+    if ($inserted === false) {
+      $wpdb->query('ROLLBACK');
+      return new WP_Error('wallet_tx_failed', 'خطا در ثبت سند تراکنش کیف پول.', array('status' => 500));
+    }
+
+    $wpdb->query('COMMIT');
+    update_user_meta($uid, '_zabilo_wallet_balance', $next);
+    return $next;
+  } finally {
+    zabilo_release_wallet_lock($lock_name);
+  }
 }
 
-function zabilo_debit_user_wallet($user_id, $amount, $reason, $order_id = 0) {
+function zabilo_debit_user_wallet($user_id, $amount, $reason, $order_id = 0, $idempotency_key = '') {
+  global $wpdb;
   $uid = absint($user_id);
   $amt = max(0, (int) round($amount));
   if ($uid <= 0 || $amt <= 0) {
     return new WP_Error('invalid_wallet_debit', 'مبلغ کسر از کیف پول نامعتبر است.');
   }
-  $current = zabilo_get_user_wallet_balance($uid);
-  if ($current < $amt) {
-    return new WP_Error('insufficient_wallet', 'موجودی کیف پول شما برای پرداخت این مبلغ کافی نیست.');
-  }
-  $next = $current - $amt;
-  update_user_meta($uid, '_zabilo_wallet_balance', $next);
 
-  $txs = zabilo_get_user_wallet_transactions($uid);
-  array_unshift($txs, array(
-    'id'        => 'tx_' . wp_generate_password(10, false, false),
-    'type'      => 'debit',
-    'amount'    => $amt,
-    'reason'    => sanitize_text_field((string) $reason) ?: 'خرید از فروشگاه با کیف پول',
-    'source'    => 'order',
-    'orderId'   => $order_id > 0 ? (int) $order_id : null,
-    'createdAt' => gmdate('c'),
-  ));
-  update_user_meta($uid, '_zabilo_wallet_transactions', array_slice($txs, 0, 100));
-  return $next;
+  zabilo_maybe_migrate_user_wallet($uid);
+  $tables = zabilo_wallet_tables();
+  $lock_name = zabilo_acquire_wallet_lock($uid, 5);
+  if ($lock_name === false) {
+    return new WP_Error('wallet_busy', 'تراکنش دیگری روی کیف پول شما در حال انجام است. لطفاً چند لحظه صبر کنید.', array('status' => 429));
+  }
+
+  try {
+    $wpdb->query('START TRANSACTION');
+
+    $clean_idem = trim(sanitize_text_field((string) $idempotency_key));
+    $clean_idem = $clean_idem !== '' ? mb_substr($clean_idem, 0, 96) : '';
+    if ($clean_idem !== '') {
+      $dup_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM {$tables['txs']} WHERE user_id = %d AND idempotency_key = %s LIMIT 1",
+        $uid,
+        $clean_idem
+      ));
+      if ($dup_id) {
+        $wpdb->query('ROLLBACK');
+        return new WP_Error('duplicate_wallet_debit', 'این تراکنش کسر کیف پول قبلاً ثبت شده است.', array('status' => 409));
+      }
+    }
+
+    $now_mysql = current_time('mysql', true);
+    $updated = $wpdb->query($wpdb->prepare(
+      "UPDATE {$tables['wallets']} SET balance = balance - %d, updated_at = %s WHERE user_id = %d AND balance >= %d",
+      $amt,
+      $now_mysql,
+      $uid,
+      $amt
+    ));
+
+    if ($updated === false || (int) $wpdb->rows_affected !== 1) {
+      $wpdb->query('ROLLBACK');
+      return new WP_Error('insufficient_wallet', 'موجودی کیف پول شما برای پرداخت این مبلغ کافی نیست.', array('status' => 409));
+    }
+
+    $next = max(0, (int) $wpdb->get_var($wpdb->prepare(
+      "SELECT balance FROM {$tables['wallets']} WHERE user_id = %d LIMIT 1",
+      $uid
+    )));
+
+    $tx_uid = 'tx_' . wp_generate_password(12, false, false);
+    $clean_reason = mb_substr(sanitize_text_field((string) $reason) ?: 'خرید از فروشگاه با کیف پول', 0, 250);
+    $clean_order_id = $order_id > 0 ? absint($order_id) : null;
+
+    $inserted = $wpdb->query($wpdb->prepare(
+      "INSERT INTO {$tables['txs']} (tx_uid, user_id, type, amount, balance_after, reason, source, order_id, idempotency_key, created_at) VALUES (%s, %d, 'debit', %d, %d, %s, 'order', %s, %s, %s)",
+      $tx_uid,
+      $uid,
+      $amt,
+      $next,
+      $clean_reason,
+      $clean_order_id ? (string) $clean_order_id : null,
+      $clean_idem !== '' ? $clean_idem : null,
+      $now_mysql
+    ));
+
+    if ($inserted === false) {
+      $wpdb->query('ROLLBACK');
+      return new WP_Error('wallet_tx_failed', 'خطا در ثبت سند کسر کیف پول.', array('status' => 500));
+    }
+
+    $wpdb->query('COMMIT');
+    update_user_meta($uid, '_zabilo_wallet_balance', $next);
+    return $next;
+  } finally {
+    zabilo_release_wallet_lock($lock_name);
+  }
 }
 
 function zabilo_get_referrals() {
@@ -941,9 +1245,22 @@ add_action('rest_api_init', function () {
   });
 }, 15);
 
+function zabilo_build_app_update_payload($s) {
+  $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
+  return array(
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '1.8.0')),
+    'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
+    'forceUpdate'         => !empty($s['app_force_update']),
+    'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
+    'releaseNotes'        => sanitize_textarea_field((string) ($s['app_release_notes'] ?? '')),
+    'apkUrl'              => is_string($apk_url) ? $apk_url : '',
+    'updatedAt'           => gmdate('c'),
+  );
+}
+
 // 2. Register Secure REST API Endpoints for Zabilo Mobile App
 add_action('rest_api_init', function () {
-  // Public app configuration (Banners, Delivery Rules, OTP Enabled Flag - NO secrets!)
+  // Public app configuration (Banners, Delivery Rules, Version Control, OTP Enabled Flag - NO secrets!)
   register_rest_route('zabilo/v1', '/config', array(
     'methods'             => 'GET',
     'permission_callback' => '__return_true',
@@ -969,8 +1286,18 @@ add_action('rest_api_init', function () {
           'sameDayCutoffHour'       => (int) $s['same_day_cutoff_hour'],
           'slots'                   => is_array($s['slots']) ? array_values($s['slots']) : array(),
         ),
+        'appUpdate'             => zabilo_build_app_update_payload($s),
         'updatedAt'             => gmdate('c'),
       ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/app-version', array(
+    'methods'             => 'GET',
+    'permission_callback' => '__return_true',
+    'callback'            => function () {
+      $s = zabilo_get_settings();
+      return rest_ensure_response(zabilo_build_app_update_payload($s));
     },
   ));
 
@@ -1466,238 +1793,306 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
       }
 
+      global $wpdb;
       $verified_phone = zabilo_verify_customer_token_from_request($req);
-      $rate_key = 'zabilo_ord_rl_' . md5($verified_phone);
-      if (get_transient($rate_key)) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'لطفاً چند لحظه پیش از ثبت سفارش جدید صبر کنید.'), 429);
+      $order_lock_name = 'zabilo_ord_' . md5($verified_phone);
+      $got_order_lock = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 2)', $order_lock_name));
+      if ((string) $got_order_lock !== '1') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش قبلی شما در حال ثبت است. لطفاً چند لحظه صبر کنید.'), 429);
       }
 
-      $items_input = $req->get_param('items');
-      if (!is_array($items_input) || count($items_input) === 0 || count($items_input) > 50) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'سبد خرید خالی یا نامعتبر است.'), 400);
-      }
-
-      $address_input = $req->get_param('address');
-      if (!is_array($address_input) || empty($address_input['addressLine'])) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'آدرس تحویل الزامی است.'), 400);
-      }
-
-      $slot_input = $req->get_param('deliverySlot');
-      $shipping_method = sanitize_text_field((string) ($req->get_param('shippingMethod') ?: 'standard'));
-      if (!in_array($shipping_method, array('standard', 'express', 'cold_chain'), true)) {
-        $shipping_method = 'standard';
-      }
-
-      $payment_method = sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'));
-      if (!in_array($payment_method, array('online', 'cod', 'wallet'), true)) {
-        $payment_method = 'online';
-      }
-      $use_wallet = !empty($req->get_param('useWallet')) || $payment_method === 'wallet';
-
-      $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: 'کاربر زبیلو'));
-      $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
-      $coupon_code = strtoupper(sanitize_text_field((string) ($req->get_param('couponCode') ?: '')));
-
-      $order = wc_create_order();
-      if (is_wp_error($order)) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در ایجاد سفارش ووکامرس.'), 500);
-      }
-
-      $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone, $customer_name);
-      if ($wp_user instanceof WP_User) {
-        $order->set_customer_id((int) $wp_user->ID);
-      }
-
-      $added_count = 0;
-      $subtotal = 0;
-      foreach ($items_input as $entry) {
-        if (!is_array($entry)) continue;
-        $pid = isset($entry['productId']) ? absint($entry['productId']) : 0;
-        $qty = isset($entry['quantity']) ? max(1, min(99, absint($entry['quantity']))) : 1;
-        $product = $pid > 0 ? wc_get_product($pid) : null;
-        if (!$product || $product->get_status() !== 'publish') {
-          continue;
+      try {
+        $rate_key = 'zabilo_ord_rl_' . md5($verified_phone);
+        if (get_transient($rate_key)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'لطفاً چند لحظه پیش از ثبت سفارش جدید صبر کنید.'), 429);
         }
-        $order->add_product($product, $qty);
-        $subtotal += ((float) $product->get_price()) * $qty;
-        $added_count++;
-      }
 
-      if ($added_count === 0) {
-        $order->delete(true);
-        return new WP_REST_Response(array('ok' => false, 'message' => 'محصول معتبری در سبد خرید یافت نشد.'), 400);
-      }
+        $items_input = $req->get_param('items');
+        if (!is_array($items_input) || count($items_input) === 0 || count($items_input) > 50) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'سبد خرید خالی یا نامعتبر است.'), 400);
+        }
 
-      $name_parts = preg_split('/\s+/', trim($customer_name));
-      $first_name = !empty($name_parts[0]) ? $name_parts[0] : 'کاربر';
-      $last_name = count($name_parts) > 1 ? implode(' ', array_slice($name_parts, 1)) : 'زبیلو';
+        $address_input = $req->get_param('address');
+        if (!is_array($address_input) || empty($address_input['addressLine'])) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'آدرس تحویل الزامی است.'), 400);
+        }
 
-      $billing_email = ($wp_user instanceof WP_User && get_user_meta($wp_user->ID, '_zabilo_placeholder_email', true) !== '1' && is_email($wp_user->user_email))
-        ? $wp_user->user_email
-        : '';
-
-      $order->set_address(array(
-        'first_name' => $first_name,
-        'last_name'  => $last_name,
-        'phone'      => $verified_phone,
-        'email'      => $billing_email,
-        'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
-        'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
-        'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
-        'country'    => 'IR',
-      ), 'billing');
-
-      $order->set_address(array(
-        'first_name' => $first_name,
-        'last_name'  => $last_name,
-        'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
-        'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
-        'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
-        'country'    => 'IR',
-      ), 'shipping');
-
-      $s = zabilo_get_settings();
-      $free_threshold = (int) $s['free_shipping_threshold'];
-      $base_fee = ($free_threshold > 0 && $subtotal >= $free_threshold) ? 0 : (int) $s['standard_delivery_fee'];
-      $express_fee = ($shipping_method === 'express' && !empty($s['express_enabled'])) ? (int) $s['express_delivery_fee'] : 0;
-
-      $slot_extra = 0;
-      $delivery_window_label = 'ارسال هماهنگ‌شده';
-      if (is_array($slot_input)) {
-        $slot_id = sanitize_key((string) ($slot_input['id'] ?? ''));
-        foreach ((array) $s['slots'] as $cfg_slot) {
-          if (isset($cfg_slot['id']) && $cfg_slot['id'] === $slot_id) {
-            $slot_extra = max(0, (int) ($cfg_slot['extraFee'] ?? 0));
-            $delivery_window_label = trim(($cfg_slot['dayLabel'] ?? '') . ' (' . ($cfg_slot['timeLabel'] ?? '') . ')');
-            break;
+        $idem_key = sanitize_text_field((string) ($req->get_param('idempotencyKey') ?: ''));
+        $idem_transient_key = $idem_key !== '' ? ('zabilo_ord_idem_' . md5($verified_phone . '|' . $idem_key)) : '';
+        if ($idem_transient_key !== '') {
+          $existing_order_id = absint(get_transient($idem_transient_key));
+          if ($existing_order_id > 0) {
+            $existing_order = wc_get_order($existing_order_id);
+            if ($existing_order instanceof WC_Order) {
+              $existing_uid = (int) $existing_order->get_customer_id();
+              return rest_ensure_response(array(
+                'ok'            => true,
+                'order'         => zabilo_format_wc_order_for_app($existing_order),
+                'walletBalance' => $existing_uid > 0 ? zabilo_get_user_wallet_balance($existing_uid) : 0,
+              ));
+            }
           }
         }
-        if ($delivery_window_label === 'ارسال هماهنگ‌شده' && !empty($slot_input['dayLabel'])) {
-          $delivery_window_label = sanitize_text_field($slot_input['dayLabel'] . (!empty($slot_input['timeLabel']) ? ' (' . $slot_input['timeLabel'] . ')' : ''));
-        }
-      }
 
-      if ($coupon_code !== '') {
-        $coupon_result = $order->apply_coupon($coupon_code);
-        if (!is_wp_error($coupon_result) && class_exists('WC_Coupon')) {
-          $c = new WC_Coupon($coupon_code);
-          if ($c->get_free_shipping()) {
-            $base_fee = 0;
+        // Set rate-limit at the very start of order processing (inside exclusive per-user advisory lock)
+        set_transient($rate_key, 1, 8);
+
+        $slot_input = $req->get_param('deliverySlot');
+        $shipping_method = sanitize_text_field((string) ($req->get_param('shippingMethod') ?: 'standard'));
+        if (!in_array($shipping_method, array('standard', 'express', 'cold_chain'), true)) {
+          $shipping_method = 'standard';
+        }
+
+        $payment_method = sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'));
+        if (!in_array($payment_method, array('online', 'cod', 'wallet'), true)) {
+          $payment_method = 'online';
+        }
+        $use_wallet = !empty($req->get_param('useWallet')) || $payment_method === 'wallet';
+
+        $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: 'کاربر زبیلو'));
+        $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
+        $coupon_code = strtoupper(sanitize_text_field((string) ($req->get_param('couponCode') ?: '')));
+
+        $debited_wallet_uid = 0;
+        $debited_wallet_amt = 0;
+        $order = null;
+
+        try {
+          $order = wc_create_order();
+          if (is_wp_error($order)) {
+            delete_transient($rate_key);
+            return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در ایجاد سفارش ووکامرس.'), 500);
           }
-        }
-      }
 
-      $total_shipping = max(0, $base_fee + $express_fee + $slot_extra);
-      $shipping_item = new WC_Order_Item_Shipping();
-      $shipping_item->set_method_title($shipping_method === 'express' ? 'پیک سریع زبیلو' : 'ارسال استاندارد زبیلو');
-      $shipping_item->set_total($total_shipping);
-      $order->add_item($shipping_item);
+          $wp_user = zabilo_find_or_create_customer_by_phone($verified_phone, $customer_name);
+          if ($wp_user instanceof WP_User) {
+            $order->set_customer_id((int) $wp_user->ID);
+          }
 
-      $payment_titles = array(
-        'online' => 'پرداخت آنلاین بانکی',
-        'cod'    => 'پرداخت درب منزل',
-        'wallet' => 'کیف پول زبیلو',
-      );
-      $order->set_payment_method($payment_method);
-      $order->set_payment_method_title($payment_titles[$payment_method] ?? 'پرداخت آنلاین');
-      if ($customer_note !== '') {
-        $order->set_customer_note($customer_note);
-      }
+          $added_count = 0;
+          $subtotal = 0;
+          foreach ($items_input as $entry) {
+            if (!is_array($entry)) continue;
+            $pid = isset($entry['productId']) ? absint($entry['productId']) : 0;
+            $qty = isset($entry['quantity']) ? max(1, min(99, absint($entry['quantity']))) : 1;
+            $product = $pid > 0 ? wc_get_product($pid) : null;
+            if (!$product || $product->get_status() !== 'publish') {
+              continue;
+            }
+            $order->add_product($product, $qty);
+            $subtotal += ((float) $product->get_price()) * $qty;
+            $added_count++;
+          }
 
-      $order->update_meta_data('_zabilo_source', 'mobile_app');
-      $order->update_meta_data('_zabilo_delivery_window', $delivery_window_label);
-      $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
+          if ($added_count === 0) {
+            $order->delete(true);
+            delete_transient($rate_key);
+            return new WP_REST_Response(array('ok' => false, 'message' => 'محصول معتبری در سبد خرید یافت نشد.'), 400);
+          }
 
-      if (isset($address_input['lat'], $address_input['lng']) && is_numeric($address_input['lat']) && is_numeric($address_input['lng'])) {
-        $lat_num = (float) $address_input['lat'];
-        $lng_num = (float) $address_input['lng'];
-        if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
-          $lat_str = number_format($lat_num, 6, '.', '');
-          $lng_str = number_format($lng_num, 6, '.', '');
-          $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
-          $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
-          $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
-        }
-      }
+          $name_parts = preg_split('/\s+/', trim($customer_name));
+          $first_name = !empty($name_parts[0]) ? $name_parts[0] : 'کاربر';
+          $last_name = count($name_parts) > 1 ? implode(' ', array_slice($name_parts, 1)) : 'زبیلو';
 
-      $order->calculate_totals();
+          $billing_email = ($wp_user instanceof WP_User && get_user_meta($wp_user->ID, '_zabilo_placeholder_email', true) !== '1' && is_email($wp_user->user_email))
+            ? $wp_user->user_email
+            : '';
 
-      $payable_before_wallet = max(0, (int) round((float) $order->get_total()));
-      $wallet_used = 0;
+          $order->set_address(array(
+            'first_name' => $first_name,
+            'last_name'  => $last_name,
+            'phone'      => $verified_phone,
+            'email'      => $billing_email,
+            'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
+            'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
+            'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
+            'country'    => 'IR',
+          ), 'billing');
 
-      if ($use_wallet && $payable_before_wallet > 0) {
-        if (!($wp_user instanceof WP_User)) {
-          $order->delete(true);
-          return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری برای استفاده از کیف پول یافت نشد.'), 400);
-        }
+          $order->set_address(array(
+            'first_name' => $first_name,
+            'last_name'  => $last_name,
+            'address_1'  => sanitize_text_field((string) $address_input['addressLine']),
+            'city'       => sanitize_text_field((string) ($address_input['city'] ?? '')),
+            'postcode'   => sanitize_text_field((string) ($address_input['postalCode'] ?? '')),
+            'country'    => 'IR',
+          ), 'shipping');
 
-        $actual_wallet = zabilo_get_user_wallet_balance($wp_user->ID);
-        $wallet_used = min($actual_wallet, $payable_before_wallet);
+          $s = zabilo_get_settings();
+          $free_threshold = (int) $s['free_shipping_threshold'];
+          $base_fee = ($free_threshold > 0 && $subtotal >= $free_threshold) ? 0 : (int) $s['standard_delivery_fee'];
+          $express_fee = ($shipping_method === 'express' && !empty($s['express_enabled'])) ? (int) $s['express_delivery_fee'] : 0;
 
-        if ($payment_method === 'wallet' && $wallet_used < $payable_before_wallet) {
-          $order->delete(true);
-          return new WP_REST_Response(array('ok' => false, 'message' => 'موجودی کیف پول شما برای پرداخت کامل این سفارش کافی نیست.'), 400);
-        }
+          $slot_extra = 0;
+          $delivery_window_label = 'ارسال هماهنگ‌شده';
+          if (is_array($slot_input)) {
+            $slot_id = sanitize_key((string) ($slot_input['id'] ?? ''));
+            foreach ((array) $s['slots'] as $cfg_slot) {
+              if (isset($cfg_slot['id']) && $cfg_slot['id'] === $slot_id) {
+                $slot_extra = max(0, (int) ($cfg_slot['extraFee'] ?? 0));
+                $delivery_window_label = trim(($cfg_slot['dayLabel'] ?? '') . ' (' . ($cfg_slot['timeLabel'] ?? '') . ')');
+                break;
+              }
+            }
+            if ($delivery_window_label === 'ارسال هماهنگ‌شده' && !empty($slot_input['dayLabel'])) {
+              $delivery_window_label = sanitize_text_field($slot_input['dayLabel'] . (!empty($slot_input['timeLabel']) ? ' (' . $slot_input['timeLabel'] . ')' : ''));
+            }
+          }
 
-        if ($wallet_used > 0) {
-          $wallet_fee = new WC_Order_Item_Fee();
-          $wallet_fee->set_name('کسر از کیف پول زبیلو');
-          $wallet_fee->set_tax_status('none');
-          $wallet_fee->set_amount(-$wallet_used);
-          $wallet_fee->set_total(-$wallet_used);
-          $order->add_item($wallet_fee);
+          if ($coupon_code !== '') {
+            $coupon_result = $order->apply_coupon($coupon_code);
+            if (!is_wp_error($coupon_result) && class_exists('WC_Coupon')) {
+              $c = new WC_Coupon($coupon_code);
+              if ($c->get_free_shipping()) {
+                $base_fee = 0;
+              }
+            }
+          }
+
+          $total_shipping = max(0, $base_fee + $express_fee + $slot_extra);
+          $shipping_item = new WC_Order_Item_Shipping();
+          $shipping_item->set_method_title($shipping_method === 'express' ? 'پیک سریع زبیلو' : 'ارسال استاندارد زبیلو');
+          $shipping_item->set_total($total_shipping);
+          $order->add_item($shipping_item);
+
+          $payment_titles = array(
+            'online' => 'پرداخت آنلاین بانکی',
+            'cod'    => 'پرداخت درب منزل',
+            'wallet' => 'کیف پول زبیلو',
+          );
+          $order->set_payment_method($payment_method);
+          $order->set_payment_method_title($payment_titles[$payment_method] ?? 'پرداخت آنلاین');
+          if ($customer_note !== '') {
+            $order->set_customer_note($customer_note);
+          }
+
+          $order->update_meta_data('_zabilo_source', 'mobile_app');
+          $order->update_meta_data('_zabilo_delivery_window', $delivery_window_label);
+          $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
+
+          if (isset($address_input['lat'], $address_input['lng']) && is_numeric($address_input['lat']) && is_numeric($address_input['lng'])) {
+            $lat_num = (float) $address_input['lat'];
+            $lng_num = (float) $address_input['lng'];
+            if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
+              $lat_str = number_format($lat_num, 6, '.', '');
+              $lng_str = number_format($lng_num, 6, '.', '');
+              $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
+              $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
+              $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
+            }
+          }
+
           $order->calculate_totals();
 
-          $wallet_res = zabilo_debit_user_wallet(
-            $wp_user->ID,
-            $wallet_used,
-            $wallet_used >= $payable_before_wallet
-              ? ('پرداخت کامل سفارش #' . $order->get_order_number())
-              : ('کسر بخشی از مبلغ سفارش #' . $order->get_order_number()),
-            (int) $order->get_id()
-          );
-          if (is_wp_error($wallet_res)) {
-            $order->delete(true);
-            return new WP_REST_Response(array('ok' => false, 'message' => $wallet_res->get_error_message()), 400);
+          $payable_before_wallet = max(0, (int) round((float) $order->get_total()));
+          $wallet_used = 0;
+
+          if ($use_wallet && $payable_before_wallet > 0) {
+            if (!($wp_user instanceof WP_User)) {
+              $order->delete(true);
+              return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری برای استفاده از کیف پول یافت نشد.'), 400);
+            }
+
+            $actual_wallet = zabilo_get_user_wallet_balance($wp_user->ID);
+            $wallet_used = min($actual_wallet, $payable_before_wallet);
+
+            if ($payment_method === 'wallet' && $wallet_used < $payable_before_wallet) {
+              $order->delete(true);
+              return new WP_REST_Response(array('ok' => false, 'message' => 'موجودی کیف پول شما برای پرداخت کامل این سفارش کافی نیست.'), 400);
+            }
+
+            if ($wallet_used > 0) {
+              $wallet_fee = new WC_Order_Item_Fee();
+              $wallet_fee->set_name('کسر از کیف پول زبیلو');
+              $wallet_fee->set_tax_status('none');
+              $wallet_fee->set_amount(-$wallet_used);
+              $wallet_fee->set_total(-$wallet_used);
+              $order->add_item($wallet_fee);
+              $order->calculate_totals();
+
+              $oid_int = (int) $order->get_id();
+              $debit_idem = $idem_key !== ''
+                ? ('ord_idem_' . md5($verified_phone . '|' . $idem_key))
+                : ($oid_int > 0 ? ('order_debit_' . $oid_int) : ('order_debit_' . wp_generate_password(10, false, false)));
+
+              $wallet_res = zabilo_debit_user_wallet(
+                $wp_user->ID,
+                $wallet_used,
+                $wallet_used >= $payable_before_wallet
+                  ? ('پرداخت کامل سفارش #' . $order->get_order_number())
+                  : ('کسر بخشی از مبلغ سفارش #' . $order->get_order_number()),
+                (int) $order->get_id(),
+                $debit_idem
+              );
+              if (is_wp_error($wallet_res)) {
+                $order->delete(true);
+                $err_data = $wallet_res->get_error_data();
+                $err_status = (is_array($err_data) && !empty($err_data['status'])) ? (int) $err_data['status'] : 400;
+                return new WP_REST_Response(array('ok' => false, 'message' => $wallet_res->get_error_message()), $err_status);
+              }
+
+              $debited_wallet_uid = (int) $wp_user->ID;
+              $debited_wallet_amt = (int) $wallet_used;
+
+              $order->update_meta_data('_zabilo_wallet_used', (string) $wallet_used);
+              $remaining_after_wallet = max(0, $payable_before_wallet - $wallet_used);
+
+              if ($remaining_after_wallet === 0) {
+                $order->set_payment_method('wallet');
+                $order->set_payment_method_title('کیف پول زبیلو');
+                $order->update_meta_data('_zabilo_payment_channel', 'wallet');
+                $order->set_date_paid(time());
+              } else {
+                $rem_channel = $payment_method === 'cod' ? 'cod' : 'online';
+                $order->set_payment_method($rem_channel);
+                $order->set_payment_method_title(
+                  $rem_channel === 'cod'
+                    ? 'پرداخت درب منزل (مابقی پس از کسر کیف پول)'
+                    : 'پرداخت آنلاین (مابقی پس از کسر کیف پول)'
+                );
+                $order->update_meta_data('_zabilo_payment_channel', $rem_channel);
+              }
+            }
           }
 
-          $order->update_meta_data('_zabilo_wallet_used', (string) $wallet_used);
-          $remaining_after_wallet = max(0, $payable_before_wallet - $wallet_used);
-
-          if ($remaining_after_wallet === 0) {
-            $order->set_payment_method('wallet');
-            $order->set_payment_method_title('کیف پول زبیلو');
-            $order->update_meta_data('_zabilo_payment_channel', 'wallet');
-            $order->set_date_paid(time());
-          } else {
-            $rem_channel = $payment_method === 'cod' ? 'cod' : 'online';
-            $order->set_payment_method($rem_channel);
-            $order->set_payment_method_title(
-              $rem_channel === 'cod'
-                ? 'پرداخت درب منزل (مابقی پس از کسر کیف پول)'
-                : 'پرداخت آنلاین (مابقی پس از کسر کیف پول)'
+          $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
+          $order->save();
+        } catch (\Throwable $e) {
+          $failed_oid = ($order instanceof WC_Order) ? (int) $order->get_id() : 0;
+          if ($debited_wallet_uid > 0 && $debited_wallet_amt > 0) {
+            zabilo_credit_user_wallet(
+              $debited_wallet_uid,
+              $debited_wallet_amt,
+              'بازگشت خودکار وجه به دلیل خطا در ثبت نهایی سفارش',
+              'refund',
+              $failed_oid,
+              'refund_ord_' . ($failed_oid > 0 ? $failed_oid : wp_generate_password(8, false, false))
             );
-            $order->update_meta_data('_zabilo_payment_channel', $rem_channel);
           }
+          if ($order instanceof WC_Order) {
+            $order->delete(true);
+          }
+          return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در ثبت نهایی سفارش. مبلغی از کیف پول کسر نشده است.'), 500);
         }
+
+        zabilo_maybe_reward_referral_on_first_order($order);
+
+        if ($wp_user instanceof WP_User && is_array($address_input)) {
+          zabilo_upsert_order_address_for_user($wp_user, $address_input);
+        }
+
+        if ($idem_transient_key !== '') {
+          set_transient($idem_transient_key, (int) $order->get_id(), 120);
+        }
+
+        return rest_ensure_response(array(
+          'ok'            => true,
+          'order'         => zabilo_format_wc_order_for_app($order),
+          'walletBalance' => $wp_user instanceof WP_User ? zabilo_get_user_wallet_balance($wp_user->ID) : 0,
+        ));
+      } finally {
+        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $order_lock_name));
       }
-
-      $order->update_status('processing', 'ثبت‌شده از طریق اپلیکیشن زبیلو');
-      $order->save();
-
-      zabilo_maybe_reward_referral_on_first_order($order);
-
-      if ($wp_user instanceof WP_User && is_array($address_input)) {
-        zabilo_upsert_order_address_for_user($wp_user, $address_input);
-      }
-
-      set_transient($rate_key, 1, 10);
-
-      return rest_ensure_response(array(
-        'ok'            => true,
-        'order'         => zabilo_format_wc_order_for_app($order),
-        'walletBalance' => $wp_user instanceof WP_User ? zabilo_get_user_wallet_balance($wp_user->ID) : 0,
-      ));
     },
   ));
 
@@ -2529,8 +2924,12 @@ function zabilo_render_wallet_referrals_page() {
         $notice = 'مبلغ ' . number_format($amount) . ' تومان از کیف پول کاربر کسر شد.';
       }
     } else {
-      zabilo_credit_user_wallet($user->ID, $amount, $reason ?: 'پاداش هدیه مدیریت زبیلو', 'admin');
-      $notice = 'مبلغ ' . number_format($amount) . ' تومان به کیف پول کاربر اضافه شد.';
+      $credit_res = zabilo_credit_user_wallet($user->ID, $amount, $reason ?: 'پاداش هدیه مدیریت زبیلو', 'admin');
+      if (is_wp_error($credit_res)) {
+        $err = $credit_res->get_error_message();
+      } else {
+        $notice = 'مبلغ ' . number_format($amount) . ' تومان به کیف پول کاربر اضافه شد.';
+      }
     }
   }
 
@@ -2775,6 +3174,12 @@ function zabilo_render_admin_page() {
       'cold_chain_categories'     => sanitize_text_field($_POST['cold_chain_categories'] ?? ''),
       'scheduled_only_categories' => sanitize_text_field($_POST['scheduled_only_categories'] ?? ''),
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '1.8.0')),
+      'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
+      'app_force_update'          => !empty($_POST['app_force_update']),
+      'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
+      'app_release_notes'         => sanitize_textarea_field(wp_unslash($_POST['app_release_notes'] ?? '')),
+      'app_apk_url'               => esc_url_raw(trim(wp_unslash((string) ($_POST['app_apk_url'] ?? ''))), array('https')),
       'banners'                   => !empty($clean_banners) ? $clean_banners : $current['banners'],
       'slots'                     => !empty($clean_slots) ? $clean_slots : $current['slots'],
     );
@@ -2792,8 +3197,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۷.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل، سفارش‌ها، آدرس‌ها، بنرهای تمام‌عرض لینک‌دار، تیکت پشتیبانی، سوالات متداول، کیف پول، هدیه خوش‌آمدگویی ثبت‌نام، پرداخت ترکیبی کیف پول و پاداش دعوت از دوستان).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۸.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل، سفارش‌ها، آدرس‌ها، بنرهای تمام‌عرض لینک‌دار، کنترل نسخه و آپدیت درون‌برنامه‌ای، تیکت پشتیبانی، سوالات متداول، کیف پول و پاداش دعوت از دوستان).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -2948,6 +3353,45 @@ function zabilo_render_admin_page() {
             <label><input type="checkbox" name="slots[<?php echo (int) $i; ?>][isSameDay]" value="1" <?php checked(!empty($sl['isSameDay'])); ?> /> هم‌روز</label>
           </div>
         <?php endforeach; ?>
+      </div>
+
+      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+        <h2>۴. کنترل نسخه اپلیکیشن و بروزرسانی درون‌برنامه‌ای</h2>
+        <table class="form-table">
+          <tr>
+            <th>آخرین نسخه منتشرشده اپلیکیشن</th>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '1.8.0'); ?>" placeholder="1.8.0" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>1.9.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+            </td>
+          </tr>
+          <tr>
+            <th>حداقل نسخه مجاز (اجبار خودکار)</th>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="app_min_version" value="<?php echo esc_attr($s['app_min_version'] ?? '1.0.0'); ?>" placeholder="1.0.0" />
+              <p class="description">کاربرانی که نسخه اپ آن‌ها پایین‌تر از این عدد باشد ملزم به بروزرسانی خواهند شد.</p>
+            </td>
+          </tr>
+          <tr>
+            <th>بروزرسانی اجباری</th>
+            <td><label><input type="checkbox" name="app_force_update" value="1" <?php checked(!empty($s['app_force_update'])); ?> /> بستن دکمه «بعداً» و الزام کاربر به دریافت نسخه جدید</label></td>
+          </tr>
+          <tr>
+            <th>عنوان پنجره بروزرسانی</th>
+            <td><input type="text" class="regular-text" name="app_update_title" value="<?php echo esc_attr($s['app_update_title'] ?? ''); ?>" placeholder="نسخه جدید اپلیکیشن زبیلو آماده است" /></td>
+          </tr>
+          <tr>
+            <th>توضیحات تغییرات نسخه جدید</th>
+            <td><textarea rows="3" class="large-text" name="app_release_notes" placeholder="موارد بهبودیافته و ویژگی‌های جدید این نسخه..."><?php echo esc_textarea($s['app_release_notes'] ?? ''); ?></textarea></td>
+          </tr>
+          <tr>
+            <th>لینک مستقیم دانلود فایل APK (HTTPS)</th>
+            <td>
+              <input type="url" dir="ltr" class="large-text" name="app_apk_url" value="<?php echo esc_attr($s['app_apk_url'] ?? ''); ?>" placeholder="https://zebilo.ir/downloads/zebilo-app.apk" />
+              <p class="description">در نسخه اندروید، فایل APK مستقیماً داخل خود اپلیکیشن دانلود و نصب می‌شود (فقط لینک امن <code>https://</code> معتبر است).</p>
+            </td>
+          </tr>
+        </table>
       </div>
 
       <p><button type="submit" name="zabilo_save_btn" class="button button-primary button-large">ذخیره تنظیمات اپلیکیشن زبیلو</button></p>

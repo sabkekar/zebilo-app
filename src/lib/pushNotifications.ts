@@ -230,7 +230,7 @@ export async function setCustomerPushConsent(
     return {
       ok: true,
       enabled: false,
-      message: 'اعلان‌های تبلیغاتی و پوش برای این دستگاه غیرفعال شد.',
+      message: 'اعلان‌ها و اطلاع‌رسانی‌ها برای این دستگاه غیرفعال شد.',
     };
   }
 

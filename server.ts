@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
+  APP_VERSION,
   buildCourierMapUrl,
   buildInviteMessage,
   buildWooOrderPayload,
@@ -19,11 +20,13 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  sanitizeSafeUpdateUrl,
   toPersianDigits,
   validateReferralPhone,
   type AppCategory,
   type AppOrder,
   type AppProduct,
+  type AppUpdateConfig,
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
@@ -237,10 +240,32 @@ function setLocalWalletForPhone(phone: string, wallet: LocalWalletAccount) {
     ...walletsByPhone,
     [normalized]: {
       balance: Math.max(0, Math.round(wallet.balance)),
-      transactions: wallet.transactions.slice(0, 100),
+      transactions: wallet.transactions,
     },
   };
   writeJsonSafe(WALLETS_FILE, walletsByPhone);
+}
+
+const phoneOrderLocks = new Map<string, Promise<void>>();
+const recentOrderTimestampByKey = new Map<string, number>();
+
+async function withPhoneOrderLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = phoneOrderLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next, () => next);
+  phoneOrderLocks.set(lockKey, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (phoneOrderLocks.get(lockKey) === chained) {
+      phoneOrderLocks.delete(lockKey);
+    }
+  }
 }
 
 function adjustLocalWallet(
@@ -526,6 +551,34 @@ async function fetchFromWoo<T>(
   }
 }
 
+function normalizeAppUpdateConfig(raw: Partial<AppUpdateConfig> | undefined): AppUpdateConfig {
+  const base = SEED_REMOTE_CONFIG.appUpdate || {
+    latestVersion: APP_VERSION,
+    minSupportedVersion: '1.0.0',
+    forceUpdate: false,
+    title: 'نسخه جدید زبیلو',
+    releaseNotes: '',
+    apkUrl: '',
+  };
+  const envLatest = process.env.APP_LATEST_VERSION?.trim();
+  const envMin = process.env.APP_MIN_VERSION?.trim();
+  const envForce =
+    process.env.APP_FORCE_UPDATE === 'true' || process.env.APP_FORCE_UPDATE === '1';
+  const envNotes = process.env.APP_RELEASE_NOTES?.trim();
+  const envApkUrl = sanitizeSafeUpdateUrl(process.env.APP_APK_URL);
+  const rawApkUrl = sanitizeSafeUpdateUrl(raw?.apkUrl);
+
+  return {
+    latestVersion: envLatest || String(raw?.latestVersion || base.latestVersion || APP_VERSION).trim(),
+    minSupportedVersion: envMin || String(raw?.minSupportedVersion || base.minSupportedVersion || '1.0.0').trim(),
+    forceUpdate: envForce || Boolean(raw?.forceUpdate ?? base.forceUpdate),
+    title: String(raw?.title || base.title || '').trim(),
+    releaseNotes: envNotes || String(raw?.releaseNotes || base.releaseNotes || '').trim(),
+    apkUrl: envApkUrl || rawApkUrl || sanitizeSafeUpdateUrl(base.apkUrl) || '',
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+}
+
 async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
   const cleanUrl = sanitizeSiteUrl(wpConfig.siteUrl);
   try {
@@ -534,7 +587,10 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
       signal: AbortSignal.timeout(6000),
     });
     if (!response.ok) {
-      return SEED_REMOTE_CONFIG;
+      return {
+        ...SEED_REMOTE_CONFIG,
+        appUpdate: normalizeAppUpdateConfig(SEED_REMOTE_CONFIG.appUpdate),
+      };
     }
     const raw = (await response.json()) as Partial<ZabiloRemoteConfig>;
     return {
@@ -553,9 +609,13 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
             ? raw.delivery.slots
             : SEED_REMOTE_CONFIG.delivery.slots,
       },
+      appUpdate: normalizeAppUpdateConfig(raw.appUpdate),
     };
   } catch {
-    return SEED_REMOTE_CONFIG;
+    return {
+      ...SEED_REMOTE_CONFIG,
+      appUpdate: normalizeAppUpdateConfig(SEED_REMOTE_CONFIG.appUpdate),
+    };
   }
 }
 
@@ -1226,290 +1286,308 @@ async function startServer() {
 
     const session = readVerifiedSession(req);
     const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const bodyWithMeta = body as typeof body & { idempotencyKey?: string };
+    const lockPhone = normalizeIranPhone(session?.phone || body.customerPhone || '') || (req.ip || 'guest');
 
-    if (session?.wpToken) {
-      try {
-        const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/orders`, {
-          method: 'POST',
-          headers: buildWpAuthHeaders(session.wpToken, {
-            'Content-Type': 'application/json',
-          }),
-          body: JSON.stringify({
-            customerName: body.customerName || session.name || 'کاربر زبیلو',
-            address: body.address,
-            deliverySlot: body.deliverySlot,
-            shippingMethod: body.shippingMethod || 'standard',
-            paymentMethod: body.paymentMethod || 'online',
-            useWallet: Boolean(body.useWallet),
-            customerNote: body.customerNote,
-            couponCode: body.couponCode,
-            items: body.items.map((it) => ({
-              productId: it.product.wpProductId || it.product.id,
-              quantity: it.quantity,
-            })),
-          }),
-          signal: AbortSignal.timeout(10000),
-        });
-        if (bridgeRes.ok) {
-          const data = (await bridgeRes.json()) as {
-            ok?: boolean;
-            order?: WooOrderRaw;
-            walletBalance?: number;
-          };
-          if (data.ok && data.order) {
-            const mapped = mapWooOrderToAppOrder(data.order);
-            localOrders = [mapped, ...localOrders];
-            writeJsonSafe(ORDERS_FILE, localOrders);
-            if (typeof data.walletBalance === 'number') {
-              writeSessionCookie(req, res, {
-                ...session,
-                walletBalance: data.walletBalance,
-              });
-            }
-            if (body.address) {
-              const prevAddrs = getLocalAddressesForPhone(session.phone);
-              const exists = prevAddrs.some(
-                (a) => a.id === body.address!.id || a.addressLine === body.address!.addressLine
-              );
-              if (!exists) {
-                setLocalAddressesForPhone(session.phone, [...prevAddrs, body.address]);
-              }
-            }
-            res.status(201).json({
-              ok: true,
-              order: mapped,
-              ...(typeof data.walletBalance === 'number'
-                ? { walletBalance: data.walletBalance }
-                : {}),
-            });
-            return;
-          }
-        } else if (bridgeRes.status >= 400 && bridgeRes.status < 500 && bridgeRes.status !== 404) {
-          const errData = (await bridgeRes.json().catch(() => ({}))) as {
-            message?: string;
-          };
-          res.status(bridgeRes.status).json({
-            ok: false,
-            message: errData.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
-          });
-          return;
-        }
-      } catch {
-        // Fall through to fallback
-      }
-    }
-
-    let couponObj: CouponInfo | null = null;
-    if (body.couponCode) {
-      try {
-        const cpnRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/coupons/validate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: body.couponCode.trim().toUpperCase() }),
-          signal: AbortSignal.timeout(6000),
-        });
-        if (cpnRes.ok) {
-          const cData = (await cpnRes.json()) as {
-            ok?: boolean;
-            coupon?: {
-              code: string;
-              discount_type: string;
-              amount: string;
-              free_shipping: boolean;
-              description?: string;
-            };
-          };
-          if (cData.ok && cData.coupon) {
-            couponObj = {
-              code: cData.coupon.code.toUpperCase(),
-              type: cData.coupon.free_shipping
-                ? 'free_shipping'
-                : cData.coupon.discount_type === 'percent'
-                  ? 'percent'
-                  : 'fixed',
-              amount: Number(cData.coupon.amount || 0),
-              description: cData.coupon.description || `کد تخفیف ${cData.coupon.code}`,
-            };
-          }
-        }
-      } catch {
-        // Ignore bridge coupon check error
-      }
-    }
-
-    const remoteDelivery = await fetchRemoteConfigFromWp();
-    const shippingMethod: ShippingMethodId = body.shippingMethod || 'standard';
-    const expressExtraFee =
-      shippingMethod === 'express' ? remoteDelivery.delivery.expressDeliveryFee : 0;
-    const summary = calculateCartSummary(
-      body.items,
-      couponObj,
-      (body.deliverySlot.extraFee ?? 0) + expressExtraFee,
-      {
-        freeShippingThreshold: remoteDelivery.delivery.freeShippingThreshold,
-        standardDeliveryFee: remoteDelivery.delivery.standardDeliveryFee,
-      }
-    );
-
-    const requestedPaymentMethod: PaymentMethodId = body.paymentMethod || 'online';
-    const useWallet = Boolean(body.useWallet) || requestedPaymentMethod === 'wallet';
-    const customerName = body.customerName?.trim() || session?.name || 'کاربر زبیلو';
-    const customerPhone = normalizeIranPhone(session?.phone || body.customerPhone || '');
-
-    const localWallet = getLocalWalletForPhone(customerPhone);
-    const walletSplit = computeWalletSplit(localWallet.balance, summary.totalPayable, useWallet);
-
-    if (requestedPaymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
-      res.status(400).json({
-        ok: false,
-        message: 'موجودی کیف پول شما برای پرداخت کامل این سفارش کافی نیست.',
-      });
-      return;
-    }
-
-    const effectivePaymentMethod: PaymentMethodId = walletSplit.coveredByWalletFull
-      ? 'wallet'
-      : requestedPaymentMethod === 'cod'
-        ? 'cod'
-        : 'online';
-    const effectivePaymentTitle =
-      walletSplit.walletUsed > 0 && walletSplit.remainingPayable > 0
-        ? `${getPaymentMethodTitle(effectivePaymentMethod)} (مابقی پس از کسر کیف پول)`
-        : getPaymentMethodTitle(effectivePaymentMethod);
-
-    const wooPayload = buildWooOrderPayload({
-      customerName,
-      customerPhone,
-      address: body.address,
-      deliverySlot: body.deliverySlot,
-      shippingMethod,
-      paymentMethod: effectivePaymentMethod,
-      customerNote: body.customerNote,
-      couponCode: couponObj?.code,
-      items: body.items,
-      shippingFee: summary.shippingFee,
-      discountAmount: summary.discountAmount,
-    });
-
-    let wpOrderId: number | undefined;
-    let wpSynced = false;
-    let syncError: string | undefined = session?.wpToken
-      ? undefined
-      : 'برای ثبت نهایی سفارش، لطفاً با شماره موبایل وارد حساب زبیلو شوید.';
-
-    if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret && session) {
-      const wooRes = await fetchFromWoo<WooOrderRaw>('/orders', wpConfig, {
-        method: 'POST',
-        body: JSON.stringify(wooPayload),
-      });
-      if (wooRes.ok && wooRes.data?.id) {
-        wpOrderId = wooRes.data.id;
-        wpSynced = true;
-        syncError = undefined;
-      } else if (!wooRes.ok) {
-        syncError = wooRes.message;
-      }
-    }
-
-    const nextNumber = wpOrderId
-      ? String(wpOrderId)
-      : String(548763 + localOrders.length);
-
-    let updatedLocalWalletBalance: number | undefined;
-    if (walletSplit.walletUsed > 0) {
-      const debitRes = adjustLocalWallet(
-        customerPhone,
-        'debit',
-        walletSplit.walletUsed,
-        walletSplit.coveredByWalletFull
-          ? `پرداخت کامل سفارش #${nextNumber}`
-          : `کسر بخشی از مبلغ سفارش #${nextNumber}`,
-        'order',
-        wpOrderId
-      );
-      if (!debitRes.ok) {
-        res.status(400).json({
+    await withPhoneOrderLock(lockPhone, async () => {
+      const nowMs = Date.now();
+      const prevOrderAt = recentOrderTimestampByKey.get(lockPhone) ?? 0;
+      if (nowMs - prevOrderAt < 2500) {
+        res.status(429).json({
           ok: false,
-          message: 'موجودی کیف پول شما برای پرداخت این سفارش کافی نیست.',
+          message: 'سفارش قبلی شما در حال ثبت است. لطفاً چند لحظه صبر کنید.',
         });
         return;
       }
-      updatedLocalWalletBalance = debitRes.balance;
-      if (session) {
-        writeSessionCookie(req, res, {
-          ...session,
-          walletBalance: updatedLocalWalletBalance,
-        });
-      }
-    }
+      recentOrderTimestampByKey.set(lockPhone, nowMs);
 
-    maybeRewardLocalReferralOnFirstOrder(customerPhone, nextNumber);
-
-    let nowFa = 'امروز، هم‌اکنون';
-    try {
-      nowFa = new Intl.DateTimeFormat('fa-IR', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date());
-    } catch {
-      nowFa = 'امروز';
-    }
-
-    const hasValidCoords = isValidCoordinatePair(body.address.lat, body.address.lng);
-    const createdOrder: AppOrder = {
-      id: `ord-${nextNumber}-${Date.now()}`,
-      orderNumber: nextNumber,
-      wpOrderId,
-      wpSynced,
-      syncError,
-      createdAtLabel: nowFa,
-      createdAtIso: new Date().toISOString(),
-      status: 'processing',
-      deliveryWindowLabel: `${body.deliverySlot.dayLabel}، ${body.deliverySlot.timeLabel}`,
-      shippingMethod,
-      paymentMethod: effectivePaymentMethod,
-      paymentMethodTitle: effectivePaymentTitle,
-      addressLabel: body.address.label,
-      addressLine: body.address.addressLine,
-      ...(hasValidCoords
-        ? {
-            deliveryLat: body.address.lat,
-            deliveryLng: body.address.lng,
-            deliveryMapUrl: buildCourierMapUrl(body.address.lat!, body.address.lng!),
+      if (session?.wpToken) {
+        try {
+          const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/orders`, {
+            method: 'POST',
+            headers: buildWpAuthHeaders(session.wpToken, {
+              'Content-Type': 'application/json',
+            }),
+            body: JSON.stringify({
+              customerName: body.customerName || session.name || 'کاربر زبیلو',
+              address: body.address,
+              deliverySlot: body.deliverySlot,
+              shippingMethod: body.shippingMethod || 'standard',
+              paymentMethod: body.paymentMethod || 'online',
+              useWallet: Boolean(body.useWallet),
+              customerNote: body.customerNote,
+              couponCode: body.couponCode,
+              ...(bodyWithMeta.idempotencyKey ? { idempotencyKey: bodyWithMeta.idempotencyKey } : {}),
+              items: body.items!.map((it) => ({
+                productId: it.product.wpProductId || it.product.id,
+                quantity: it.quantity,
+              })),
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (bridgeRes.ok) {
+            const data = (await bridgeRes.json()) as {
+              ok?: boolean;
+              order?: WooOrderRaw;
+              walletBalance?: number;
+            };
+            if (data.ok && data.order) {
+              const mapped = mapWooOrderToAppOrder(data.order);
+              localOrders = [mapped, ...localOrders];
+              writeJsonSafe(ORDERS_FILE, localOrders);
+              if (typeof data.walletBalance === 'number') {
+                writeSessionCookie(req, res, {
+                  ...session,
+                  walletBalance: data.walletBalance,
+                });
+              }
+              if (body.address) {
+                const prevAddrs = getLocalAddressesForPhone(session.phone);
+                const exists = prevAddrs.some(
+                  (a) => a.id === body.address!.id || a.addressLine === body.address!.addressLine
+                );
+                if (!exists) {
+                  setLocalAddressesForPhone(session.phone, [...prevAddrs, body.address]);
+                }
+              }
+              res.status(201).json({
+                ok: true,
+                order: mapped,
+                ...(typeof data.walletBalance === 'number'
+                  ? { walletBalance: data.walletBalance }
+                  : {}),
+              });
+              return;
+            }
+          } else if (bridgeRes.status >= 400 && bridgeRes.status < 500 && bridgeRes.status !== 404) {
+            recentOrderTimestampByKey.delete(lockPhone);
+            const errData = (await bridgeRes.json().catch(() => ({}))) as {
+              message?: string;
+            };
+            res.status(bridgeRes.status).json({
+              ok: false,
+              message: errData.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
+            });
+            return;
           }
-        : {}),
-      customerName,
-      customerPhone,
-      customerNote: body.customerNote,
-      couponCode: couponObj?.code,
-      subtotal: summary.subtotal,
-      shippingFee: summary.shippingFee,
-      discountAmount: summary.discountAmount,
-      ...(walletSplit.walletUsed > 0 ? { walletUsed: walletSplit.walletUsed } : {}),
-      totalAmount: walletSplit.remainingPayable,
-      items: body.items.map((item) => ({
-        productId: item.product.id,
-        wpProductId: item.product.wpProductId,
-        name: item.product.name,
-        quantity: item.quantity,
-        unitPrice: item.product.price,
-        image: item.product.image,
-        visualKey: item.product.visualKey,
-      })),
-    };
+        } catch {
+          // Fall through to fallback
+        }
+      }
 
-    localOrders = [createdOrder, ...localOrders];
-    writeJsonSafe(ORDERS_FILE, localOrders);
+      let couponObj: CouponInfo | null = null;
+      if (body.couponCode) {
+        try {
+          const cpnRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/coupons/validate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: body.couponCode.trim().toUpperCase() }),
+            signal: AbortSignal.timeout(6000),
+          });
+          if (cpnRes.ok) {
+            const cData = (await cpnRes.json()) as {
+              ok?: boolean;
+              coupon?: {
+                code: string;
+                discount_type: string;
+                amount: string;
+                free_shipping: boolean;
+                description?: string;
+              };
+            };
+            if (cData.ok && cData.coupon) {
+              couponObj = {
+                code: cData.coupon.code.toUpperCase(),
+                type: cData.coupon.free_shipping
+                  ? 'free_shipping'
+                  : cData.coupon.discount_type === 'percent'
+                    ? 'percent'
+                    : 'fixed',
+                amount: Number(cData.coupon.amount || 0),
+                description: cData.coupon.description || `کد تخفیف ${cData.coupon.code}`,
+              };
+            }
+          }
+        } catch {
+          // Ignore bridge coupon check error
+        }
+      }
 
-    res.status(201).json({
-      ok: true,
-      order: createdOrder,
-      ...(typeof updatedLocalWalletBalance === 'number'
-        ? { walletBalance: updatedLocalWalletBalance }
-        : {}),
+      const remoteDelivery = await fetchRemoteConfigFromWp();
+      const shippingMethod: ShippingMethodId = body.shippingMethod || 'standard';
+      const expressExtraFee =
+        shippingMethod === 'express' ? remoteDelivery.delivery.expressDeliveryFee : 0;
+      const summary = calculateCartSummary(
+        body.items!,
+        couponObj,
+        (body.deliverySlot!.extraFee ?? 0) + expressExtraFee,
+        {
+          freeShippingThreshold: remoteDelivery.delivery.freeShippingThreshold,
+          standardDeliveryFee: remoteDelivery.delivery.standardDeliveryFee,
+        }
+      );
+
+      const requestedPaymentMethod: PaymentMethodId = body.paymentMethod || 'online';
+      const useWallet = Boolean(body.useWallet) || requestedPaymentMethod === 'wallet';
+      const customerName = body.customerName?.trim() || session?.name || 'کاربر زبیلو';
+      const customerPhone = normalizeIranPhone(session?.phone || body.customerPhone || '');
+
+      const localWallet = getLocalWalletForPhone(customerPhone);
+      const walletSplit = computeWalletSplit(localWallet.balance, summary.totalPayable, useWallet);
+
+      if (requestedPaymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
+        recentOrderTimestampByKey.delete(lockPhone);
+        res.status(400).json({
+          ok: false,
+          message: 'موجودی کیف پول شما برای پرداخت کامل این سفارش کافی نیست.',
+        });
+        return;
+      }
+
+      const effectivePaymentMethod: PaymentMethodId = walletSplit.coveredByWalletFull
+        ? 'wallet'
+        : requestedPaymentMethod === 'cod'
+          ? 'cod'
+          : 'online';
+      const effectivePaymentTitle =
+        walletSplit.walletUsed > 0 && walletSplit.remainingPayable > 0
+          ? `${getPaymentMethodTitle(effectivePaymentMethod)} (مابقی پس از کسر کیف پول)`
+          : getPaymentMethodTitle(effectivePaymentMethod);
+
+      const wooPayload = buildWooOrderPayload({
+        customerName,
+        customerPhone,
+        address: body.address!,
+        deliverySlot: body.deliverySlot!,
+        shippingMethod,
+        paymentMethod: effectivePaymentMethod,
+        customerNote: body.customerNote,
+        couponCode: couponObj?.code,
+        items: body.items!,
+        shippingFee: summary.shippingFee,
+        discountAmount: summary.discountAmount,
+      });
+
+      let wpOrderId: number | undefined;
+      let wpSynced = false;
+      let syncError: string | undefined = session?.wpToken
+        ? undefined
+        : 'برای ثبت نهایی سفارش، لطفاً با شماره موبایل وارد حساب زبیلو شوید.';
+
+      if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret && session) {
+        const wooRes = await fetchFromWoo<WooOrderRaw>('/orders', wpConfig, {
+          method: 'POST',
+          body: JSON.stringify(wooPayload),
+        });
+        if (wooRes.ok && wooRes.data?.id) {
+          wpOrderId = wooRes.data.id;
+          wpSynced = true;
+          syncError = undefined;
+        } else if (!wooRes.ok) {
+          syncError = wooRes.message;
+        }
+      }
+
+      const nextNumber = wpOrderId
+        ? String(wpOrderId)
+        : String(548763 + localOrders.length);
+
+      let updatedLocalWalletBalance: number | undefined;
+      if (walletSplit.walletUsed > 0) {
+        const debitRes = adjustLocalWallet(
+          customerPhone,
+          'debit',
+          walletSplit.walletUsed,
+          walletSplit.coveredByWalletFull
+            ? `پرداخت کامل سفارش #${nextNumber}`
+            : `کسر بخشی از مبلغ سفارش #${nextNumber}`,
+          'order',
+          wpOrderId
+        );
+        if (!debitRes.ok) {
+          res.status(409).json({
+            ok: false,
+            message: 'موجودی کیف پول شما برای پرداخت این سفارش کافی نیست.',
+          });
+          return;
+        }
+        updatedLocalWalletBalance = debitRes.balance;
+        if (session) {
+          writeSessionCookie(req, res, {
+            ...session,
+            walletBalance: updatedLocalWalletBalance,
+          });
+        }
+      }
+
+      maybeRewardLocalReferralOnFirstOrder(customerPhone, nextNumber);
+
+      let nowFa = 'امروز، هم‌اکنون';
+      try {
+        nowFa = new Intl.DateTimeFormat('fa-IR', {
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date());
+      } catch {
+        nowFa = 'امروز';
+      }
+
+      const hasValidCoords = isValidCoordinatePair(body.address!.lat, body.address!.lng);
+      const createdOrder: AppOrder = {
+        id: `ord-${nextNumber}-${Date.now()}`,
+        orderNumber: nextNumber,
+        wpOrderId,
+        wpSynced,
+        syncError,
+        createdAtLabel: nowFa,
+        createdAtIso: new Date().toISOString(),
+        status: 'processing',
+        deliveryWindowLabel: `${body.deliverySlot!.dayLabel}، ${body.deliverySlot!.timeLabel}`,
+        shippingMethod,
+        paymentMethod: effectivePaymentMethod,
+        paymentMethodTitle: effectivePaymentTitle,
+        addressLabel: body.address!.label,
+        addressLine: body.address!.addressLine,
+        ...(hasValidCoords
+          ? {
+              deliveryLat: body.address!.lat,
+              deliveryLng: body.address!.lng,
+              deliveryMapUrl: buildCourierMapUrl(body.address!.lat!, body.address!.lng!),
+            }
+          : {}),
+        customerName,
+        customerPhone,
+        customerNote: body.customerNote,
+        couponCode: couponObj?.code,
+        subtotal: summary.subtotal,
+        shippingFee: summary.shippingFee,
+        discountAmount: summary.discountAmount,
+        ...(walletSplit.walletUsed > 0 ? { walletUsed: walletSplit.walletUsed } : {}),
+        totalAmount: walletSplit.remainingPayable,
+        items: body.items!.map((item) => ({
+          productId: item.product.id,
+          wpProductId: item.product.wpProductId,
+          name: item.product.name,
+          quantity: item.quantity,
+          unitPrice: item.product.price,
+          image: item.product.image,
+          visualKey: item.product.visualKey,
+        })),
+      };
+
+      localOrders = [createdOrder, ...localOrders];
+      writeJsonSafe(ORDERS_FILE, localOrders);
+
+      res.status(201).json({
+        ok: true,
+        order: createdOrder,
+        ...(typeof updatedLocalWalletBalance === 'number'
+          ? { walletBalance: updatedLocalWalletBalance }
+          : {}),
+      });
     });
   });
 
@@ -2037,6 +2115,15 @@ async function startServer() {
   app.get('/api/store/remote-config', async (_req, res) => {
     const config = await fetchRemoteConfigFromWp();
     res.json(config);
+  });
+
+  app.get('/api/app/version', async (_req, res) => {
+    const config = await fetchRemoteConfigFromWp();
+    res.json({
+      ok: true,
+      currentVersion: APP_VERSION,
+      appUpdate: config.appUpdate || normalizeAppUpdateConfig(undefined),
+    });
   });
 
   app.post('/api/auth/otp/send', async (req, res) => {

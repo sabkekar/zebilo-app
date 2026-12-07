@@ -71,6 +71,7 @@ export interface CreateOrderPayload {
   useWallet?: boolean;
   customerNote?: string;
   couponCode?: string;
+  idempotencyKey?: string;
   items: CartItem[];
 }
 
@@ -465,6 +466,40 @@ export async function getRemoteConfig(): Promise<ZabiloRemoteConfig> {
   } catch {
     return SEED_REMOTE_CONFIG;
   }
+}
+
+export async function getAppVersionConfig(): Promise<ZabiloRemoteConfig['appUpdate']> {
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/app/version', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          appUpdate?: ZabiloRemoteConfig['appUpdate'];
+        };
+        if (data?.appUpdate) return data.appUpdate;
+      }
+    } catch {
+      // Fall through to remote config
+    }
+  } else {
+    try {
+      const controller = new AbortController();
+      const timeoutId = globalThis.setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/app-version`, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      globalThis.clearTimeout(timeoutId);
+      if (res.ok) {
+        return (await res.json()) as ZabiloRemoteConfig['appUpdate'];
+      }
+    } catch {
+      // Fall through to remote config
+    }
+  }
+
+  const remote = await getRemoteConfig();
+  return remote.appUpdate || SEED_REMOTE_CONFIG.appUpdate;
 }
 
 export async function sendOtpCode(
@@ -1160,6 +1195,11 @@ export async function getStoreOrders(): Promise<AppOrder[]> {
 export async function createStoreOrder(
   payload: CreateOrderPayload
 ): Promise<{ ok: boolean; order?: AppOrder; walletBalance?: number; message?: string }> {
+  const idempotencyKey =
+    payload.idempotencyKey ||
+    `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const bodyPayload = { ...payload, idempotencyKey };
+
   if (await hasBackendServer()) {
     const res = await fetch('/api/store/orders', {
       method: 'POST',
@@ -1168,7 +1208,7 @@ export async function createStoreOrder(
         'X-Requested-With': 'XMLHttpRequest',
       },
       credentials: 'include',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyPayload),
     });
     return (await res.json()) as {
       ok: boolean;
@@ -1296,6 +1336,7 @@ export async function createStoreOrder(
           useWallet: Boolean(payload.useWallet),
           customerNote: payload.customerNote,
           couponCode: coupon?.code,
+          idempotencyKey,
           items: payload.items.map((it) => ({
             productId: it.product.wpProductId || it.product.id,
             quantity: it.quantity,

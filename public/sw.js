@@ -1,5 +1,11 @@
-const CACHE_NAME = 'zabilo-pwa-v3';
+const CACHE_NAME = 'zabilo-pwa-v4';
 const STATIC_ASSETS = ['/', '/manifest.webmanifest', '/favicon.png', '/pwa-192x192.png', '/apple-touch-icon.png'];
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

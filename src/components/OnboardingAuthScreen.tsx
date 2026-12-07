@@ -18,7 +18,6 @@ import {
   toPersianDigits,
 } from '../lib/storeLogic';
 import { sendOtpCode, verifyOtpCode, type CustomerProfile } from '../lib/zabiloApi';
-import { ZabiloLogo } from './ZabiloVisuals';
 
 interface OnboardingAuthScreenProps {
   onAuthenticated: (user: CustomerProfile) => void;
@@ -27,7 +26,7 @@ interface OnboardingAuthScreenProps {
 export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   onAuthenticated,
 }) => {
-  const [phase, setPhase] = useState<'splash' | 'auth' | 'otp'>('splash');
+  const [phase, setPhase] = useState<'auth' | 'otp'>('auth');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [phoneInput, setPhoneInput] = useState('');
   const [fullName, setFullName] = useState('');
@@ -40,12 +39,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const [helpOpen, setHelpOpen] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const verifyingLockRef = useRef(false);
-
-  useEffect(() => {
-    if (phase !== 'splash') return;
-    const timer = window.setTimeout(() => setPhase('auth'), 900);
-    return () => window.clearTimeout(timer);
-  }, [phase]);
 
   useEffect(() => {
     if (phase !== 'otp' || secondsLeft <= 0) return;
@@ -293,31 +286,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
     return toPersianDigits(`${m}:${s}`);
   };
 
-  if (phase === 'splash') {
-    return (
-      <div className="min-h-screen bg-white flex flex-col items-center justify-between pt-[calc(var(--zabilo-safe-top)+24px)] pb-14 px-6 relative overflow-hidden">
-        <div className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-[#EFF7F1] pointer-events-none" />
-        <div className="absolute -bottom-24 -left-16 w-80 h-80 rounded-full bg-[#EFF7F1] pointer-events-none" />
-        <div />
-        <div className="relative z-10 flex flex-col items-center">
-          <ZabiloLogo />
-          <button
-            type="button"
-            onClick={() => setPhase('auth')}
-            className="mt-8 px-6 py-3 rounded-2xl bg-[#0F7B33] text-white text-sm font-semibold shadow-sm hover:bg-[#0A5F26] transition"
-          >
-            ورود به فروشگاه
-          </button>
-        </div>
-        <div className="relative z-10 flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
-          <span className="w-2.5 h-2.5 rounded-full bg-[#D8E9DD]" />
-          <span className="w-2.5 h-2.5 rounded-full bg-[#D8E9DD]" />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)] pb-6 px-4">
       <div className="w-full max-w-md bg-white rounded-3xl shadow-sm border border-[#E5EFE8] overflow-hidden">
@@ -356,8 +324,11 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
         )}
 
         <div className="px-6 pb-8 pt-2">
-          <div className="mb-6">
-            <ZabiloLogo compact />
+          <div className="mb-5 text-center">
+            <div className="text-2xl font-black tracking-tight text-[#0F7B33]">زبیلو</div>
+            <p className="text-[11px] font-semibold text-slate-400 mt-0.5">
+              خرید آسان، تازه و سریع
+            </p>
           </div>
 
           {phase === 'auth' ? (

@@ -75,6 +75,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     setActiveSlideIdx(0);
   }, [product.id]);
 
+  useEffect(() => {
+    const handleCloseOverlay = (ev: Event) => {
+      if (shareSheetOpen) {
+        ev.preventDefault();
+        setShareSheetOpen(false);
+      }
+    };
+    window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
+    return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
+  }, [shareSheetOpen]);
+
   const safeSlideIdx =
     galleryImages.length > 0 ? activeSlideIdx % galleryImages.length : 0;
   const activeImage = galleryImages[safeSlideIdx] || product.image;
@@ -225,6 +236,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
 
           <div
+            data-no-swipe-back="true"
             className="relative w-full max-w-[300px] mx-auto"
             onTouchStart={(e) => {
               touchStartX.current = e.touches[0]?.clientX ?? null;

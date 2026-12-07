@@ -21,9 +21,12 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  popNavigationStack,
+  pushNavigationStack,
   resolveBannerAction,
   sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
+  shouldTriggerHorizontalSwipeBack,
   toPersianDigits,
   validateReferralPhone,
   type AppProduct,
@@ -465,17 +468,31 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.7.0 supports X-Zabilo-Token, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, and linked banners', () => {
+test('WP plugin v1.8.1 supports X-Zabilo-Token, atomic wallet tables, SQL locks, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, and linked banners', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.7.0'));
+  assert.ok(phpPluginSource.includes('Version: 1.8.1'));
+  assert.ok(phpPluginSource.includes('zabilo_wallets'));
+  assert.ok(phpPluginSource.includes('zabilo_wallet_transactions'));
+  assert.ok(phpPluginSource.includes('GET_LOCK'));
+  assert.ok(phpPluginSource.includes('RELEASE_LOCK'));
+  assert.ok(phpPluginSource.includes('START TRANSACTION'));
+  assert.ok(phpPluginSource.includes('WHERE user_id = %d AND balance >= %d'));
+  assert.ok(phpPluginSource.includes('rows_affected'));
+  assert.ok(phpPluginSource.includes("zabilo_acquire_wallet_lock"));
+  assert.ok(phpPluginSource.includes("zabilo_ord_"));
+  assert.ok(phpPluginSource.includes("idempotencyKey"));
   assert.ok(phpPluginSource.includes('X-Zabilo-Token'));
   assert.ok(phpPluginSource.includes('zabilo_rest_require_customer_token'));
   assert.ok(phpPluginSource.includes("'zabilo_invalid_token'"));
   assert.ok(phpPluginSource.includes('zabilo_get_customer_addresses'));
   assert.ok(phpPluginSource.includes("'/addresses'"));
+  assert.ok(phpPluginSource.includes("'/app-version'"));
+  assert.ok(phpPluginSource.includes('zabilo_build_app_update_payload'));
+  assert.ok(phpPluginSource.includes('app_latest_version'));
+  assert.ok(phpPluginSource.includes('app_apk_url'));
   assert.ok(phpPluginSource.includes("'/faqs'"));
   assert.ok(phpPluginSource.includes("'/tickets'"));
   assert.ok(phpPluginSource.includes("'/wallet'"));
@@ -632,6 +649,24 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('ZabiloNativePush'));
   assert.ok(androidScript.includes('consumePendingPushLaunch'));
   assert.ok(androidScript.includes('hasFirebaseConfigured'));
+  assert.ok(androidScript.includes('REQUEST_INSTALL_PACKAGES'));
+  assert.ok(androidScript.includes('ZabiloNativeUpdate'));
+  assert.ok(androidScript.includes('downloadAndInstallApk'));
+  assert.ok(androidScript.includes('zabilo-update-progress'));
+  assert.ok(androidScript.includes('FileProvider.getUriForFile'));
+  assert.ok(androidScript.includes('OnBackPressedCallback'));
+  assert.ok(androidScript.includes('__zabiloHandleSystemBack'));
+  assert.ok(androidScript.includes('ZABILO_KEYSTORE_PATH'));
+  assert.ok(androidScript.includes('debuggable false'));
+  assert.ok(androidScript.includes('proguard-rules.pro'));
+
+  const workflowSource = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/build-android-apk.yml'),
+    'utf-8'
+  );
+  assert.ok(workflowSource.includes('assembleRelease'));
+  assert.ok(workflowSource.includes('app-release.apk'));
+  assert.equal(workflowSource.includes('assembleDebug'), false);
 
   for (const rel of [
     'public/pwa-192x192.png',
@@ -719,5 +754,120 @@ test('extractPushNotificationPayload, resolvePushDestination, and mergePushNotif
   assert.equal(merged[1].id, 10);
   assert.equal(merged[1].read, true);
 });
+
+test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optional, required, and unsafe update configs', async () => {
+  const {
+    APP_VERSION,
+    compareSemVer,
+    sanitizeSafeUpdateUrl,
+    evaluateAppUpdate,
+  } = await import('./storeLogic');
+
+  assert.equal(APP_VERSION, '1.8.0');
+  assert.equal(compareSemVer('1.8.0', '1.8.0'), 0);
+  assert.equal(compareSemVer('v۱.۹.۰', '1.8.5'), 1);
+  assert.equal(compareSemVer('1.7.9', '1.8'), -1);
+
+  assert.equal(
+    sanitizeSafeUpdateUrl('https://zebilo.ir/downloads/zebilo-1.9.0.apk'),
+    'https://zebilo.ir/downloads/zebilo-1.9.0.apk'
+  );
+  assert.equal(sanitizeSafeUpdateUrl('http://zebilo.ir/app.apk'), undefined);
+  assert.equal(sanitizeSafeUpdateUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizeSafeUpdateUrl(''), undefined);
+
+  const upToDate = evaluateAppUpdate('1.8.0', {
+    latestVersion: '1.8.0',
+    minSupportedVersion: '1.0.0',
+    forceUpdate: false,
+  });
+  assert.equal(upToDate.status, 'up_to_date');
+  assert.equal(upToDate.hasUpdate, false);
+  assert.equal(upToDate.forceUpdate, false);
+
+  const optionalUpdate = evaluateAppUpdate('1.8.0', {
+    latestVersion: '1.9.0',
+    minSupportedVersion: '1.5.0',
+    forceUpdate: false,
+    releaseNotes: 'اضافه شدن کد تخفیف جدید',
+    apkUrl: 'https://zebilo.ir/app-1.9.0.apk',
+  });
+  assert.equal(optionalUpdate.status, 'optional');
+  assert.equal(optionalUpdate.hasUpdate, true);
+  assert.equal(optionalUpdate.forceUpdate, false);
+  assert.equal(optionalUpdate.latestVersion, '1.9.0');
+  assert.equal(optionalUpdate.apkUrl, 'https://zebilo.ir/app-1.9.0.apk');
+
+  const forcedByMin = evaluateAppUpdate('1.4.2', {
+    latestVersion: '1.9.0',
+    minSupportedVersion: '1.5.0',
+    forceUpdate: false,
+    apkUrl: 'http://insecure.example/app.apk',
+  });
+  assert.equal(forcedByMin.status, 'required');
+  assert.equal(forcedByMin.forceUpdate, true);
+  assert.equal(forcedByMin.apkUrl, undefined);
+
+  const swReadyOnly = evaluateAppUpdate(
+    '1.8.0',
+    { latestVersion: '1.8.0', minSupportedVersion: '1.0.0', forceUpdate: false },
+    { swUpdateAvailable: true }
+  );
+  assert.equal(swReadyOnly.status, 'optional');
+  assert.equal(swReadyOnly.hasUpdate, true);
+});
+
+test('Navigation stack, swipe-back thresholds, duplicate launch logo removal, and profile label behave cleanly', () => {
+  let stack = pushNavigationStack(['home'], 'categories');
+  stack = pushNavigationStack(stack, 'search');
+  stack = pushNavigationStack(stack, 'search');
+  stack = pushNavigationStack(stack, 'product-detail');
+  assert.deepEqual(stack, ['home', 'categories', 'search', 'product-detail']);
+
+  const step1 = popNavigationStack(stack);
+  assert.equal(step1.atRoot, false);
+  assert.equal(step1.nextRoute, 'search');
+  assert.deepEqual(step1.nextStack, ['home', 'categories', 'search']);
+
+  const step2 = popNavigationStack(['home']);
+  assert.equal(step2.atRoot, true);
+  assert.equal(step2.nextRoute, 'home');
+
+  assert.equal(
+    shouldTriggerHorizontalSwipeBack({ deltaX: 90, deltaY: 12, elapsedMs: 220 }),
+    true
+  );
+  assert.equal(
+    shouldTriggerHorizontalSwipeBack({ deltaX: -95, deltaY: 10, elapsedMs: 250 }),
+    true
+  );
+  assert.equal(
+    shouldTriggerHorizontalSwipeBack({ deltaX: 40, deltaY: 8, elapsedMs: 200 }),
+    false
+  );
+  assert.equal(
+    shouldTriggerHorizontalSwipeBack({ deltaX: 90, deltaY: 85, elapsedMs: 200 }),
+    false
+  );
+
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/OnboardingAuthScreen.tsx'),
+    'utf-8'
+  );
+  assert.equal(authSrc.includes('ZabiloLogo'), false);
+  assert.equal(authSrc.includes("'splash'"), false);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.equal(appSrc.includes('ZabiloLogo'), false);
+  assert.ok(appSrc.includes('__zabiloHandleSystemBack'));
+
+  const profileSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProfileView.tsx'),
+    'utf-8'
+  );
+  assert.ok(profileSrc.includes("'اعلان‌ها و تنظیمات'"));
+  assert.equal(profileSrc.includes('اعلان‌ها و تنظیمات پوش'), false);
+});
+
 
 

@@ -39,6 +39,10 @@ const manifestEntries = [
     check: 'android.permission.POST_NOTIFICATIONS',
     xml: '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   },
+  {
+    check: 'android.permission.REQUEST_INSTALL_PACKAGES',
+    xml: '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+  },
 ];
 
 const missingManifestLines = manifestEntries
@@ -83,18 +87,84 @@ if (fs.existsSync(rootGoogleServices)) {
   console.log('Copied google-services.json into android/app/google-services.json.');
 }
 
-// 2. Patch android/app/build.gradle with Google Play Services Auth API Phone (SMS User Consent fallback)
+// 1c. Ensure FileProvider file_paths.xml exposes cache/updates/ for in-app APK installs
+const xmlResDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+const filePathsXml = path.join(xmlResDir, 'file_paths.xml');
+fs.mkdirSync(xmlResDir, { recursive: true });
+if (fs.existsSync(filePathsXml)) {
+  let pathsContent = fs.readFileSync(filePathsXml, 'utf-8');
+  if (!pathsContent.includes('zabilo_updates')) {
+    pathsContent = pathsContent.replace(
+      '</paths>',
+      `    <cache-path name="zabilo_updates" path="updates/" />\n</paths>`
+    );
+    fs.writeFileSync(filePathsXml, pathsContent, 'utf-8');
+    console.log('Added cache/updates path to res/xml/file_paths.xml for APK updates.');
+  }
+} else {
+  fs.writeFileSync(
+    filePathsXml,
+    `<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n    <external-files-path name="my_images" path="." />\n    <cache-path name="zabilo_updates" path="updates/" />\n</paths>\n`,
+    'utf-8'
+  );
+}
+
+// 2. Patch android/app/build.gradle with Google Play Services Auth API Phone and synced app version
+let pkgVersion = '1.8.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
+  if (pkg?.version && /^\d+\.\d+\.\d+/.test(String(pkg.version))) {
+    pkgVersion = String(pkg.version).trim();
+  }
+} catch {
+  // Fallback to default version
+}
+const [vMaj, vMin, vPat] = pkgVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
+const computedVersionCode = Math.max(1, vMaj * 10000 + vMin * 100 + vPat);
+
+// 2b-pre. Write ProGuard keep rules for MainActivity and all @JavascriptInterface bridges
+const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
+const proguardKeepMarker = '# Zabilo JavascriptInterface keep rules';
+const existingProguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, 'utf-8') : '';
+if (!existingProguard.includes(proguardKeepMarker)) {
+  const zabiloProguardRules = `\n${proguardKeepMarker}\n-keep class ir.zabilo.shop.MainActivity { *; }\n-keep class ir.zabilo.shop.MainActivity$* { *; }\n-keepclassmembers class ir.zabilo.shop.MainActivity* {\n    @android.webkit.JavascriptInterface <methods>;\n}\n`;
+  fs.writeFileSync(proguardPath, existingProguard + zabiloProguardRules, 'utf-8');
+}
+
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf-8');
+  let gradleChanged = false;
   const smsConsentDep = "    implementation 'com.google.android.gms:play-services-auth-api-phone:18.1.0'";
   if (!gradle.includes('play-services-auth-api-phone')) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
       `dependencies {\n${smsConsentDep}`
     );
+    gradleChanged = true;
+  }
+
+  if (!gradle.includes('ZABILO_KEYSTORE_PATH')) {
+    const signingBlock = `    signingConfigs {\n        release {\n            def ksPath = System.getenv("ZABILO_KEYSTORE_PATH")\n            if (ksPath != null && !ksPath.trim().isEmpty()) {\n                storeFile file(ksPath)\n                storePassword System.getenv("ZABILO_KEYSTORE_PASSWORD")\n                keyAlias System.getenv("ZABILO_KEY_ALIAS")\n                keyPassword System.getenv("ZABILO_KEY_PASSWORD")\n            }\n        }\n    }\n    buildTypes {`;
+    gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+
+    gradle = gradle.replace(
+      /release\s*\{[\s\S]*?\}/,
+      `release {\n            debuggable false\n            minifyEnabled false\n            shrinkResources false\n            if (System.getenv("ZABILO_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'\n        }`
+    );
+    gradleChanged = true;
+  }
+
+  const updatedGradle = gradle
+    .replace(/versionCode\s+\d+/, `versionCode ${computedVersionCode}`)
+    .replace(/versionName\s+"[^"]*"/, `versionName "${pkgVersion}"`);
+  if (updatedGradle !== gradle) {
+    gradle = updatedGradle;
+    gradleChanged = true;
+  }
+  if (gradleChanged) {
     fs.writeFileSync(appGradlePath, gradle, 'utf-8');
-    console.log('Updated app/build.gradle with play-services-auth-api-phone.');
+    console.log(`Updated app/build.gradle (version ${pkgVersion} / code ${computedVersionCode}, release signing configured).`);
   }
 }
 
@@ -163,26 +233,38 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.provider.Telephony;
 import android.speech.RecognizerIntent;
 import android.telephony.SmsMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.auth.api.phone.SmsRetriever;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Status;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
@@ -201,6 +283,8 @@ public class MainActivity extends BridgeActivity {
     private boolean directReceiverRegistered = false;
     private boolean consentReceiverRegistered = false;
     private String pendingPushLaunchJson = "";
+    private final AtomicBoolean apkDownloadCancelled = new AtomicBoolean(false);
+    private File pendingInstallApkFile = null;
 
     private final ActivityResultLauncher<Intent> smsConsentLauncher =
         registerForActivityResult(
@@ -230,6 +314,19 @@ public class MainActivity extends BridgeActivity {
             }
         );
 
+    private final ActivityResultLauncher<Intent> installPermissionLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (pendingInstallApkFile != null && pendingInstallApkFile.exists()) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                        || getPackageManager().canRequestPackageInstalls()) {
+                        triggerApkInstall(pendingInstallApkFile);
+                    }
+                }
+            }
+        );
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -250,7 +347,32 @@ public class MainActivity extends BridgeActivity {
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeBridge(), "ZabiloNativeSms");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeStorageBridge(), "ZabiloNativeStorage");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativePushBridge(), "ZabiloNativePush");
+            this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeUpdateBridge(), "ZabiloNativeUpdate");
         }
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (bridge != null && bridge.getWebView() != null) {
+                    WebView webView = bridge.getWebView();
+                    webView.evaluateJavascript(
+                        "(function(){ return typeof window.__zabiloHandleSystemBack === 'function' ? window.__zabiloHandleSystemBack() : 'exit'; })();",
+                        value -> {
+                            String action = value != null ? value.replace("\"", "").trim() : "exit";
+                            if ("exit".equals(action)) {
+                                runOnUiThread(() -> {
+                                    setEnabled(false);
+                                    getOnBackPressedDispatcher().onBackPressed();
+                                });
+                            }
+                        }
+                    );
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                }
+            }
+        });
     }
 
     @Override
@@ -692,8 +814,220 @@ public class MainActivity extends BridgeActivity {
             return false;
         }
     }
+
+    private void emitUpdateProgress(String status, int progress, long downloadedBytes, long totalBytes, String message) {
+        if (this.bridge == null || this.bridge.getWebView() == null) {
+            return;
+        }
+        try {
+            JSONObject detail = new JSONObject();
+            detail.put("status", status);
+            detail.put("progress", progress);
+            detail.put("downloadedBytes", downloadedBytes);
+            detail.put("totalBytes", totalBytes);
+            if (message != null && !message.isEmpty()) {
+                detail.put("message", message);
+            }
+            WebView webView = this.bridge.getWebView();
+            String js = "window.dispatchEvent(new CustomEvent('zabilo-update-progress',{detail:"
+                + detail.toString()
+                + "}));";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        } catch (Exception ignored) {
+            // Ignore dispatch failures
+        }
+    }
+
+    private void openUnknownSourcesSettings() {
+        runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                    );
+                    installPermissionLauncher.launch(settingsIntent);
+                } catch (Exception e) {
+                    emitUpdateProgress("error", 0, 0, 0, "لطفاً مجوز نصب برنامه از این منبع را در تنظیمات گوشی فعال کنید.");
+                }
+            }
+        });
+    }
+
+    private void triggerApkInstall(File apkFile) {
+        runOnUiThread(() -> {
+            try {
+                if (apkFile == null || !apkFile.exists()) {
+                    emitUpdateProgress("error", 0, 0, 0, "فایل نصب یافت نشد. لطفاً دوباره دانلود کنید.");
+                    return;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                    pendingInstallApkFile = apkFile;
+                    emitUpdateProgress(
+                        "needs_permission",
+                        100,
+                        apkFile.length(),
+                        apkFile.length(),
+                        "برای نصب نسخه جدید، اجازه نصب از این برنامه را در تنظیمات فعال کنید."
+                    );
+                    openUnknownSourcesSettings();
+                    return;
+                }
+
+                pendingInstallApkFile = null;
+                Uri apkUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                emitUpdateProgress("installing", 100, apkFile.length(), apkFile.length(), "در حال باز کردن پنجره نصب اندروید...");
+                startActivity(installIntent);
+            } catch (Exception e) {
+                emitUpdateProgress("error", 0, 0, 0, "اجرای نصب‌کننده اندروید با خطا مواجه شد.");
+            }
+        });
+    }
+
+    private final class ZabiloNativeUpdateBridge {
+        @JavascriptInterface
+        public String getInstalledVersion() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                JSONObject obj = new JSONObject();
+                obj.put("versionName", info.versionName != null ? info.versionName : "1.8.0");
+                long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+                obj.put("versionCode", code);
+                return obj.toString();
+            } catch (Exception ignored) {
+                return "{\\"versionName\\":\\"1.8.0\\",\\"versionCode\\":10800}";
+            }
+        }
+
+        @JavascriptInterface
+        public void openInstallPermissionSettings() {
+            openUnknownSourcesSettings();
+        }
+
+        @JavascriptInterface
+        public boolean cancelApkDownload() {
+            apkDownloadCancelled.set(true);
+            emitUpdateProgress("cancelled", 0, 0, 0, "دانلود متوقف شد.");
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean downloadAndInstallApk(String apkUrl) {
+            if (apkUrl == null || !apkUrl.trim().toLowerCase().startsWith("https://")) {
+                emitUpdateProgress("error", 0, 0, 0, "فقط لینک دانلود امن HTTPS مجاز است.");
+                return false;
+            }
+            final String cleanUrl = apkUrl.trim();
+            apkDownloadCancelled.set(false);
+
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                InputStream input = null;
+                FileOutputStream output = null;
+                try {
+                    String currentUrl = cleanUrl;
+                    for (int hop = 0; hop < 5; hop++) {
+                        if (!currentUrl.toLowerCase().startsWith("https://")) {
+                            emitUpdateProgress("error", 0, 0, 0, "مسیر دانلود باید کاملاً امن (HTTPS) باشد.");
+                            return;
+                        }
+                        URL url = new URL(currentUrl);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.connect();
+                        int code = conn.getResponseCode();
+                        if (code >= 300 && code < 400) {
+                            String location = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (location == null || location.isEmpty()) break;
+                            currentUrl = new URL(url, location).toString();
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (conn == null || conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                        emitUpdateProgress("error", 0, 0, 0, "دریافت فایل از سرور ناموفق بود.");
+                        return;
+                    }
+
+                    long totalBytes = conn.getContentLengthLong();
+                    File updatesDir = new File(getCacheDir(), "updates");
+                    if (!updatesDir.exists()) {
+                        updatesDir.mkdirs();
+                    }
+                    File targetFile = new File(updatesDir, "zabilo-update.apk");
+                    if (targetFile.exists()) {
+                        targetFile.delete();
+                    }
+
+                    input = new BufferedInputStream(conn.getInputStream());
+                    output = new FileOutputStream(targetFile);
+                    byte[] buffer = new byte[16384];
+                    long downloaded = 0;
+                    long lastEmit = 0;
+                    int read;
+
+                    while ((read = input.read(buffer)) != -1) {
+                        if (apkDownloadCancelled.get()) {
+                            output.close();
+                            targetFile.delete();
+                            return;
+                        }
+                        output.write(buffer, 0, read);
+                        downloaded += read;
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmit >= 120 || (totalBytes > 0 && downloaded >= totalBytes)) {
+                            lastEmit = now;
+                            int pct = totalBytes > 0
+                                ? (int) Math.min(99, (downloaded * 100L) / totalBytes)
+                                : 50;
+                            emitUpdateProgress("downloading", pct, downloaded, Math.max(0, totalBytes), "در حال دریافت نسخه جدید...");
+                        }
+                    }
+
+                    output.flush();
+                    output.close();
+                    output = null;
+
+                    if (targetFile.length() <= 0) {
+                        emitUpdateProgress("error", 0, 0, 0, "فایل دریافت‌شده خالی یا ناقص است.");
+                        return;
+                    }
+
+                    triggerApkInstall(targetFile);
+                } catch (Exception e) {
+                    if (!apkDownloadCancelled.get()) {
+                        emitUpdateProgress("error", 0, 0, 0, "خطا در دانلود فایل نسخه جدید. لطفاً اینترنت را بررسی کنید.");
+                    }
+                } finally {
+                    try {
+                        if (input != null) input.close();
+                    } catch (Exception ignored) {}
+                    try {
+                        if (output != null) output.close();
+                    } catch (Exception ignored) {}
+                    if (conn != null) conn.disconnect();
+                }
+            }).start();
+            return true;
+        }
+    }
 }
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, and status bar contrast.');
+console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, in-app APK updates, and status bar contrast.');

@@ -47,14 +47,43 @@ jobs:
           npx cap sync android
           node scripts/configure-android.mjs
 
-      - name: Build Debug APK with Gradle
+      - name: Prepare Android Release Signing
+        shell: bash
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > android/release-keystore.jks
+            {
+              echo "ZABILO_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks"
+              echo "ZABILO_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+              echo "ZABILO_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}"
+              echo "ZABILO_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured. Generating an ephemeral release keystore for this build; add ANDROID_KEYSTORE_* secrets for consistent APK upgrades."
+            EPHEMERAL_PASS="$(openssl rand -hex 16)"
+            keytool -genkeypair -v \
+              -keystore android/release-keystore.jks \
+              -alias zabilo-release \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" \
+              -dname "CN=Zabilo App, O=Zabilo, L=Ramsar, C=IR"
+            {
+              echo "ZABILO_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks"
+              echo "ZABILO_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "ZABILO_KEY_ALIAS=zabilo-release"
+              echo "ZABILO_KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Release APK with Gradle
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
+          test -s app/build/outputs/apk/release/app-release.apk
 
-      - name: Upload Zabilo APK artifact
+      - name: Upload Zabilo Release APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: zabilo-android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: zabilo-android-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk

@@ -183,6 +183,22 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   }, [paymentMethod, walletSplit.coveredByWalletFull]);
 
+  useEffect(() => {
+    const handleCloseOverlay = (ev: Event) => {
+      if (newAddressOpen) {
+        ev.preventDefault();
+        setNewAddressOpen(false);
+        return;
+      }
+      if (step === 'checkout' && initialStep === 'cart') {
+        ev.preventDefault();
+        setStep('cart');
+      }
+    };
+    window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
+    return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
+  }, [initialStep, newAddressOpen, step]);
+
   const handleValidateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!couponCodeInput.trim()) return;
