@@ -131,6 +131,27 @@ if (!existingProguard.includes(proguardKeepMarker)) {
   fs.writeFileSync(proguardPath, existingProguard + zabiloProguardRules, 'utf-8');
 }
 
+function findBlockRange(source, headerRegex, fromIndex = 0) {
+  const slice = source.slice(fromIndex);
+  const match = headerRegex.exec(slice);
+  if (!match) return null;
+  const start = fromIndex + match.index;
+  const openBrace = source.indexOf('{', start);
+  if (openBrace === -1) return null;
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return { start, openBrace, end: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf-8');
@@ -145,14 +166,53 @@ if (fs.existsSync(appGradlePath)) {
   }
 
   if (!gradle.includes('ZABILO_KEYSTORE_PATH')) {
-    const signingBlock = `    signingConfigs {\n        release {\n            def ksPath = System.getenv("ZABILO_KEYSTORE_PATH")\n            if (ksPath != null && !ksPath.trim().isEmpty()) {\n                storeFile file(ksPath)\n                storePassword System.getenv("ZABILO_KEYSTORE_PASSWORD")\n                keyAlias System.getenv("ZABILO_KEY_ALIAS")\n                keyPassword System.getenv("ZABILO_KEY_PASSWORD")\n            }\n        }\n    }\n    buildTypes {`;
-    gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+    const releaseBody = [
+      'release {',
+      '            debuggable false',
+      '            minifyEnabled false',
+      '            shrinkResources false',
+      '            if (System.getenv("ZABILO_KEYSTORE_PATH")) {',
+      '                signingConfig signingConfigs.release',
+      '            }',
+      "            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'",
+      '        }',
+    ].join('\n');
 
-    gradle = gradle.replace(
-      /release\s*\{[\s\S]*?\}/,
-      `release {\n            debuggable false\n            minifyEnabled false\n            shrinkResources false\n            if (System.getenv("ZABILO_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'\n        }`
-    );
-    gradleChanged = true;
+    const buildTypesRange = findBlockRange(gradle, /\bbuildTypes\s*\{/);
+    if (buildTypesRange) {
+      const releaseRange = findBlockRange(gradle, /\brelease\s*\{/, buildTypesRange.openBrace);
+      if (releaseRange && releaseRange.end <= buildTypesRange.end) {
+        gradle = gradle.slice(0, releaseRange.start) + releaseBody + gradle.slice(releaseRange.end);
+      } else {
+        gradle =
+          gradle.slice(0, buildTypesRange.openBrace + 1) +
+          `\n        ${releaseBody}` +
+          gradle.slice(buildTypesRange.openBrace + 1);
+      }
+
+      const updatedBuildTypesRange = findBlockRange(gradle, /\bbuildTypes\s*\{/);
+      if (updatedBuildTypesRange && !findBlockRange(gradle, /\bsigningConfigs\s*\{/)) {
+        const signingBlock = [
+          'signingConfigs {',
+          '        release {',
+          '            def ksPath = System.getenv("ZABILO_KEYSTORE_PATH")',
+          '            if (ksPath != null && !ksPath.trim().isEmpty()) {',
+          '                storeFile file(ksPath)',
+          '                storePassword System.getenv("ZABILO_KEYSTORE_PASSWORD")',
+          '                keyAlias System.getenv("ZABILO_KEY_ALIAS")',
+          '                keyPassword System.getenv("ZABILO_KEY_PASSWORD")',
+          '            }',
+          '        }',
+          '    }',
+          '    ',
+        ].join('\n');
+        gradle =
+          gradle.slice(0, updatedBuildTypesRange.start) +
+          signingBlock +
+          gradle.slice(updatedBuildTypesRange.start);
+      }
+      gradleChanged = true;
+    }
   }
 
   const updatedGradle = gradle

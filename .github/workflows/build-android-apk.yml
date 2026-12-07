@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > android/release-keystore.jks
+            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d ' \t\r\n' | base64 --decode > android/release-keystore.jks
             {
               echo "ZABILO_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks"
               echo "ZABILO_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
