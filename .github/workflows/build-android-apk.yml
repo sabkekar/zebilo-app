@@ -43,6 +43,10 @@ jobs:
           if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
             printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > google-services.json
             printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
+            node -e "JSON.parse(require('fs').readFileSync('android/app/google-services.json','utf8'))"
+            echo "Firebase google-services.json bundled for FCM push notifications."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not configured. APK will not have Firebase FCM background push or device registration."
           fi
           npx cap sync android
           node scripts/configure-android.mjs

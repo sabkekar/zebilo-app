@@ -834,6 +834,42 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean openExternalUrl(String rawUrl) {
+            if (rawUrl == null) return false;
+            String trimmed = rawUrl.trim();
+            String lower = trimmed.toLowerCase();
+            if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+                return false;
+            }
+            try {
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(viewIntent);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean subscribeToTopic(String topic) {
+            if (topic == null || topic.trim().isEmpty() || !hasFirebaseConfigured()) {
+                return false;
+            }
+            try {
+                Class<?> fcmClass = Class.forName("com.google.firebase.messaging.FirebaseMessaging");
+                Object instance = fcmClass.getMethod("getInstance").invoke(null);
+                if (instance != null) {
+                    fcmClass.getMethod("subscribeToTopic", String.class).invoke(instance, topic.trim());
+                    return true;
+                }
+            } catch (Exception ignored) {
+                return false;
+            }
+            return false;
+        }
+
+        @JavascriptInterface
         public boolean showLocalNotification(String title, String body, String dataJson) {
             try {
                 ensurePushNotificationChannel();

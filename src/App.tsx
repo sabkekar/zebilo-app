@@ -39,6 +39,7 @@ import {
 } from './lib/appUpdate';
 import {
   initializePushNotifications,
+  openExternalPushUrl,
   setCustomerPushConsent,
   syncPushRegistration,
   unregisterPushOnLogout,
@@ -224,15 +225,24 @@ export default function App() {
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckFeedback, setUpdateCheckFeedback] = useState('');
   const [backExitNotice, setBackExitNotice] = useState(false);
+  const [pendingPushTap, setPendingPushTap] = useState<PushNotificationData | null>(null);
   const nativeUpdateUnsubscribeRef = useRef<(() => void) | null>(null);
   const productsRef = useRef<AppProduct[]>(products);
+  const categoriesRef = useRef<AppCategory[]>(categories);
   const userPhoneRef = useRef<string>(userPhone);
   const routeStackRef = useRef<ActiveRoute[]>(routeStack);
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  const isCheckingSessionRef = useRef<boolean>(isCheckingSession);
+  const isSyncingRef = useRef<boolean>(isSyncing);
   const lastRootBackAtRef = useRef<number>(0);
 
   useEffect(() => {
     productsRef.current = products;
   }, [products]);
+
+  useEffect(() => {
+    categoriesRef.current = categories;
+  }, [categories]);
 
   useEffect(() => {
     userPhoneRef.current = userPhone;
@@ -241,6 +251,18 @@ export default function App() {
   useEffect(() => {
     routeStackRef.current = routeStack;
   }, [routeStack]);
+
+  useEffect(() => {
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    isCheckingSessionRef.current = isCheckingSession;
+  }, [isCheckingSession]);
+
+  useEffect(() => {
+    isSyncingRef.current = isSyncing;
+  }, [isSyncing]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -415,8 +437,14 @@ export default function App() {
     }
 
     if (dest.kind === 'category') {
+      const matchedCat = categoriesRef.current.find(
+        (c) =>
+          c.id === dest.categoryId ||
+          c.slug === dest.categoryId ||
+          (c.wpCategoryId !== undefined && String(c.wpCategoryId) === dest.categoryId)
+      );
       setSearchInitQuery('');
-      setSearchInitCategory(dest.categoryId);
+      setSearchInitCategory(matchedCat?.id || dest.categoryId);
       pushRoute('search');
       return;
     }
@@ -435,7 +463,7 @@ export default function App() {
     }
 
     if (dest.kind === 'url') {
-      window.location.assign(dest.url);
+      openExternalPushUrl(dest.url);
       return;
     }
 
@@ -452,6 +480,17 @@ export default function App() {
       },
       onNotificationTap: (payload) => {
         setPushNotifications(getCachedPushNotifications());
+        const dest = resolvePushDestination(payload);
+        if (
+          isCheckingSessionRef.current ||
+          !isAuthenticatedRef.current ||
+          ((dest.kind === 'product' || dest.kind === 'category') &&
+            productsRef.current.length === 0 &&
+            isSyncingRef.current)
+        ) {
+          setPendingPushTap(payload);
+          return;
+        }
         handleOpenPushDestination(payload);
       },
     }).then((fn) => {
@@ -460,6 +499,29 @@ export default function App() {
     void refreshPushInbox();
     return () => cleanup();
   }, [handleOpenPushDestination, refreshPushInbox]);
+
+  useEffect(() => {
+    if (!pendingPushTap) return;
+    if (isCheckingSession || !isAuthenticated) return;
+    const dest = resolvePushDestination(pendingPushTap);
+    if (
+      (dest.kind === 'product' || dest.kind === 'category') &&
+      products.length === 0 &&
+      isSyncing
+    ) {
+      return;
+    }
+    const payload = pendingPushTap;
+    setPendingPushTap(null);
+    handleOpenPushDestination(payload);
+  }, [
+    pendingPushTap,
+    isCheckingSession,
+    isAuthenticated,
+    products.length,
+    isSyncing,
+    handleOpenPushDestination,
+  ]);
 
   useEffect(() => {
     if (!foregroundPushToast) return;
