@@ -418,7 +418,7 @@ public class MainActivity extends BridgeActivity {
                     webView.evaluateJavascript(
                         "(function(){ return typeof window.__zabiloHandleSystemBack === 'function' ? window.__zabiloHandleSystemBack() : 'exit'; })();",
                         value -> {
-                            String action = value != null ? value.replace("\"", "").trim() : "exit";
+                            String action = value != null ? value.replace("\\\"", "").trim() : "exit";
                             if ("exit".equals(action)) {
                                 runOnUiThread(() -> {
                                     setEnabled(false);
