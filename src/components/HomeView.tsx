@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -84,7 +84,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
-  const [bannerImgFailed, setBannerImgFailed] = useState(false);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [isDraggingBanner, setIsDraggingBanner] = useState(false);
+  const [failedBannerImgs, setFailedBannerImgs] = useState<Record<string, boolean>>({});
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const dragOffsetXRef = useRef(0);
+  const isHorizontalDragRef = useRef<boolean | null>(null);
+  const didSwipeRef = useRef(false);
 
   const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
     useVoiceSearch((spokenText) => {
@@ -101,17 +108,97 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
   const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
-  const safeSlideIdx = slideIdx % activeBanners.length;
+  const safeSlideIdx = ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length;
   const currentSlide = activeBanners[safeSlideIdx];
-  const bannerAction = resolveBannerAction(currentSlide);
-  const bannerImageSrc =
-    !bannerImgFailed && currentSlide.imageUrl
-      ? currentSlide.imageUrl
-      : '/src/assets/images/hero_veggie_basket_1796286039427.jpg';
 
   useEffect(() => {
-    setBannerImgFailed(false);
-  }, [currentSlide.imageUrl]);
+    if (activeBanners.length <= 1 || isDraggingBanner) return;
+    const timer = window.setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % activeBanners.length);
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeBanners.length, isDraggingBanner]);
+
+  const handleBannerTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (activeBanners.length <= 1 || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartXRef.current = t.clientX;
+    touchStartYRef.current = t.clientY;
+    dragOffsetXRef.current = 0;
+    isHorizontalDragRef.current = null;
+    didSwipeRef.current = false;
+    setIsDraggingBanner(true);
+    setDragOffsetX(0);
+  };
+
+  const handleBannerTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    if (
+      activeBanners.length <= 1 ||
+      touchStartXRef.current === null ||
+      touchStartYRef.current === null ||
+      e.touches.length !== 1
+    ) {
+      return;
+    }
+    const t = e.touches[0];
+    const dx = t.clientX - touchStartXRef.current;
+    const dy = t.clientY - touchStartYRef.current;
+
+    if (isHorizontalDragRef.current === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      isHorizontalDragRef.current = Math.abs(dx) > Math.abs(dy);
+    }
+
+    if (isHorizontalDragRef.current) {
+      if (Math.abs(dx) > 12) {
+        didSwipeRef.current = true;
+      }
+      const clamped = Math.max(-160, Math.min(160, dx));
+      dragOffsetXRef.current = clamped;
+      setDragOffsetX(clamped);
+    }
+  };
+
+  const handleBannerTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    let finalDx = dragOffsetXRef.current;
+    let isHoriz = isHorizontalDragRef.current;
+    if (
+      touchStartXRef.current !== null &&
+      touchStartYRef.current !== null &&
+      e.changedTouches &&
+      e.changedTouches.length > 0
+    ) {
+      const t = e.changedTouches[0];
+      const dx = t.clientX - touchStartXRef.current;
+      const dy = t.clientY - touchStartYRef.current;
+      if (isHoriz === null && Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+        isHoriz = true;
+      }
+      if (isHoriz && Math.abs(dx) > Math.abs(finalDx)) {
+        finalDx = dx;
+      }
+    }
+
+    if (isHoriz && activeBanners.length > 1) {
+      if (finalDx >= 36) {
+        didSwipeRef.current = true;
+        setSlideIdx((prev) => (prev + 1) % activeBanners.length);
+      } else if (finalDx <= -36) {
+        didSwipeRef.current = true;
+        setSlideIdx((prev) => (prev - 1 + activeBanners.length) % activeBanners.length);
+      }
+    }
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    dragOffsetXRef.current = 0;
+    isHorizontalDragRef.current = null;
+    setDragOffsetX(0);
+    setIsDraggingBanner(false);
+    if (didSwipeRef.current) {
+      window.setTimeout(() => {
+        didSwipeRef.current = false;
+      }, 120);
+    }
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,82 +391,118 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Full-Bleed Promotional Hero Banner */}
+      {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
       <section
         aria-label={currentSlide.title}
-        className="relative rounded-3xl overflow-hidden min-h-[188px] sm:min-h-[216px] border border-[#D9EDE0] shadow-xs"
+        data-no-swipe-back="true"
+        onTouchStart={handleBannerTouchStart}
+        onTouchMove={handleBannerTouchMove}
+        onTouchEnd={handleBannerTouchEnd}
+        onTouchCancel={handleBannerTouchEnd}
+        className="relative rounded-3xl overflow-hidden min-h-[188px] sm:min-h-[216px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
       >
-        <img
-          src={bannerImageSrc}
-          alt={currentSlide.title}
-          referrerPolicy="no-referrer"
-          onError={() => setBannerImgFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
-
-        <div className="relative z-10 p-5 sm:p-7 flex flex-col justify-between min-h-[188px] sm:min-h-[216px] gap-4">
-          <div className="max-w-md space-y-2">
-            <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
-              {currentSlide.title}
-            </h2>
-            <p className="text-lg sm:text-xl font-black text-[#86EFAC]">
-              {currentSlide.highlight}
-            </p>
-            {currentSlide.subtitle && (
-              <p className="text-xs sm:text-sm text-white/90 leading-5">
-                {currentSlide.subtitle}
-              </p>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            {bannerAction.kind === 'url' ? (
-              <a
-                href={bannerAction.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+        <div
+          className={`flex w-full ${
+            isDraggingBanner ? '' : 'transition-transform duration-300 ease-out'
+          }`}
+          style={{
+            transform: `translate3d(calc(${safeSlideIdx * 100}% + ${dragOffsetX}px), 0, 0)`,
+          }}
+        >
+          {activeBanners.map((slide, idx) => {
+            const slideKey = slide.id || String(idx);
+            const action = resolveBannerAction(slide);
+            const imgSrc =
+              !failedBannerImgs[slideKey] && slide.imageUrl
+                ? slide.imageUrl
+                : '/src/assets/images/hero_veggie_basket_1796286039427.jpg';
+            return (
+              <div
+                key={slideKey}
+                className="relative w-full shrink-0 min-h-[188px] sm:min-h-[216px]"
               >
-                <span>{currentSlide.ctaText || 'مشاهده'}</span>
-                <ArrowLeft className="w-4 h-4" />
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenBanner) {
-                    onOpenBanner(currentSlide);
-                  } else if (currentSlide.targetCategoryId) {
-                    onSelectCategory(currentSlide.targetCategoryId);
-                  } else {
-                    onOpenSearch('');
+                <img
+                  src={imgSrc}
+                  alt={slide.title}
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedBannerImgs((prev) => ({ ...prev, [slideKey]: true }))
                   }
-                }}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
-              >
-                <span>{currentSlide.ctaText || 'مشاهده'}</span>
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            )}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
 
-            {activeBanners.length > 1 && (
-              <div className="flex items-center gap-1.5">
-                {activeBanners.map((s, idx) => (
-                  <button
-                    key={s.id || idx}
-                    type="button"
-                    aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
-                    onClick={() => setSlideIdx(idx)}
-                    className={`h-2 rounded-full transition-all ${
-                      idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
-                    }`}
-                  />
-                ))}
+                <div className="relative z-10 p-5 sm:p-7 flex flex-col justify-between min-h-[188px] sm:min-h-[216px] gap-4">
+                  <div className="max-w-md space-y-2">
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
+                      {slide.title}
+                    </h2>
+                    <p className="text-lg sm:text-xl font-black text-[#86EFAC]">
+                      {slide.highlight}
+                    </p>
+                    {slide.subtitle && (
+                      <p className="text-xs sm:text-sm text-white/90 leading-5">
+                        {slide.subtitle}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    {action.kind === 'url' ? (
+                      <a
+                        href={action.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          if (didSwipeRef.current) e.preventDefault();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                      >
+                        <span>{slide.ctaText || 'مشاهده'}</span>
+                        <ArrowLeft className="w-4 h-4" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (didSwipeRef.current) return;
+                          if (onOpenBanner) {
+                            onOpenBanner(slide);
+                          } else if (slide.targetCategoryId) {
+                            onSelectCategory(slide.targetCategoryId);
+                          } else {
+                            onOpenSearch('');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                      >
+                        <span>{slide.ctaText || 'مشاهده'}</span>
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-            )}
-          </div>
+            );
+          })}
         </div>
+
+        {activeBanners.length > 1 && (
+          <div className="absolute bottom-6 left-5 sm:left-7 z-20 flex items-center gap-1.5">
+            {activeBanners.map((s, idx) => (
+              <button
+                key={s.id || idx}
+                type="button"
+                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+                onClick={() => setSlideIdx(idx)}
+                className={`h-2 rounded-full transition-all ${
+                  idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
+                }`}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Recommended / Filtered Products Section */}
@@ -509,31 +632,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="button"
                       disabled={!product.inStock}
                       onClick={() => onUpdateCartQty(product, 1)}
-                      className="w-full h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:opacity-50 transition"
+                      className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:opacity-50 transition"
                     >
-                      <ShoppingBasket className="w-4 h-4" />
+                      <ShoppingBasket className="w-3.5 h-3.5" />
                       <span>افزودن به زبیلو</span>
                     </button>
                   ) : (
-                    <div className="w-full h-10 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1.5 flex items-center justify-between">
+                    <div className="w-full h-8 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1 flex items-center justify-between">
                       <button
                         type="button"
                         onClick={() => onUpdateCartQty(product, 1)}
                         aria-label={`افزایش تعداد ${product.name}`}
-                        className="w-8 h-8 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white transition"
+                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white transition"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                      <span className="text-xs font-extrabold text-slate-900 tabular-nums">
                         {toPersianDigits(qty)}
                       </span>
                       <button
                         type="button"
                         onClick={() => onUpdateCartQty(product, -1)}
                         aria-label={`کاهش تعداد ${product.name}`}
-                        className="w-8 h-8 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-rose-50 hover:text-rose-600 transition"
+                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-rose-50 hover:text-rose-600 transition"
                       >
-                        <Minus className="w-4 h-4" />
+                        <Minus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}

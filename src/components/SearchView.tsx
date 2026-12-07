@@ -457,18 +457,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onUpdateCartQty(product, 1)}
-                        className="h-9 px-3 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] transition shrink-0"
+                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] transition shrink-0"
                       >
                         <ShoppingBasket className="w-3.5 h-3.5" />
                         <span>افزودن به زبیلو</span>
                       </button>
                     ) : (
-                      <div className="h-9 px-1.5 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-2 shrink-0">
+                      <div className="h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => onUpdateCartQty(product, 1)}
                           aria-label={`افزایش ${product.name}`}
-                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -479,7 +479,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                           type="button"
                           onClick={() => onUpdateCartQty(product, -1)}
                           aria-label={`کاهش ${product.name}`}
-                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>

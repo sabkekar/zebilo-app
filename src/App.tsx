@@ -82,6 +82,7 @@ import {
   getStoreOrders,
   getUserProfile,
   getWalletSummary,
+  isNativeCapacitorRuntime,
   logoutSession,
   markPushNotificationReadLocal,
   saveCustomerAddresses,
@@ -322,11 +323,13 @@ export default function App() {
         setUpdateEvaluation(checked.evaluation);
         setIsNativeAndroidUpdate(checked.isNativeAndroid);
         if (checked.evaluation.forceUpdate) {
+          setUpdateProgress({ status: 'idle', progress: 0 });
           setUpdateModalOpen(true);
         } else if (
           checked.evaluation.hasUpdate &&
           getDismissedUpdateVersion() !== checked.evaluation.latestVersion
         ) {
+          setUpdateProgress({ status: 'idle', progress: 0 });
           setUpdateModalOpen(true);
         }
       }
@@ -368,7 +371,31 @@ export default function App() {
   }, []);
 
   const handleStartInAppUpdate = useCallback(() => {
-    if (isNativeAndroidUpdate && updateEvaluation.apkUrl && hasNativeApkInstaller()) {
+    const isNative =
+      isNativeAndroidUpdate || hasNativeApkInstaller() || isNativeCapacitorRuntime();
+    if (isNative) {
+      if (!updateEvaluation.apkUrl) {
+        setUpdateProgress({
+          status: 'error',
+          progress: 0,
+          message:
+            'لینک مستقیم فایل نسخه جدید (HTTPS .apk) در تنظیمات نسخه پیشخوان وردپرس ثبت نشده است.',
+        });
+        return;
+      }
+      if (!hasNativeApkInstaller()) {
+        const safeUrl = sanitizeSafeUpdateUrl(updateEvaluation.apkUrl);
+        if (safeUrl) {
+          openExternalPushUrl(safeUrl);
+          return;
+        }
+        setUpdateProgress({
+          status: 'error',
+          progress: 0,
+          message: 'نصب خودکار در این نسخه در دسترس نیست. لطفاً فایل APK را مستقیم دانلود کنید.',
+        });
+        return;
+      }
       nativeUpdateUnsubscribeRef.current?.();
       nativeUpdateUnsubscribeRef.current = startNativeApkUpdate(
         updateEvaluation.apkUrl,
@@ -378,6 +405,7 @@ export default function App() {
       );
       return;
     }
+
     void applyWebInAppUpdate((next) => {
       setUpdateProgress(next);
     });

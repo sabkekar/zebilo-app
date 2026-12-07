@@ -44,7 +44,6 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
   const isBusy =
     progress.status === 'downloading' ||
-    progress.status === 'installing' ||
     progress.status === 'reloading';
   const canDismiss = !evaluation.forceUpdate && !isBusy;
   const pct = Math.max(0, Math.min(100, Math.round(progress.progress || 0)));
@@ -114,7 +113,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
         </div>
 
         {/* Download / Install Progress */}
-        {(isBusy || progress.status === 'needs_permission' || progress.status === 'error') && (
+        {(isBusy || progress.status === 'installing' || progress.status === 'needs_permission' || progress.status === 'error') && (
           <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2.5 bg-white">
             <div className="flex items-center justify-between text-xs font-bold">
               <span className="text-slate-800 flex items-center gap-1.5">
@@ -187,9 +186,11 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             >
               <Download className="w-4 h-4" />
               <span>
-                {isNativeAndroid && evaluation.apkUrl
-                  ? 'دانلود و نصب نسخه جدید'
-                  : 'بروزرسانی درون‌برنامه‌ای'}
+                {progress.status === 'installing' && isNativeAndroid
+                  ? 'نصب مجدد نسخه جدید'
+                  : isNativeAndroid
+                    ? 'دانلود و نصب نسخه جدید'
+                    : 'بروزرسانی درون‌برنامه‌ای'}
               </span>
             </button>
           )}

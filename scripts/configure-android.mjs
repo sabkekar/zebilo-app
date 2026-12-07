@@ -1039,6 +1039,7 @@ public class MainActivity extends BridgeActivity {
                         }
                         URL url = new URL(currentUrl);
                         conn = (HttpURLConnection) url.openConnection();
+                        conn.setRequestProperty("User-Agent", "Zabilo-Android-App/1.8.0");
                         conn.setInstanceFollowRedirects(false);
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000);
