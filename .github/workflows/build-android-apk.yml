@@ -35,16 +35,36 @@ jobs:
           npm run build
 
       - name: Add Capacitor Android platform
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/preferences@^7 @capacitor/push-notifications@^7
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > google-services.json
-            printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
-            node -e "JSON.parse(require('fs').readFileSync('android/app/google-services.json','utf8'))"
-            echo "Firebase google-services.json bundled for FCM push notifications."
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            node <<'EOF'
+          const fs = require('node:fs');
+          const raw = (process.env.GOOGLE_SERVICES_JSON || '').trim();
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch (err) {
+            console.error('GOOGLE_SERVICES_JSON secret is not valid JSON:', err && err.message ? err.message : err);
+            process.exit(1);
+          }
+          const clients = Array.isArray(parsed.client) ? parsed.client : [];
+          const pkgNames = clients
+            .map((c) => c && c.client_info && c.client_info.android_client_info && c.client_info.android_client_info.package_name)
+            .filter(Boolean);
+          if (pkgNames.length > 0 && !pkgNames.includes('ir.zabilo.shop')) {
+            console.warn(`::warning::google-services.json package_name (${pkgNames.join(', ')}) does not include ir.zabilo.shop`);
+          }
+          const formatted = JSON.stringify(parsed, null, 2) + '\n';
+          fs.writeFileSync('google-services.json', formatted, 'utf8');
+          fs.writeFileSync('android/app/google-services.json', formatted, 'utf8');
+          console.log('Firebase google-services.json bundled for FCM push notifications.');
+          EOF
           else
             echo "::warning::GOOGLE_SERVICES_JSON secret is not configured. APK will not have Firebase FCM background push or device registration."
           fi
@@ -53,14 +73,19 @@ jobs:
 
       - name: Prepare Android Release Signing
         shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d ' \t\r\n' | base64 --decode > android/release-keystore.jks
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > android/release-keystore.jks
             {
-              echo "ZABILO_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks"
-              echo "ZABILO_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
-              echo "ZABILO_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}"
-              echo "ZABILO_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}"
+              printf 'ZABILO_KEYSTORE_PATH=%s\n' "$GITHUB_WORKSPACE/android/release-keystore.jks"
+              printf 'ZABILO_KEYSTORE_PASSWORD=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+              printf 'ZABILO_KEY_ALIAS=%s\n' "$ANDROID_KEY_ALIAS"
+              printf 'ZABILO_KEY_PASSWORD=%s\n' "$ANDROID_KEY_PASSWORD"
             } >> "$GITHUB_ENV"
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured. Generating an ephemeral release keystore for this build; add ANDROID_KEYSTORE_* secrets for consistent APK upgrades."
@@ -72,10 +97,10 @@ jobs:
               -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" \
               -dname "CN=Zabilo App, O=Zabilo, L=Ramsar, C=IR"
             {
-              echo "ZABILO_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release-keystore.jks"
-              echo "ZABILO_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
-              echo "ZABILO_KEY_ALIAS=zabilo-release"
-              echo "ZABILO_KEY_PASSWORD=$EPHEMERAL_PASS"
+              printf 'ZABILO_KEYSTORE_PATH=%s\n' "$GITHUB_WORKSPACE/android/release-keystore.jks"
+              printf 'ZABILO_KEYSTORE_PASSWORD=%s\n' "$EPHEMERAL_PASS"
+              printf 'ZABILO_KEY_ALIAS=zabilo-release\n'
+              printf 'ZABILO_KEY_PASSWORD=%s\n' "$EPHEMERAL_PASS"
             } >> "$GITHUB_ENV"
           fi
 
