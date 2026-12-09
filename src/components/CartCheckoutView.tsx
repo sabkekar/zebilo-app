@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   ExternalLink,
+  Loader2,
   MapPin,
   MessageSquare,
   Minus,
@@ -155,7 +156,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
   const [isRetryingPayment, setIsRetryingPayment] = useState(false);
   const [isCancellingPending, setIsCancellingPending] = useState(false);
+  const [isRedirectingToGateway, setIsRedirectingToGateway] = useState(false);
   const autoLaunchedTransIdRef = useRef<string>('');
+  const redirectFallbackTimerRef = useRef<number | null>(null);
 
   const [newAddressOpen, setNewAddressOpen] = useState(false);
   const [newAddrLabel, setNewAddrLabel] = useState('');
@@ -226,16 +229,29 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       }
     })();
 
-  const launchGatewayRedirect = useCallback((url: string) => {
-    if (typeof window === 'undefined' || !url) return;
-    if (isNativeCapacitorRuntime()) {
+  const launchGatewayRedirect = useCallback(
+    (url: string) => {
+      if (typeof window === 'undefined' || !url) return;
+      if (redirectFallbackTimerRef.current) {
+        window.clearTimeout(redirectFallbackTimerRef.current);
+      }
+      setIsRedirectingToGateway(true);
       openExternalPushUrl(url);
-      return;
-    }
-    if (!isInIframe) {
-      window.location.assign(url);
-    }
-  }, [isInIframe]);
+      const fallbackDelayMs = isInIframe && !isNativeCapacitorRuntime() ? 1800 : 4500;
+      redirectFallbackTimerRef.current = window.setTimeout(() => {
+        setIsRedirectingToGateway(false);
+      }, fallbackDelayMs);
+    },
+    [isInIframe]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (redirectFallbackTimerRef.current) {
+        window.clearTimeout(redirectFallbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const verifyPendingPayment = useCallback(
     async (silent = false) => {
@@ -251,15 +267,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           onOrderUpdated?.(res.order, res.walletBalance);
         }
         if (res.paid) {
+          setIsRedirectingToGateway(false);
           setStep('confirmed');
           setPaymentStatusMsg('');
           return;
         }
         if (res.cancelled) {
+          setIsRedirectingToGateway(false);
           setPaymentStatusMsg('این سفارش لغو شده است.');
           return;
         }
         if (!silent) {
+          setIsRedirectingToGateway(false);
           setPaymentStatusMsg(
             res.message ||
               'پرداخت هنوز تکمیل نشده است. پس از پرداخت در صفحه بانک، مجدداً وضعیت را بررسی کنید.'
@@ -282,12 +301,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        setIsRedirectingToGateway(false);
         void verifyPendingPayment(true);
       }
     };
     const onPaymentReturn = (ev: Event) => {
       const detail = (ev as CustomEvent<{ oid?: string | number }>).detail;
       if (!detail?.oid || String(detail.oid) === String(createdOrder.wpOrderId)) {
+        setIsRedirectingToGateway(false);
         void verifyPendingPayment(false);
       }
     };
@@ -464,8 +485,52 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   };
 
-  // Step 3b: Awaiting Online Gateway Payment View
+  // Step 3b: Direct Redirect / Return Verification View for Online Gateway
   if (step === 'awaiting_payment' && createdOrder && paymentSession) {
+    if (isRedirectingToGateway) {
+      return (
+        <div className="max-w-lg mx-auto py-8 space-y-5">
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-7 text-center space-y-4 shadow-sm">
+            <div className="w-16 h-16 rounded-full bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center mx-auto">
+              <Loader2 className="w-8 h-8 animate-spin" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-extrabold text-slate-900">
+                در حال انتقال مستقیم به درگاه پرداخت...
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 leading-6">
+                سفارش{' '}
+                <strong className="text-[#0F7B33] tabular-nums">
+                  #{toPersianDigits(createdOrder.orderNumber)}
+                </strong>{' '}
+                ثبت شد. لطفاً چند لحظه صبر کنید، هم‌اکنون به{' '}
+                <strong className="text-slate-800">{onlineGatewayTitle}</strong> هدایت می‌شوید.
+              </p>
+            </div>
+            <div className="bg-[#F7FAF8] rounded-2xl p-4 text-xs space-y-2 text-right">
+              <div className="flex justify-between">
+                <span className="text-slate-500">مبلغ قابل پرداخت در درگاه</span>
+                <span className="font-black text-[#0F7B33] tabular-nums">
+                  {formatToman(paymentSession.amount)}
+                </span>
+              </div>
+              {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0 && (
+                <div className="flex justify-between text-[#0F7B33]">
+                  <span>کسر از کیف پول زبیلو</span>
+                  <span className="font-bold tabular-nums">
+                    - {formatToman(createdOrder.walletUsed)}
+                  </span>
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400">
+              انتقال به صورت خودکار انجام می‌شود و نیازی به زدن دکمه نیست.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="max-w-lg mx-auto py-8 space-y-5">
         <div className="bg-white rounded-3xl border border-slate-200/80 p-6 text-center space-y-4 shadow-sm">
@@ -474,21 +539,27 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           </div>
           <div className="space-y-1">
             <h1 className="text-xl font-extrabold text-slate-900">
-              در انتظار پرداخت آنلاین
+              در انتظار تایید پرداخت آنلاین
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 leading-6">
               سفارش{' '}
               <strong className="text-[#0F7B33] tabular-nums">
                 #{toPersianDigits(createdOrder.orderNumber)}
               </strong>{' '}
-              ثبت شد و منتظر تکمیل پرداخت از طریق{' '}
+              منتظر تکمیل یا تایید پرداخت در{' '}
               <strong className="text-slate-800">{onlineGatewayTitle}</strong> است.
             </p>
           </div>
 
+          {isInIframe && !isNativeCapacitorRuntime() && (
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-[11px] text-slate-600 leading-5 text-right">
+              در حالت پیش‌نمایش (داخل فریم)، مرورگر ممکن است پنجره خودکار درگاه را مسدود کند؛ در نسخه نهایی وب و اپلیکیشن اندروید انتقال بلافاصله و بدون این صفحه انجام می‌شود.
+            </div>
+          )}
+
           {paymentSession.sandbox && (
             <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-bold text-amber-800">
-              درگاه در حالت آزمایشی (Sandbox) فعال است — پرداخت بدون کسر واقعی وجه شبیه‌سازی می‌شود.
+              درگاه در حالت آزمایشی (Sandbox) است — صفحه تست آقای پرداخت گزینه‌های شبیه‌سازی پرداخت موفق/ناموفق را نمایش می‌دهد.
             </div>
           )}
 
@@ -526,11 +597,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             {isNativeCapacitorRuntime() ? (
               <button
                 type="button"
-                onClick={() => openExternalPushUrl(paymentSession.paymentUrl)}
+                onClick={() => launchGatewayRedirect(paymentSession.paymentUrl)}
                 className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
               >
                 <ShieldCheck className="w-5 h-5" />
-                <span>ورود به صفحه پرداخت بانک</span>
+                <span>باز کردن مجدد صفحه پرداخت بانک</span>
                 <ExternalLink className="w-4 h-4" />
               </button>
             ) : (

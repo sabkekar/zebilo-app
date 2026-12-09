@@ -570,7 +570,7 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   otpEnabled: false,
   pluginDetected: false,
   appUpdate: {
-    latestVersion: '1.8.0',
+    latestVersion: '2.0.0',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',

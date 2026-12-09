@@ -22,6 +22,7 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { ProfileView } from './components/ProfileView';
 import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
+import { ZabiloAnimatedSplash } from './components/ZabiloAnimatedSplash';
 import { ZabiloBasketBadgeIcon } from './components/ZabiloVisuals';
 import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -102,9 +103,16 @@ export default function App() {
   const isAutostart =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
+  const skipSplash =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('nosplash') === '1';
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(isAutostart);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(!isAutostart);
+  const [showSplash, setShowSplash] = useState<boolean>(() => !skipSplash);
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
 
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -1108,21 +1116,30 @@ export default function App() {
     return { ok: true, message: 'سفارش لغو شد.' };
   };
 
+  const splashNode = showSplash ? (
+    <ZabiloAnimatedSplash
+      readyToExit={!isCheckingSession}
+      onComplete={handleSplashComplete}
+    />
+  ) : null;
+
   if (isCheckingSession) {
     return (
-      <div
-        aria-busy="true"
-        aria-label="در حال آماده‌سازی زبیلو"
-        className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)]"
-      >
-        <span className="w-8 h-8 rounded-full border-[3px] border-[#D8E9DD] border-t-[#0F7B33] animate-spin" />
-      </div>
+      <>
+        {splashNode}
+        <div
+          aria-busy="true"
+          aria-label="در حال آماده‌سازی زبیلو"
+          className="min-h-screen bg-[#189708]"
+        />
+      </>
     );
   }
 
   if (!isAuthenticated) {
     return (
       <>
+        {splashNode}
         <OnboardingAuthScreen
           onAuthenticated={({
             name,
@@ -1192,7 +1209,9 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F6FAF7] text-[#1A241E]">
+    <>
+      {splashNode}
+      <div className="min-h-screen bg-[#F6FAF7] text-[#1A241E]">
       {/* Desktop Top Navigation Bar */}
       <header className="hidden md:block sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E3EDE6]">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
@@ -1692,5 +1711,6 @@ export default function App() {
         }}
       />
     </div>
+    </>
   );
 }

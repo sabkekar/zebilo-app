@@ -118,7 +118,7 @@ if (fs.existsSync(filePathsXml)) {
 }
 
 // 2. Patch android/app/build.gradle with Google Play Services Auth API Phone and synced app version
-let pkgVersion = '1.8.0';
+let pkgVersion = '2.0.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
   if (pkg?.version && /^\d+\.\d+\.\d+/.test(String(pkg.version))) {
@@ -263,7 +263,7 @@ if (fs.existsSync(iconAssetsDir)) {
   fs.mkdirSync(valuesDir, { recursive: true });
   fs.writeFileSync(
     path.join(valuesDir, 'ic_launcher_background.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#189708</color>\n    <color name="zabilo_splash_bg">#189708</color>\n</resources>\n`,
     'utf-8'
   );
 
@@ -272,7 +272,30 @@ if (fs.existsSync(iconAssetsDir)) {
   const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n`;
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml, 'utf-8');
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml, 'utf-8');
-  console.log('Installed custom Zabilo Android launcher & adaptive icons.');
+
+  const drawableDir = path.join(resDir, 'drawable');
+  fs.mkdirSync(drawableDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(drawableDir, 'zabilo_launch_bg.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n    <item android:drawable="@color/zabilo_splash_bg" />\n    <item\n        android:width="180dp"\n        android:height="180dp"\n        android:drawable="@mipmap/ic_launcher_foreground"\n        android:gravity="center" />\n</layer-list>\n`,
+    'utf-8'
+  );
+
+  const stylesXmlPath = path.join(valuesDir, 'styles.xml');
+  if (fs.existsSync(stylesXmlPath)) {
+    let stylesContent = fs.readFileSync(stylesXmlPath, 'utf-8');
+    stylesContent = stylesContent.replace(/@drawable\/splash/g, '@drawable/zabilo_launch_bg');
+    fs.writeFileSync(stylesXmlPath, stylesContent, 'utf-8');
+  }
+
+  const valuesV31Dir = path.join(resDir, 'values-v31');
+  fs.mkdirSync(valuesV31Dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(valuesV31Dir, 'styles.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:background">@drawable/zabilo_launch_bg</item>\n        <item name="android:windowSplashScreenBackground">#189708</item>\n        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>\n        <item name="android:windowSplashScreenIconBackgroundColor">#189708</item>\n        <item name="android:statusBarColor">#189708</item>\n        <item name="android:navigationBarColor">#189708</item>\n    </style>\n</resources>\n`,
+    'utf-8'
+  );
+  console.log('Installed custom Zabilo Android launcher, adaptive icons, and green splash theme.');
 }
 
 // 3. Write MainActivity.java with Java 21 SMS OTP autofill bridge, location runtime permission helper, and light status bar
@@ -1041,14 +1064,14 @@ public class MainActivity extends BridgeActivity {
             try {
                 PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
                 JSONObject obj = new JSONObject();
-                obj.put("versionName", info.versionName != null ? info.versionName : "1.8.0");
+                obj.put("versionName", info.versionName != null ? info.versionName : "${pkgVersion}");
                 long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
                     ? info.getLongVersionCode()
                     : info.versionCode;
                 obj.put("versionCode", code);
                 return obj.toString();
             } catch (Exception ignored) {
-                return "{\\"versionName\\":\\"1.8.0\\",\\"versionCode\\":10800}";
+                return "{\\"versionName\\":\\"${pkgVersion}\\",\\"versionCode\\":${computedVersionCode}}";
             }
         }
 
@@ -1086,7 +1109,7 @@ public class MainActivity extends BridgeActivity {
                         }
                         URL url = new URL(currentUrl);
                         conn = (HttpURLConnection) url.openConnection();
-                        conn.setRequestProperty("User-Agent", "Zabilo-Android-App/1.8.0");
+                        conn.setRequestProperty("User-Agent", "Zabilo-Android-App/${pkgVersion}");
                         conn.setInstanceFollowRedirects(false);
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000);

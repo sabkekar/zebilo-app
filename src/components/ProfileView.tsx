@@ -137,7 +137,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   supportPhone,
   unreadNotificationsCount = 0,
   walletOpenSignal = 0,
-  installedAppVersion = '1.8.0',
+  installedAppVersion = '2.0.0',
   availableUpdateVersion,
   isCheckingUpdate = false,
   updateCheckFeedback,

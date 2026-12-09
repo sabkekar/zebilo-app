@@ -1509,8 +1509,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '1.8.0';
-export const APP_VERSION_CODE = 180;
+export const APP_VERSION = '2.0.0';
+export const APP_VERSION_CODE = 20000;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';

@@ -71,7 +71,23 @@ export function openExternalPushUrl(url: string): void {
   if (Capacitor.isNativePlatform()) {
     const openedNative = window.ZabiloNativePush?.openExternalUrl?.(url);
     if (openedNative) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+  const inIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+  if (inIframe && typeof document !== 'undefined') {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
     return;
   }
   window.location.assign(url);

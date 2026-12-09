@@ -680,6 +680,9 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('capturePaymentReturnIntent'));
   assert.ok(androidScript.includes('consumePendingPaymentReturn'));
   assert.ok(androidScript.includes('zabilo-payment-return'));
+  assert.ok(androidScript.includes('#189708'));
+  assert.ok(androidScript.includes('zabilo_launch_bg'));
+  assert.ok(androidScript.includes('windowSplashScreenBackground'));
 
   const workflowSource = fs.readFileSync(
     path.resolve(process.cwd(), '.github/workflows/build-android-apk.yml'),
@@ -784,21 +787,21 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '1.8.0');
-  assert.equal(compareSemVer('1.8.0', '1.8.0'), 0);
-  assert.equal(compareSemVer('v۱.۹.۰', '1.8.5'), 1);
-  assert.equal(compareSemVer('1.7.9', '1.8'), -1);
+  assert.equal(APP_VERSION, '2.0.0');
+  assert.equal(compareSemVer('2.0.0', '2.0.0'), 0);
+  assert.equal(compareSemVer('v۲.۱.۰', '2.0.5'), 1);
+  assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
-    sanitizeSafeUpdateUrl('https://zebilo.ir/downloads/zebilo-1.9.0.apk'),
-    'https://zebilo.ir/downloads/zebilo-1.9.0.apk'
+    sanitizeSafeUpdateUrl('https://zebilo.ir/downloads/zebilo-2.1.0.apk'),
+    'https://zebilo.ir/downloads/zebilo-2.1.0.apk'
   );
   assert.equal(sanitizeSafeUpdateUrl('http://zebilo.ir/app.apk'), undefined);
   assert.equal(sanitizeSafeUpdateUrl('javascript:alert(1)'), undefined);
   assert.equal(sanitizeSafeUpdateUrl(''), undefined);
 
-  const upToDate = evaluateAppUpdate('1.8.0', {
-    latestVersion: '1.8.0',
+  const upToDate = evaluateAppUpdate('2.0.0', {
+    latestVersion: '2.0.0',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
   });
@@ -806,21 +809,21 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
   assert.equal(upToDate.hasUpdate, false);
   assert.equal(upToDate.forceUpdate, false);
 
-  const optionalUpdate = evaluateAppUpdate('1.8.0', {
-    latestVersion: '1.9.0',
+  const optionalUpdate = evaluateAppUpdate('2.0.0', {
+    latestVersion: '2.1.0',
     minSupportedVersion: '1.5.0',
     forceUpdate: false,
     releaseNotes: 'اضافه شدن کد تخفیف جدید',
-    apkUrl: 'https://zebilo.ir/app-1.9.0.apk',
+    apkUrl: 'https://zebilo.ir/app-2.1.0.apk',
   });
   assert.equal(optionalUpdate.status, 'optional');
   assert.equal(optionalUpdate.hasUpdate, true);
   assert.equal(optionalUpdate.forceUpdate, false);
-  assert.equal(optionalUpdate.latestVersion, '1.9.0');
-  assert.equal(optionalUpdate.apkUrl, 'https://zebilo.ir/app-1.9.0.apk');
+  assert.equal(optionalUpdate.latestVersion, '2.1.0');
+  assert.equal(optionalUpdate.apkUrl, 'https://zebilo.ir/app-2.1.0.apk');
 
   const forcedByMin = evaluateAppUpdate('1.4.2', {
-    latestVersion: '1.9.0',
+    latestVersion: '2.1.0',
     minSupportedVersion: '1.5.0',
     forceUpdate: false,
     apkUrl: 'http://insecure.example/app.apk',
@@ -830,8 +833,8 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
   assert.equal(forcedByMin.apkUrl, undefined);
 
   const swReadyOnly = evaluateAppUpdate(
-    '1.8.0',
-    { latestVersion: '1.8.0', minSupportedVersion: '1.0.0', forceUpdate: false },
+    '2.0.0',
+    { latestVersion: '2.0.0', minSupportedVersion: '1.0.0', forceUpdate: false },
     { swUpdateAvailable: true }
   );
   assert.equal(swReadyOnly.status, 'optional');
@@ -880,7 +883,16 @@ test('Navigation stack, swipe-back thresholds, duplicate launch logo removal, an
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.equal(appSrc.includes('ZabiloLogo'), false);
+  assert.ok(appSrc.includes('ZabiloAnimatedSplash'));
   assert.ok(appSrc.includes('__zabiloHandleSystemBack'));
+
+  const splashSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ZabiloAnimatedSplash.tsx'),
+    'utf-8'
+  );
+  assert.ok(splashSrc.includes('zabilo-splash-basket'));
+  assert.ok(splashSrc.includes('zabilo-splash-smile'));
+  assert.ok(splashSrc.includes('prefers-reduced-motion'));
 
   const profileSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ProfileView.tsx'),

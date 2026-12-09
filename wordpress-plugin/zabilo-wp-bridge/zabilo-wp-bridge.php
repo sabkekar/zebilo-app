@@ -43,7 +43,7 @@ function zabilo_default_settings() {
     'cold_chain_categories'    => '',
     'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
-    'app_latest_version'       => '1.8.0',
+    'app_latest_version'       => '2.0.0',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
@@ -1681,7 +1681,7 @@ add_action('template_redirect', function () {
     .box{background:#fff;border:1px solid #DCE7DF;border-radius:24px;max-width:400px;width:100%;padding:28px 22px;text-align:center;}
     .spin{width:40px;height:40px;border:3px solid #D8E9DD;border-top-color:#0F7B33;border-radius:50%;margin:0 auto 14px;animation:s .9s linear infinite;}
     @keyframes s{to{transform:rotate(360deg)}}
-    .btn{display:inline-block;margin-top:14px;background:#0F7B33;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:11px 20px;border-radius:12px;}
+    .btn{display:none;margin-top:14px;background:#0F7B33;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:11px 20px;border-radius:12px;}
   </style>
 </head>
 <body>
@@ -1689,10 +1689,15 @@ add_action('template_redirect', function () {
     <div class="spin"></div>
     <h1 style="font-size:17px;margin:0 0 8px;">در حال انتقال ایمن به درگاه پرداخت...</h1>
     <p style="font-size:12px;color:#475569;margin:0;">سفارش #<?php echo esc_html($order->get_order_number()); ?> — لطفاً چند لحظه صبر کنید.</p>
-    <a class="btn" href="<?php echo esc_url($gateway_url); ?>">ورود به صفحه پرداخت بانک</a>
+    <a class="btn" id="zabilo-ap-fallback-btn" href="<?php echo esc_url($gateway_url); ?>">ورود به صفحه پرداخت بانک</a>
+    <noscript><a class="btn" style="display:inline-block" href="<?php echo esc_url($gateway_url); ?>">ورود به صفحه پرداخت بانک</a></noscript>
   </div>
   <script>
     window.location.replace(<?php echo wp_json_encode($gateway_url); ?>);
+    setTimeout(function () {
+      var btn = document.getElementById('zabilo-ap-fallback-btn');
+      if (btn) btn.style.display = 'inline-block';
+    }, 4500);
   </script>
 </body>
 </html><?php
@@ -1766,7 +1771,7 @@ add_action('rest_api_init', function () {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '1.8.0')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.0.0')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -3999,7 +4004,7 @@ function zabilo_render_admin_page() {
       'cold_chain_categories'     => sanitize_text_field($_POST['cold_chain_categories'] ?? ''),
       'scheduled_only_categories' => sanitize_text_field($_POST['scheduled_only_categories'] ?? ''),
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '1.8.0')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.0.0')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4186,8 +4191,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '1.8.0'); ?>" placeholder="1.8.0" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>1.9.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.0.0'); ?>" placeholder="2.0.0" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.1.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>
