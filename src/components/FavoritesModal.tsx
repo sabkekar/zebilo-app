@@ -91,7 +91,9 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
                       <p className="text-sm font-bold text-slate-900 truncate">
                         {product.name}
                       </p>
-                      <p className="text-xs text-slate-500 truncate">{product.subtitle}</p>
+                      {product.subtitle && (
+                        <p className="text-xs text-slate-500 truncate">{product.subtitle}</p>
+                      )}
                       <p className="text-xs font-extrabold text-[#0F7B33] tabular-nums">
                         {formatToman(product.price)}
                       </p>

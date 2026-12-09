@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   formatToman,
+  getProductDisplaySpecs,
   toPersianDigits,
   type AppProduct,
 } from '../lib/storeLogic';
@@ -62,6 +63,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [copiedFlag, setCopiedFlag] = useState(false);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const touchStartX = useRef<number | null>(null);
+
+  const displaySpecs = useMemo(() => getProductDisplaySpecs(product), [product]);
 
   const galleryImages = useMemo(() => {
     const list = [
@@ -335,7 +338,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <h2 className="text-xl font-extrabold text-slate-900">
                   {product.name}
                 </h2>
-                <p className="text-sm text-slate-500 mt-0.5">{product.subtitle}</p>
+                {product.subtitle && (
+                  <p className="text-sm text-slate-500 mt-0.5">{product.subtitle}</p>
+                )}
               </div>
               {product.discountPercent && (
                 <span className="px-3 py-1 rounded-xl bg-[#FFE8E6] text-[#D9382E] text-xs font-bold tabular-nums shrink-0">
@@ -358,7 +363,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
               <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
                 <span className="inline-flex items-center gap-1 font-bold text-slate-800">
-                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  <Star
+                    className={`w-4 h-4 ${
+                      product.rating > 0
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'text-slate-300'
+                    }`}
+                  />
                   {toPersianDigits(product.rating)}
                 </span>
                 <span>({toPersianDigits(product.reviewCount)} نظر)</span>
@@ -438,61 +449,64 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
 
           {/* Description Accordion */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
-            <button
-              type="button"
-              onClick={() => setDescOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
-            >
-              <span>توضیحات محصول</span>
-              {descOpen ? (
-                <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+          {product.description && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+              <button
+                type="button"
+                onClick={() => setDescOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
+              >
+                <span>توضیحات محصول</span>
+                {descOpen ? (
+                  <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+                )}
+              </button>
+              {descOpen && (
+                <p className="text-xs sm:text-sm text-slate-600 leading-6 mt-2.5">
+                  {product.description}
+                </p>
               )}
-            </button>
-            {descOpen && (
-              <p className="text-xs sm:text-sm text-slate-600 leading-6 mt-2.5">
-                {product.description}
-              </p>
-            )}
-          </div>
+            </div>
+          )}
 
-          {/* Specifications Accordion */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
-            <button
-              type="button"
-              onClick={() => setSpecsOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
-            >
-              <span>مشخصات محصول</span>
-              {specsOpen ? (
-                <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+          {/* Specifications Accordion (Dynamic WooCommerce Attributes) */}
+          {displaySpecs.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+              <button
+                type="button"
+                onClick={() => setSpecsOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-sm font-extrabold text-slate-900"
+              >
+                <span>مشخصات محصول</span>
+                {specsOpen ? (
+                  <ChevronUp className="w-4 h-4 text-[#0F7B33]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#0F7B33]" />
+                )}
+              </button>
+              {specsOpen && (
+                <div
+                  className={`grid grid-cols-1 ${
+                    displaySpecs.length > 1 ? 'sm:grid-cols-2' : ''
+                  } gap-3 mt-3 text-xs`}
+                >
+                  {displaySpecs.map((spec, idx) => (
+                    <div
+                      key={`${spec.name}-${idx}`}
+                      className="flex items-center justify-between gap-3 bg-[#F7FBF8] rounded-xl px-3 py-2"
+                    >
+                      <span className="text-slate-500 shrink-0">{spec.name}</span>
+                      <span className="font-bold text-slate-800 text-left">
+                        {spec.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
-            </button>
-            {specsOpen && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 text-xs">
-                {[
-                  ['برند', product.specs.brand],
-                  ['نوع محصول', product.specs.productType],
-                  ['وزن / حجم', product.specs.weight],
-                  ['کشور تولید کننده', product.specs.origin],
-                  ['تاریخ انقضا', product.specs.expiry],
-                  ['شرایط نگهداری', product.specs.storage],
-                ].map(([label, val]) => (
-                  <div
-                    key={label}
-                    className="flex items-center justify-between bg-[#F7FBF8] rounded-xl px-3 py-2"
-                  >
-                    <span className="text-slate-500">{label}</span>
-                    <span className="font-bold text-slate-800">{val}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 

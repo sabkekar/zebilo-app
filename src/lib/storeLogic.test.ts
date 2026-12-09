@@ -13,6 +13,7 @@ import {
   computeWalletSplit,
   extractOtpDigits,
   formatToman,
+  getProductDisplaySpecs,
   inferCategoryVisualKey,
   isValidCoordinatePair,
   isValidIranPhone,
@@ -468,12 +469,16 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.8.1 supports X-Zabilo-Token, atomic wallet tables, SQL locks, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, and linked banners', () => {
+test('WP plugin v1.8.2 supports X-Zabilo-Token, atomic wallet tables, SQL locks, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, dynamic catalog attributes, and linked banners', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.8.1'));
+  assert.ok(phpPluginSource.includes('Version: 1.8.2'));
+  assert.ok(phpPluginSource.includes('get_attributes()'));
+  assert.ok(phpPluginSource.includes('wc_attribute_label'));
+  assert.ok(phpPluginSource.includes('wc_get_product_terms'));
+  assert.ok(phpPluginSource.includes("'weight_unit'"));
   assert.ok(phpPluginSource.includes('zabilo_wallets'));
   assert.ok(phpPluginSource.includes('zabilo_wallet_transactions'));
   assert.ok(phpPluginSource.includes('GET_LOCK'));
@@ -868,6 +873,103 @@ test('Navigation stack, swipe-back thresholds, duplicate launch logo removal, an
   assert.ok(profileSrc.includes("'اعلان‌ها و تنظیمات'"));
   assert.equal(profileSrc.includes('اعلان‌ها و تنظیمات پوش'), false);
 });
+
+test('mapWooProductToAppProduct and mapWooStoreProductToAppProduct preserve zero ratings/sales and extract dynamic WooCommerce attributes without fake fallbacks', () => {
+  const emptyMetaProduct = mapWooProductToAppProduct({
+    id: 401,
+    name: 'زعفران قائنات',
+    regular_price: '210000',
+    average_rating: '0',
+    rating_count: 0,
+    total_sales: 0,
+    stock_status: 'instock',
+    categories: [{ id: 8, name: 'ادویه', slug: 'spices' }],
+  });
+
+  assert.equal(emptyMetaProduct.rating, 0);
+  assert.equal(emptyMetaProduct.reviewCount, 0);
+  assert.equal(emptyMetaProduct.salesCount, 0);
+  assert.equal(emptyMetaProduct.stockQuantity, 0);
+  assert.equal(emptyMetaProduct.subtitle, '');
+  assert.equal(emptyMetaProduct.description, '');
+  assert.equal(emptyMetaProduct.specs.brand, '');
+  assert.equal(emptyMetaProduct.specs.origin, '');
+  assert.deepEqual(emptyMetaProduct.attributeSpecs, []);
+  assert.deepEqual(getProductDisplaySpecs(emptyMetaProduct), []);
+
+  const dynamicProduct = mapWooProductToAppProduct({
+    id: 402,
+    name: 'ماست یونانی کاله',
+    sku: 'KALEH-YOG-900',
+    regular_price: '68000',
+    average_rating: '4.35',
+    rating_count: 7,
+    total_sales: 19,
+    stock_quantity: 12,
+    weight: '0.9',
+    weight_unit: 'kg',
+    short_description: '<p>ماست پرچرب و تازه</p>',
+    attributes: [
+      { name: 'برند', options: ['کاله'], visible: true },
+      { name: 'نوع بسته‌بندی', options: ['ظرف سطلی'], visible: true },
+      { name: 'شرایط نگهداری', options: ['یخچالی ۲ تا ۴ درجه'], visible: true },
+      { name: 'ویژگی مخفی داخلی', options: ['کد انبار'], visible: false },
+    ],
+  });
+
+  assert.equal(dynamicProduct.rating, 4.4);
+  assert.equal(dynamicProduct.reviewCount, 7);
+  assert.equal(dynamicProduct.salesCount, 19);
+  assert.equal(dynamicProduct.stockQuantity, 12);
+  assert.equal(dynamicProduct.sku, 'KALEH-YOG-900');
+  assert.equal(dynamicProduct.subtitle, '0.9 کیلوگرم');
+  assert.equal(dynamicProduct.description, 'ماست پرچرب و تازه');
+  assert.deepEqual(getProductDisplaySpecs(dynamicProduct), [
+    { name: 'برند', value: 'کاله' },
+    { name: 'نوع بسته‌بندی', value: 'ظرف سطلی' },
+    { name: 'شرایط نگهداری', value: 'یخچالی ۲ تا ۴ درجه' },
+    { name: 'وزن', value: '0.9 کیلوگرم' },
+  ]);
+
+  const storeFallbackProd = mapWooStoreProductToAppProduct({
+    id: 403,
+    name: 'چای سبز کیسه‌ای',
+    average_rating: '0',
+    review_count: 0,
+    prices: { price: '55000', regular_price: '55000', currency_minor_unit: 0 },
+    attributes: [
+      { name: 'تعداد تی‌بگ', terms: [{ name: '۲۰ عددی' }] },
+      { name: 'طعم', terms: [{ name: 'لیمو' }, { name: 'نعناع' }] },
+    ],
+  });
+  assert.equal(storeFallbackProd.rating, 0);
+  assert.equal(storeFallbackProd.reviewCount, 0);
+  assert.equal(storeFallbackProd.salesCount, 0);
+  assert.equal(storeFallbackProd.subtitle, '۲۰ عددی');
+  assert.deepEqual(getProductDisplaySpecs(storeFallbackProd), [
+    { name: 'تعداد تی‌بگ', value: '۲۰ عددی' },
+    { name: 'طعم', value: 'لیمو، نعناع' },
+  ]);
+
+  // Cold-chain detection also reads dynamic attributeSpecs
+  const evalColdAttr = computeAvailableDeliverySlots(
+    [{ product: dynamicProduct, quantity: 1 }],
+    'express',
+    {
+      freeShippingThreshold: 500000,
+      standardDeliveryFee: 29000,
+      expressDeliveryFee: 15000,
+      expressEnabled: true,
+      coldChainCategories: [],
+      scheduledOnlyCategories: [],
+      sameDayCutoffHour: 20,
+      slots: [],
+    },
+    12
+  );
+  assert.equal(evalColdAttr.hasColdChainItems, true);
+});
+
 
 
 

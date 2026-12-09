@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 1.8.1
+ * Version: 1.8.2
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -1312,8 +1312,9 @@ add_action('rest_api_init', function () {
 
       $wc_products = wc_get_products(array(
         'status' => 'publish',
-        'limit'  => 50,
+        'limit'  => 100,
       ));
+      $weight_unit = (string) get_option('woocommerce_weight_unit', 'kg');
       $products = array();
       foreach ($wc_products as $p) {
         $image_ids = array();
@@ -1342,10 +1343,55 @@ add_action('rest_api_init', function () {
             );
           }
         }
+        $attrs = array();
+        $raw_attrs = $p->get_attributes();
+        if (is_array($raw_attrs)) {
+          foreach ($raw_attrs as $attr) {
+            if (!is_a($attr, 'WC_Product_Attribute') || !$attr->get_visible()) {
+              continue;
+            }
+            $attr_name = $attr->is_taxonomy()
+              ? wc_attribute_label($attr->get_name(), $p)
+              : $attr->get_name();
+            $attr_name = trim(wp_strip_all_tags((string) $attr_name));
+            if ($attr_name === '') {
+              continue;
+            }
+            $options = array();
+            if ($attr->is_taxonomy()) {
+              $term_names = wc_get_product_terms($p->get_id(), $attr->get_name(), array('fields' => 'names'));
+              if (is_array($term_names)) {
+                foreach ($term_names as $tn) {
+                  $clean_opt = trim(wp_strip_all_tags((string) $tn));
+                  if ($clean_opt !== '') {
+                    $options[] = $clean_opt;
+                  }
+                }
+              }
+            } else {
+              $raw_opts = $attr->get_options();
+              if (is_array($raw_opts)) {
+                foreach ($raw_opts as $opt) {
+                  $clean_opt = trim(wp_strip_all_tags((string) $opt));
+                  if ($clean_opt !== '') {
+                    $options[] = $clean_opt;
+                  }
+                }
+              }
+            }
+            if (!empty($options)) {
+              $attrs[] = array(
+                'name'    => $attr_name,
+                'options' => array_values(array_unique($options)),
+              );
+            }
+          }
+        }
         $products[] = array(
           'id'                => (int) $p->get_id(),
           'name'              => $p->get_name(),
           'slug'              => $p->get_slug(),
+          'sku'               => (string) $p->get_sku(),
           'price'             => $p->get_price(),
           'regular_price'     => $p->get_regular_price(),
           'sale_price'        => $p->get_sale_price(),
@@ -1353,9 +1399,13 @@ add_action('rest_api_init', function () {
           'description'       => $p->get_description(),
           'stock_status'      => $p->get_stock_status(),
           'stock_quantity'    => $p->get_stock_quantity(),
-          'average_rating'    => $p->get_average_rating(),
-          'rating_count'      => $p->get_rating_count(),
-          'total_sales'       => $p->get_total_sales(),
+          'average_rating'    => (string) $p->get_average_rating(),
+          'rating_count'      => (int) $p->get_rating_count(),
+          'review_count'      => (int) $p->get_review_count(),
+          'total_sales'       => (int) $p->get_total_sales(),
+          'weight'            => (string) $p->get_weight(),
+          'weight_unit'       => $weight_unit,
+          'attributes'        => $attrs,
           'images'            => $images,
           'categories'        => $cats,
         );

@@ -597,9 +597,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
                       {product.name}
                     </h3>
-                    <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                      {product.subtitle}
-                    </p>
+                    {product.subtitle && (
+                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                        {product.subtitle}
+                      </p>
+                    )}
                   </button>
                 </div>
 
@@ -622,7 +624,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </span>
                       <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
                         {toPersianDigits(product.rating)}
-                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                        <Star
+                          className={`w-3 h-3 ${
+                            product.rating > 0
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-slate-300'
+                          }`}
+                        />
                       </span>
                     </div>
                   </div>

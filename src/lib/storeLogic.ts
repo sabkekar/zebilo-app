@@ -31,9 +31,15 @@ export interface ProductSpec {
   storage: string;
 }
 
+export interface ProductAttributeSpec {
+  name: string;
+  value: string;
+}
+
 export interface AppProduct {
   id: number;
   wpProductId?: number;
+  sku?: string;
   name: string;
   subtitle: string;
   categoryId: string;
@@ -51,6 +57,7 @@ export interface AppProduct {
   visualKey: string;
   description: string;
   specs: ProductSpec;
+  attributeSpecs?: ProductAttributeSpec[];
   isRecommended?: boolean;
   isRecent?: boolean;
   isFrequent?: boolean;
@@ -477,13 +484,18 @@ export function computeAvailableDeliverySlots(
   const hasColdChainItems = items.some((item) => {
     const cat = item.product.categoryId.toLowerCase();
     const catName = item.product.categoryName.toLowerCase();
-    const storage = item.product.specs.storage.toLowerCase();
+    const storage = (item.product.specs?.storage || '').toLowerCase();
+    const attrCold = (item.product.attributeSpecs || []).some((attr) => {
+      const text = `${attr.name} ${attr.value}`.toLowerCase();
+      return text.includes('یخچال') || text.includes('فریز');
+    });
     return (
       coldSet.has(cat) ||
       catName.includes('لبنیات') ||
       catName.includes('پروتئین') ||
       catName.includes('گوشت') ||
-      storage.includes('یخچال')
+      storage.includes('یخچال') ||
+      attrCold
     );
   });
 
@@ -600,6 +612,7 @@ export interface WooProductRaw {
   id: number;
   name: string;
   slug?: string;
+  sku?: string;
   price?: string | number;
   regular_price?: string | number;
   sale_price?: string | number;
@@ -607,12 +620,19 @@ export interface WooProductRaw {
   description?: string;
   stock_status?: string;
   stock_quantity?: number | null;
-  average_rating?: string;
+  average_rating?: string | number;
   rating_count?: number;
+  review_count?: number;
   total_sales?: number;
+  weight?: string;
+  weight_unit?: string;
   images?: Array<{ src: string; alt?: string }>;
   categories?: Array<{ id: number; name: string; slug?: string }>;
-  attributes?: Array<{ name: string; options?: string[] }>;
+  attributes?: Array<{
+    name?: string;
+    options?: string[];
+    visible?: boolean;
+  }>;
 }
 
 export function sanitizeSafeAssetUrl(url: string | undefined): string | undefined {
@@ -728,6 +748,114 @@ export function stripHtml(html: string | undefined): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function formatWeightUnitFa(unit?: string): string {
+  switch ((unit || '').trim().toLowerCase()) {
+    case 'kg':
+      return 'کیلوگرم';
+    case 'g':
+      return 'گرم';
+    case 'lbs':
+      return 'پوند';
+    case 'oz':
+      return 'اونس';
+    default:
+      return (unit || '').trim();
+  }
+}
+
+function buildDynamicAttributeSpecs(
+  rawAttributes:
+    | Array<{
+        name?: string;
+        options?: string[];
+        terms?: Array<{ name?: string }>;
+        visible?: boolean;
+      }>
+    | undefined,
+  weight?: string,
+  weightUnit?: string
+): ProductAttributeSpec[] {
+  const result: ProductAttributeSpec[] = [];
+  const seenNames = new Set<string>();
+
+  if (Array.isArray(rawAttributes)) {
+    for (const attr of rawAttributes) {
+      if (attr?.visible === false) continue;
+      const cleanName = stripHtml(attr?.name);
+      if (!cleanName) continue;
+
+      const rawValues = Array.isArray(attr?.options)
+        ? attr.options
+        : Array.isArray(attr?.terms)
+          ? attr.terms.map((t) => t?.name ?? '')
+          : [];
+      const cleanValues = Array.from(
+        new Set(
+          rawValues
+            .map((v) => stripHtml(String(v || '')))
+            .filter(Boolean)
+        )
+      );
+      if (cleanValues.length === 0) continue;
+
+      const normalizedKey = cleanName.toLowerCase();
+      if (seenNames.has(normalizedKey)) continue;
+      seenNames.add(normalizedKey);
+
+      result.push({
+        name: cleanName,
+        value: cleanValues.join('، '),
+      });
+    }
+  }
+
+  const cleanWeight = typeof weight === 'string' ? weight.trim() : '';
+  if (
+    cleanWeight &&
+    cleanWeight !== '0' &&
+    !result.some((item) => item.name.includes('وزن'))
+  ) {
+    const unitLabel = formatWeightUnitFa(weightUnit);
+    result.push({
+      name: 'وزن',
+      value: unitLabel ? `${cleanWeight} ${unitLabel}` : cleanWeight,
+    });
+  }
+
+  return result;
+}
+
+function toSafeRating(raw: string | number | undefined): number {
+  const parsed = Number.parseFloat(String(raw ?? '0'));
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.round(parsed * 10) / 10;
+}
+
+function toSafeCount(raw: number | string | undefined): number {
+  const parsed = Number(raw ?? 0);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.round(parsed);
+}
+
+export function getProductDisplaySpecs(product: AppProduct): ProductAttributeSpec[] {
+  if (Array.isArray(product.attributeSpecs)) {
+    return product.attributeSpecs.filter(
+      (item) => item.name.trim().length > 0 && item.value.trim().length > 0
+    );
+  }
+  const legacyPairs: Array<[string, string | undefined]> = [
+    ['برند', product.specs?.brand],
+    ['نوع محصول', product.specs?.productType],
+    ['وزن / حجم', product.specs?.weight],
+    ['کشور تولید کننده', product.specs?.origin],
+    ['تاریخ انقضا', product.specs?.expiry],
+    ['شرایط نگهداری', product.specs?.storage],
+  ];
+  return legacyPairs
+    .map(([name, val]) => ({ name, value: (val || '').trim() }))
+    .filter((item) => item.value.length > 0);
+}
+
 export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
   const sale = Number(wc.sale_price || wc.price || 0);
   const regular = Number(wc.regular_price || sale);
@@ -738,42 +866,61 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
     : undefined;
 
   const primaryCat = wc.categories?.[0];
-  const findAttr = (keyword: string, fallback: string) =>
-    wc.attributes?.find((a) => a.name.includes(keyword))?.options?.[0] ?? fallback;
+  const attributeSpecs = buildDynamicAttributeSpecs(
+    wc.attributes,
+    wc.weight,
+    wc.weight_unit
+  );
+  const findAttrValue = (keyword: string) =>
+    attributeSpecs.find((a) => a.name.includes(keyword))?.value || '';
+
+  const subtitleValue =
+    findAttrValue('وزن') ||
+    findAttrValue('حجم') ||
+    findAttrValue('تعداد') ||
+    '';
+
   const gallery = (wc.images || [])
     .map((img) => sanitizeSafeAssetUrl(img?.src))
     .filter((src): src is string => Boolean(src));
 
+  const cleanSku = typeof wc.sku === 'string' ? wc.sku.trim() : '';
+
   return {
     id: wc.id,
     wpProductId: wc.id,
+    sku: cleanSku || undefined,
     name: wc.name,
-    subtitle: findAttr('وزن', findAttr('حجم', 'بسته‌بندی استاندارد')),
+    subtitle: subtitleValue,
     categoryId: primaryCat?.slug || String(primaryCat?.id || 'dairy'),
     categoryName: primaryCat?.name || 'فروشگاه',
     price,
     originalPrice: hasDiscount ? regular : undefined,
     discountPercent,
-    rating: Number(wc.average_rating || 4.8) || 4.8,
-    reviewCount: wc.rating_count || 18,
-    salesCount: wc.total_sales || 45,
+    rating: toSafeRating(wc.average_rating),
+    reviewCount: toSafeCount(wc.rating_count ?? wc.review_count ?? 0),
+    salesCount: toSafeCount(wc.total_sales ?? 0),
     inStock: wc.stock_status !== 'outofstock',
-    stockQuantity: wc.stock_quantity ?? 25,
+    stockQuantity:
+      typeof wc.stock_quantity === 'number' && Number.isFinite(wc.stock_quantity)
+        ? Math.max(0, wc.stock_quantity)
+        : 0,
     image: gallery[0],
     images: gallery,
     visualKey: primaryCat?.slug || 'dairy',
     description:
       stripHtml(wc.description) ||
       stripHtml(wc.short_description) ||
-      'محصول تازه و باکیفیت تامین‌شده مستقیم از فروشگاه زبیلو.',
+      '',
     specs: {
-      brand: findAttr('برند', 'زبیلو'),
-      productType: primaryCat?.name || 'کالای سوپرمارکتی',
-      weight: findAttr('وزن', 'استاندارد'),
-      origin: findAttr('کشور', 'ایران'),
-      expiry: findAttr('انقضا', 'تازه‌تولید'),
-      storage: findAttr('نگهداری', 'در جای خشک و خنک'),
+      brand: findAttrValue('برند'),
+      productType: findAttrValue('نوع'),
+      weight: findAttrValue('وزن') || findAttrValue('حجم'),
+      origin: findAttrValue('کشور') || findAttrValue('مبدا'),
+      expiry: findAttrValue('انقضا'),
+      storage: findAttrValue('نگهداری'),
     },
+    attributeSpecs,
     isRecommended: true,
   };
 }
@@ -782,10 +929,11 @@ export interface WooStoreProductRaw {
   id: number;
   name: string;
   slug?: string;
+  sku?: string;
   short_description?: string;
   description?: string;
   is_in_stock?: boolean;
-  average_rating?: string;
+  average_rating?: string | number;
   review_count?: number;
   prices?: {
     price?: string;
@@ -795,6 +943,11 @@ export interface WooStoreProductRaw {
   };
   images?: Array<{ src?: string; alt?: string }>;
   categories?: Array<{ id: number; name: string; slug?: string }>;
+  attributes?: Array<{
+    name?: string;
+    taxonomy?: string | null;
+    terms?: Array<{ name?: string }>;
+  }>;
 }
 
 export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProduct {
@@ -810,40 +963,54 @@ export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProdu
     : undefined;
 
   const primaryCat = wc.categories?.[0];
+  const attributeSpecs = buildDynamicAttributeSpecs(wc.attributes);
+  const findAttrValue = (keyword: string) =>
+    attributeSpecs.find((a) => a.name.includes(keyword))?.value || '';
+
+  const subtitleValue =
+    findAttrValue('وزن') ||
+    findAttrValue('حجم') ||
+    findAttrValue('تعداد') ||
+    '';
+
   const gallery = (wc.images || [])
     .map((img) => sanitizeSafeAssetUrl(img?.src))
     .filter((src): src is string => Boolean(src));
 
+  const cleanSku = typeof wc.sku === 'string' ? wc.sku.trim() : '';
+
   return {
     id: wc.id,
     wpProductId: wc.id,
+    sku: cleanSku || undefined,
     name: wc.name,
-    subtitle: 'بسته‌بندی استاندارد',
+    subtitle: subtitleValue,
     categoryId: primaryCat?.slug || String(primaryCat?.id || 'store'),
     categoryName: primaryCat?.name || 'فروشگاه',
     price,
     originalPrice: hasDiscount ? regular : undefined,
     discountPercent,
-    rating: Number(wc.average_rating || 4.8) || 4.8,
-    reviewCount: wc.review_count || 18,
-    salesCount: 45,
+    rating: toSafeRating(wc.average_rating),
+    reviewCount: toSafeCount(wc.review_count ?? 0),
+    salesCount: 0,
     inStock: wc.is_in_stock !== false,
-    stockQuantity: wc.is_in_stock === false ? 0 : 25,
+    stockQuantity: 0,
     image: gallery[0],
     images: gallery,
     visualKey: primaryCat?.slug || 'store',
     description:
       stripHtml(wc.description) ||
       stripHtml(wc.short_description) ||
-      'محصول تازه و باکیفیت تامین‌شده مستقیم از فروشگاه زبیلو.',
+      '',
     specs: {
-      brand: 'زبیلو',
-      productType: primaryCat?.name || 'کالای فروشگاه',
-      weight: 'استاندارد',
-      origin: 'ایران',
-      expiry: 'تازه',
-      storage: 'در جای خشک و خنک',
+      brand: findAttrValue('برند'),
+      productType: findAttrValue('نوع'),
+      weight: findAttrValue('وزن') || findAttrValue('حجم'),
+      origin: findAttrValue('کشور') || findAttrValue('مبدا'),
+      expiry: findAttrValue('انقضا'),
+      storage: findAttrValue('نگهداری'),
     },
+    attributeSpecs,
     isRecommended: true,
   };
 }

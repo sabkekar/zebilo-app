@@ -115,7 +115,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
         p.name.toLowerCase().includes(q) ||
         p.subtitle.toLowerCase().includes(q) ||
         p.categoryName.toLowerCase().includes(q) ||
-        p.specs.brand.toLowerCase().includes(q)
+        p.specs.brand.toLowerCase().includes(q) ||
+        Boolean(
+          p.attributeSpecs?.some(
+            (attr) =>
+              attr.name.toLowerCase().includes(q) ||
+              attr.value.toLowerCase().includes(q)
+          )
+        )
       );
     });
 
@@ -408,7 +415,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       <h3 className="text-sm font-bold text-slate-900 truncate">
                         {product.name}
                       </h3>
-                      <p className="text-xs text-slate-500">{product.subtitle}</p>
+                      {product.subtitle && (
+                        <p className="text-xs text-slate-500">{product.subtitle}</p>
+                      )}
                     </button>
 
                     <button
@@ -431,7 +440,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     </span>
                     <span className="text-slate-300">·</span>
                     <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums">
-                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      <Star
+                        className={`w-3 h-3 ${
+                          product.rating > 0
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-slate-300'
+                        }`}
+                      />
                       {toPersianDigits(product.rating)}
                     </span>
                     {product.discountPercent && (
