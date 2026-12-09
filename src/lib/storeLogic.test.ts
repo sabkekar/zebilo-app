@@ -20,6 +20,7 @@ import {
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
+  mapWooStatusToAppStatus,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
   popNavigationStack,
@@ -469,12 +470,22 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.8.2 supports X-Zabilo-Token, atomic wallet tables, SQL locks, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, dynamic catalog attributes, and linked banners', () => {
+test('WP plugin v1.9.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, dynamic catalog attributes, and linked banners', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.8.2'));
+  assert.ok(phpPluginSource.includes('Version: 1.9.0'));
+  assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
+  assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
+  assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
+  assert.ok(phpPluginSource.includes('zabilo_ap_start'));
+  assert.ok(phpPluginSource.includes('zabilo_ap_callback'));
+  assert.ok(phpPluginSource.includes('https://panel.aqayepardakht.ir/api/v2/create'));
+  assert.ok(phpPluginSource.includes('https://panel.aqayepardakht.ir/api/v2/verify'));
+  assert.ok(phpPluginSource.includes("'/payment/aqayepardakht/status'"));
+  assert.ok(phpPluginSource.includes("'/payment/aqayepardakht/retry'"));
+  assert.ok(phpPluginSource.includes("'/orders/(?P<id>\\d+)/cancel-pending'"));
   assert.ok(phpPluginSource.includes('get_attributes()'));
   assert.ok(phpPluginSource.includes('wc_attribute_label'));
   assert.ok(phpPluginSource.includes('wc_get_product_terms'));
@@ -664,6 +675,11 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('ZABILO_KEYSTORE_PATH'));
   assert.ok(androidScript.includes('debuggable false'));
   assert.ok(androidScript.includes('proguard-rules.pro'));
+  assert.ok(androidScript.includes('android:scheme="zebilo"'));
+  assert.ok(androidScript.includes('android:host="payment-result"'));
+  assert.ok(androidScript.includes('capturePaymentReturnIntent'));
+  assert.ok(androidScript.includes('consumePendingPaymentReturn'));
+  assert.ok(androidScript.includes('zabilo-payment-return'));
 
   const workflowSource = fs.readFileSync(
     path.resolve(process.cwd(), '.github/workflows/build-android-apk.yml'),
@@ -970,6 +986,51 @@ test('mapWooProductToAppProduct and mapWooStoreProductToAppProduct preserve zero
   assert.equal(evalColdAttr.hasColdChainItems, true);
 });
 
+test('mapWooStatusToAppStatus handles pending status and mapWooOrderToAppOrder extracts Aqayepardakht gateway metadata safely', () => {
+  assert.equal(mapWooStatusToAppStatus('pending'), 'pending');
+  assert.equal(mapWooStatusToAppStatus('processing'), 'processing');
+  assert.equal(mapWooStatusToAppStatus('on-hold'), 'shipping');
+  assert.equal(mapWooStatusToAppStatus('completed'), 'completed');
+  assert.equal(mapWooStatusToAppStatus('cancelled'), 'cancelled');
 
+  const pendingGatewayOrder = mapWooOrderToAppOrder({
+    id: 8821,
+    number: 'ZB-8821',
+    status: 'pending',
+    total: '125000',
+    shipping_total: '0',
+    discount_total: '0',
+    payment_method: 'aqayepardakht',
+    payment_method_title: 'درگاه پرداخت آنلاین آقای پرداخت',
+    meta_data: [
+      { key: '_zabilo_payment_channel', value: 'online' },
+      { key: '_zabilo_gateway_provider', value: 'aqayepardakht' },
+      { key: '_zabilo_ap_transid', value: 'AP-TRANS-998877' },
+      { key: '_zabilo_ap_tracking_number', value: 'TRK-554433' },
+      { key: '_zabilo_ap_cardnumber', value: '6037-99**-****-1234' },
+      { key: '_zabilo_ap_bank', value: 'بانک ملی' },
+      { key: '_zabilo_payment_url', value: 'https://zebilo.ir/?zabilo_ap_start=1&oid=8821' },
+    ],
+    line_items: [{ product_id: 501, name: 'شیر تازه میهن', quantity: 2, total: '125000' }],
+  });
 
+  assert.equal(pendingGatewayOrder.status, 'pending');
+  assert.equal(pendingGatewayOrder.gatewayProvider, 'aqayepardakht');
+  assert.equal(pendingGatewayOrder.gatewayTransId, 'AP-TRANS-998877');
+  assert.equal(pendingGatewayOrder.gatewayTrackingNumber, 'TRK-554433');
+  assert.equal(pendingGatewayOrder.gatewayCardNumber, '6037-99**-****-1234');
+  assert.equal(pendingGatewayOrder.gatewayBank, 'بانک ملی');
+  assert.equal(
+    pendingGatewayOrder.paymentUrl,
+    'https://zebilo.ir/?zabilo_ap_start=1&oid=8821'
+  );
 
+  const unsafeUrlOrder = mapWooOrderToAppOrder({
+    id: 8822,
+    status: 'pending',
+    total: '50000',
+    meta_data: [{ key: '_zabilo_payment_url', value: 'javascript:alert(1)' }],
+    line_items: [],
+  });
+  assert.equal(unsafeUrlOrder.paymentUrl, undefined);
+});

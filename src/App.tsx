@@ -72,7 +72,9 @@ import {
   type ZabiloRemoteConfig,
 } from './lib/storeLogic';
 import {
+  cancelPendingOrder,
   fetchPushNotifications,
+  getAqayepardakhtPaymentStatus,
   getCachedPushNotifications,
   getCustomerAddresses,
   getPushConsent,
@@ -85,6 +87,7 @@ import {
   isNativeCapacitorRuntime,
   logoutSession,
   markPushNotificationReadLocal,
+  retryAqayepardakhtPayment,
   saveCustomerAddresses,
   syncOrderToWp,
   trackPushNotificationOpen,
@@ -227,6 +230,7 @@ export default function App() {
   const [updateCheckFeedback, setUpdateCheckFeedback] = useState('');
   const [backExitNotice, setBackExitNotice] = useState(false);
   const [pendingPushTap, setPendingPushTap] = useState<PushNotificationData | null>(null);
+  const [pendingPaymentReturnOid, setPendingPaymentReturnOid] = useState<number | null>(null);
   const nativeUpdateUnsubscribeRef = useRef<(() => void) | null>(null);
   const productsRef = useRef<AppProduct[]>(products);
   const categoriesRef = useRef<AppCategory[]>(categories);
@@ -951,6 +955,159 @@ export default function App() {
     }
   };
 
+  const applyPaymentReturnCheck = useCallback(
+    async (wpOrderId: number, switchToOrders = true) => {
+      if (!wpOrderId || wpOrderId <= 0) return;
+      const res = await getAqayepardakhtPaymentStatus(wpOrderId);
+      if (res.order) {
+        setOrders((prev) => {
+          const exists = prev.some(
+            (o) => o.wpOrderId === res.order!.wpOrderId || o.id === res.order!.id
+          );
+          return exists
+            ? prev.map((o) =>
+                o.wpOrderId === res.order!.wpOrderId || o.id === res.order!.id ? res.order! : o
+              )
+            : [res.order!, ...prev];
+        });
+      }
+      if (typeof res.walletBalance === 'number') {
+        handleWalletBalanceSync(res.walletBalance);
+      }
+      if (switchToOrders) {
+        setOrdersFilter('all');
+        navigateTo('orders');
+      }
+    },
+    [handleWalletBalanceSync, navigateTo]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('zabilo_payment') === 'result') {
+        const oidNum = Number(params.get('oid') || 0);
+        if (oidNum > 0) {
+          setPendingPaymentReturnOid(oidNum);
+        }
+        params.delete('zabilo_payment');
+        params.delete('status');
+        params.delete('oid');
+        params.delete('tracking');
+        const nextQuery = params.toString();
+        const nextUrl =
+          window.location.pathname +
+          (nextQuery ? `?${nextQuery}` : '') +
+          window.location.hash;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+      const nativeRetJson = window.ZabiloNativePush?.consumePendingPaymentReturn?.();
+      if (nativeRetJson && nativeRetJson.trim()) {
+        const parsed = JSON.parse(nativeRetJson) as { oid?: string | number };
+        const oidNum = Number(parsed?.oid || 0);
+        if (oidNum > 0) {
+          setPendingPaymentReturnOid(oidNum);
+        }
+      }
+    } catch {
+      // Ignore malformed payment return query
+    }
+
+    const onPaymentReturn = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ oid?: string | number }>).detail;
+      const oidNum = Number(detail?.oid || 0);
+      if (oidNum <= 0) return;
+      if (isAuthenticatedRef.current && !isCheckingSessionRef.current) {
+        const activeRoute = routeStackRef.current[routeStackRef.current.length - 1];
+        void applyPaymentReturnCheck(
+          oidNum,
+          activeRoute !== 'checkout' && activeRoute !== 'cart'
+        );
+      } else {
+        setPendingPaymentReturnOid(oidNum);
+      }
+    };
+
+    window.addEventListener('zabilo-payment-return', onPaymentReturn);
+    return () => window.removeEventListener('zabilo-payment-return', onPaymentReturn);
+  }, [applyPaymentReturnCheck]);
+
+  useEffect(() => {
+    if (!pendingPaymentReturnOid || isCheckingSession || !isAuthenticated) return;
+    const targetOid = pendingPaymentReturnOid;
+    setPendingPaymentReturnOid(null);
+    void applyPaymentReturnCheck(targetOid, true);
+  }, [applyPaymentReturnCheck, isAuthenticated, isCheckingSession, pendingPaymentReturnOid]);
+
+  const handlePayPendingOrder = async (order: AppOrder) => {
+    if (!order.wpOrderId) {
+      return { ok: false, message: 'این سفارش هنوز در فروشگاه ثبت نهایی نشده است.' };
+    }
+    const res = await retryAqayepardakhtPayment(order.wpOrderId);
+    if (!res.ok || !res.payment?.paymentUrl) {
+      return { ok: false, message: res.message || 'خطا در دریافت لینک پرداخت آنلاین.' };
+    }
+    if (res.order) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id || o.wpOrderId === res.order!.wpOrderId ? res.order! : o
+        )
+      );
+    }
+    openExternalPushUrl(res.payment.paymentUrl);
+    return {
+      ok: true,
+      message: 'صفحه پرداخت آقای پرداخت باز شد. پس از پرداخت، وضعیت را بررسی کنید.',
+    };
+  };
+
+  const handleCheckOrderPaymentStatus = async (order: AppOrder) => {
+    if (!order.wpOrderId) {
+      return { ok: false, message: 'شناسه سفارش ووکامرس یافت نشد.' };
+    }
+    const res = await getAqayepardakhtPaymentStatus(order.wpOrderId);
+    if (res.order) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id || o.wpOrderId === res.order!.wpOrderId ? res.order! : o
+        )
+      );
+    }
+    if (typeof res.walletBalance === 'number') {
+      handleWalletBalanceSync(res.walletBalance);
+    }
+    if (res.paid) {
+      return { ok: true, message: 'پرداخت با موفقیت تایید شد و سفارش وارد مرحله آماده‌سازی شد.' };
+    }
+    return {
+      ok: false,
+      message: res.message || 'پرداخت هنوز تایید نشده است.',
+    };
+  };
+
+  const handleCancelPendingOrder = async (order: AppOrder) => {
+    const res = await cancelPendingOrder({
+      orderId: order.id,
+      wpOrderId: order.wpOrderId,
+    });
+    if (!res.ok) {
+      return { ok: false, message: res.message || 'امکان لغو سفارش وجود نداشت.' };
+    }
+    const updatedOrder: AppOrder = res.order || { ...order, status: 'cancelled' };
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === order.id || (order.wpOrderId && o.wpOrderId === order.wpOrderId)
+          ? updatedOrder
+          : o
+      )
+    );
+    if (typeof res.walletBalance === 'number') {
+      handleWalletBalanceSync(res.walletBalance);
+    }
+    return { ok: true, message: 'سفارش لغو شد.' };
+  };
+
   if (isCheckingSession) {
     return (
       <div
@@ -1233,6 +1390,19 @@ export default function App() {
                 void getWalletSummary().then((w) => handleWalletBalanceSync(w.balance));
               }
             }}
+            onOrderUpdated={(updatedOrder, newWalletBalance) => {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === updatedOrder.id ||
+                  (updatedOrder.wpOrderId && o.wpOrderId === updatedOrder.wpOrderId)
+                    ? updatedOrder
+                    : o
+                )
+              );
+              if (typeof newWalletBalance === 'number') {
+                handleWalletBalanceSync(newWalletBalance);
+              }
+            }}
             onAddMoreProducts={() => navigateTo('home')}
             onGoToOrders={() => {
               setOrdersFilter('all');
@@ -1249,6 +1419,9 @@ export default function App() {
             initialFilter={ordersFilter}
             onOpenCart={() => navigateTo('cart')}
             onSyncOrderToWp={handleSyncOrderToWp}
+            onPayPendingOrder={handlePayPendingOrder}
+            onCheckOrderPaymentStatus={handleCheckOrderPaymentStatus}
+            onCancelPendingOrder={handleCancelPendingOrder}
             onRefreshOrders={() => void loadCatalogAndOrders(true)}
           />
         )}

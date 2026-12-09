@@ -192,6 +192,13 @@ export interface AppUpdateConfig {
   updatedAt?: string;
 }
 
+export interface RemotePaymentConfig {
+  onlineEnabled: boolean;
+  provider: string;
+  title: string;
+  sandbox?: boolean;
+}
+
 export interface ZabiloRemoteConfig {
   banners: AppPromoBanner[];
   delivery: DeliveryRuleConfig;
@@ -200,13 +207,14 @@ export interface ZabiloRemoteConfig {
   supportPhone?: string;
   otpEnabled?: boolean;
   pluginDetected?: boolean;
+  payment?: RemotePaymentConfig;
   appUpdate?: AppUpdateConfig;
   updatedAt?: string;
 }
 
 export type PaymentMethodId = 'online' | 'cod' | 'wallet';
 
-export type OrderStatus = 'processing' | 'shipping' | 'completed' | 'cancelled';
+export type OrderStatus = 'pending' | 'processing' | 'shipping' | 'completed' | 'cancelled';
 
 export interface OrderItemSummary {
   productId: number;
@@ -231,6 +239,12 @@ export interface AppOrder {
   shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
   paymentMethodTitle: string;
+  gatewayProvider?: string;
+  gatewayTransId?: string;
+  gatewayTrackingNumber?: string;
+  gatewayCardNumber?: string;
+  gatewayBank?: string;
+  paymentUrl?: string;
   addressLabel: string;
   addressLine: string;
   deliveryLat?: number;
@@ -1232,6 +1246,8 @@ export interface WooOrderRaw {
 
 export function mapWooStatusToAppStatus(status: string): OrderStatus {
   switch (status) {
+    case 'pending':
+      return 'pending';
     case 'completed':
       return 'completed';
     case 'cancelled':
@@ -1260,6 +1276,22 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
     | PaymentMethodId
     | undefined;
+  const gatewayProviderMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_gateway_provider'
+  )?.value;
+  const gatewayTransIdMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_ap_transid'
+  )?.value;
+  const gatewayTrackingMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_ap_tracking_number'
+  )?.value;
+  const gatewayCardMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_ap_cardnumber'
+  )?.value;
+  const gatewayBankMeta = wc.meta_data?.find((m) => m.key === '_zabilo_ap_bank')?.value;
+  const paymentUrlMeta = sanitizeSafeAssetUrl(
+    wc.meta_data?.find((m) => m.key === '_zabilo_payment_url')?.value
+  );
   const latMeta = Number(wc.meta_data?.find((m) => m.key === '_zabilo_delivery_lat')?.value);
   const lngMeta = Number(wc.meta_data?.find((m) => m.key === '_zabilo_delivery_lng')?.value);
   const mapUrlMeta = wc.meta_data?.find((m) => m.key === '_zabilo_map_url')?.value;
@@ -1290,6 +1322,12 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     deliveryWindowLabel: windowMeta || 'ارسال هماهنگ‌شده',
     paymentMethod: channelMeta || (wc.payment_method === 'cod' ? 'cod' : 'online'),
     paymentMethodTitle: wc.payment_method_title || 'پرداخت آنلاین',
+    ...(gatewayProviderMeta ? { gatewayProvider: gatewayProviderMeta } : {}),
+    ...(gatewayTransIdMeta ? { gatewayTransId: gatewayTransIdMeta } : {}),
+    ...(gatewayTrackingMeta ? { gatewayTrackingNumber: gatewayTrackingMeta } : {}),
+    ...(gatewayCardMeta ? { gatewayCardNumber: gatewayCardMeta } : {}),
+    ...(gatewayBankMeta ? { gatewayBank: gatewayBankMeta } : {}),
+    ...(paymentUrlMeta ? { paymentUrl: paymentUrlMeta } : {}),
     addressLabel: 'آدرس ثبت‌شده',
     addressLine: [wc.billing?.city, wc.billing?.address_1].filter(Boolean).join('، ') || 'نامشخص',
     deliveryLat: hasCoords ? latMeta : undefined,

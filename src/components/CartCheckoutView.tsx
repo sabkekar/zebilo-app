@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   Banknote,
   Check,
@@ -7,10 +8,13 @@ import {
   ChevronLeft,
   Clock,
   CreditCard,
+  ExternalLink,
   MapPin,
   MessageSquare,
   Minus,
   Plus,
+  RefreshCw,
+  ShieldCheck,
   ShoppingBasket,
   Snowflake,
   Tag,
@@ -34,7 +38,16 @@ import {
   type ShippingMethodId,
   type ZabiloRemoteConfig,
 } from '../lib/storeLogic';
-import { createStoreOrder, validateCoupon } from '../lib/zabiloApi';
+import {
+  cancelPendingOrder,
+  createStoreOrder,
+  getAqayepardakhtPaymentStatus,
+  isNativeCapacitorRuntime,
+  retryAqayepardakhtPayment,
+  validateCoupon,
+  type PaymentSessionInfo,
+} from '../lib/zabiloApi';
+import { openExternalPushUrl } from '../lib/pushNotifications';
 import { AddressMapPicker } from './AddressMapPicker';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
@@ -54,6 +67,7 @@ interface CartCheckoutViewProps {
   onApplyCoupon: (coupon: CouponInfo | null) => void;
   onAddAddress: (addr: DeliveryAddress) => void;
   onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
+  onOrderUpdated?: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
   onGoToOrders: () => void;
 }
@@ -74,10 +88,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   onApplyCoupon,
   onAddAddress,
   onOrderCreated,
+  onOrderUpdated,
   onAddMoreProducts,
   onGoToOrders,
 }) => {
-  const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>(initialStep);
+  const [step, setStep] = useState<'cart' | 'checkout' | 'awaiting_payment' | 'confirmed'>(
+    initialStep
+  );
   const [couponOpen, setCouponOpen] = useState(false);
   const [couponCodeInput, setCouponCodeInput] = useState('');
   const [couponMessage, setCouponMessage] = useState<{ ok: boolean; text: string } | null>(
@@ -133,6 +150,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [createdOrder, setCreatedOrder] = useState<AppOrder | null>(null);
+  const [paymentSession, setPaymentSession] = useState<PaymentSessionInfo | null>(null);
+  const [paymentStatusMsg, setPaymentStatusMsg] = useState('');
+  const [isCheckingPayment, setIsCheckingPayment] = useState(false);
+  const [isRetryingPayment, setIsRetryingPayment] = useState(false);
+  const [isCancellingPending, setIsCancellingPending] = useState(false);
+  const autoLaunchedTransIdRef = useRef<string>('');
 
   const [newAddressOpen, setNewAddressOpen] = useState(false);
   const [newAddrLabel, setNewAddrLabel] = useState('');
@@ -177,11 +200,106 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   }, [walletBalance, useWallet]);
 
+  const remotePayment = remoteConfig.payment;
+  const onlineGatewayDisabled = Boolean(
+    remoteConfig.pluginDetected && remotePayment && remotePayment.onlineEnabled === false
+  );
+  const onlineGatewayTitle =
+    remotePayment?.title?.trim() || 'درگاه پرداخت آنلاین آقای پرداخت';
+  const onlineGatewaySandbox = Boolean(remotePayment?.sandbox);
+
   useEffect(() => {
     if (paymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
+      setPaymentMethod(onlineGatewayDisabled ? 'cod' : 'online');
+    } else if (paymentMethod === 'online' && onlineGatewayDisabled) {
       setPaymentMethod('cod');
     }
-  }, [paymentMethod, walletSplit.coveredByWalletFull]);
+  }, [onlineGatewayDisabled, paymentMethod, walletSplit.coveredByWalletFull]);
+
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  const launchGatewayRedirect = useCallback((url: string) => {
+    if (typeof window === 'undefined' || !url) return;
+    if (isNativeCapacitorRuntime()) {
+      openExternalPushUrl(url);
+      return;
+    }
+    if (!isInIframe) {
+      window.location.assign(url);
+    }
+  }, [isInIframe]);
+
+  const verifyPendingPayment = useCallback(
+    async (silent = false) => {
+      if (!createdOrder?.wpOrderId) return;
+      if (!silent) {
+        setIsCheckingPayment(true);
+        setPaymentStatusMsg('');
+      }
+      try {
+        const res = await getAqayepardakhtPaymentStatus(createdOrder.wpOrderId);
+        if (res.order) {
+          setCreatedOrder(res.order);
+          onOrderUpdated?.(res.order, res.walletBalance);
+        }
+        if (res.paid) {
+          setStep('confirmed');
+          setPaymentStatusMsg('');
+          return;
+        }
+        if (res.cancelled) {
+          setPaymentStatusMsg('این سفارش لغو شده است.');
+          return;
+        }
+        if (!silent) {
+          setPaymentStatusMsg(
+            res.message ||
+              'پرداخت هنوز تکمیل نشده است. پس از پرداخت در صفحه بانک، مجدداً وضعیت را بررسی کنید.'
+          );
+        }
+      } finally {
+        if (!silent) {
+          setIsCheckingPayment(false);
+        }
+      }
+    },
+    [createdOrder?.wpOrderId, onOrderUpdated]
+  );
+
+  useEffect(() => {
+    if (step !== 'awaiting_payment' || !createdOrder?.wpOrderId) return;
+    const poll = window.setInterval(() => {
+      void verifyPendingPayment(true);
+    }, 4500);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void verifyPendingPayment(true);
+      }
+    };
+    const onPaymentReturn = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ oid?: string | number }>).detail;
+      if (!detail?.oid || String(detail.oid) === String(createdOrder.wpOrderId)) {
+        void verifyPendingPayment(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('zabilo-payment-return', onPaymentReturn);
+    return () => {
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('zabilo-payment-return', onPaymentReturn);
+    };
+  }, [createdOrder?.wpOrderId, step, verifyPendingPayment]);
 
   useEffect(() => {
     const handleCloseOverlay = (ev: Event) => {
@@ -285,13 +403,186 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setCreatedOrder(data.order);
       onOrderCreated(data.order, data.walletBalance);
       onClearCart();
-      setStep('confirmed');
+      if (data.payment?.required && data.payment.paymentUrl) {
+        setPaymentSession(data.payment);
+        setPaymentStatusMsg('');
+        setStep('awaiting_payment');
+        if (autoLaunchedTransIdRef.current !== data.payment.transid) {
+          autoLaunchedTransIdRef.current = data.payment.transid;
+          launchGatewayRedirect(data.payment.paymentUrl);
+        }
+      } else {
+        setStep('confirmed');
+      }
     } catch {
       setSubmitError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت خود را بررسی و دوباره تلاش کنید.');
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const handleRetryPayment = async () => {
+    if (!createdOrder?.wpOrderId) return;
+    setIsRetryingPayment(true);
+    setPaymentStatusMsg('');
+    try {
+      const res = await retryAqayepardakhtPayment(createdOrder.wpOrderId);
+      if (!res.ok || !res.payment?.paymentUrl) {
+        setPaymentStatusMsg(res.message || 'ایجاد لینک پرداخت جدید با خطا مواجه شد.');
+        return;
+      }
+      if (res.order) {
+        setCreatedOrder(res.order);
+        onOrderUpdated?.(res.order);
+      }
+      setPaymentSession(res.payment);
+      launchGatewayRedirect(res.payment.paymentUrl);
+    } finally {
+      setIsRetryingPayment(false);
+    }
+  };
+
+  const handleCancelUnpaidOrder = async () => {
+    if (!createdOrder) return;
+    setIsCancellingPending(true);
+    setPaymentStatusMsg('');
+    try {
+      const res = await cancelPendingOrder({
+        orderId: createdOrder.id,
+        wpOrderId: createdOrder.wpOrderId,
+      });
+      if (!res.ok) {
+        setPaymentStatusMsg(res.message || 'امکان لغو سفارش در این لحظه وجود نداشت.');
+        return;
+      }
+      const nextOrder: AppOrder = res.order || { ...createdOrder, status: 'cancelled' };
+      setCreatedOrder(nextOrder);
+      onOrderUpdated?.(nextOrder, res.walletBalance);
+      onGoToOrders();
+    } finally {
+      setIsCancellingPending(false);
+    }
+  };
+
+  // Step 3b: Awaiting Online Gateway Payment View
+  if (step === 'awaiting_payment' && createdOrder && paymentSession) {
+    return (
+      <div className="max-w-lg mx-auto py-8 space-y-5">
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-6 text-center space-y-4 shadow-sm">
+          <div className="w-16 h-16 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+            <CreditCard className="w-8 h-8" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-xl font-extrabold text-slate-900">
+              در انتظار پرداخت آنلاین
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 leading-6">
+              سفارش{' '}
+              <strong className="text-[#0F7B33] tabular-nums">
+                #{toPersianDigits(createdOrder.orderNumber)}
+              </strong>{' '}
+              ثبت شد و منتظر تکمیل پرداخت از طریق{' '}
+              <strong className="text-slate-800">{onlineGatewayTitle}</strong> است.
+            </p>
+          </div>
+
+          {paymentSession.sandbox && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-bold text-amber-800">
+              درگاه در حالت آزمایشی (Sandbox) فعال است — پرداخت بدون کسر واقعی وجه شبیه‌سازی می‌شود.
+            </div>
+          )}
+
+          <div className="bg-[#F7FAF8] rounded-2xl p-4 text-xs space-y-2 text-right">
+            <div className="flex justify-between">
+              <span className="text-slate-500">مبلغ قابل پرداخت در درگاه</span>
+              <span className="font-black text-[#0F7B33] tabular-nums">
+                {formatToman(paymentSession.amount)}
+              </span>
+            </div>
+            {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0 && (
+              <div className="flex justify-between text-[#0F7B33]">
+                <span>کسر از کیف پول زبیلو</span>
+                <span className="font-bold tabular-nums">
+                  - {formatToman(createdOrder.walletUsed)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between">
+              <span className="text-slate-500">کد پیگیری تراکنش</span>
+              <span dir="ltr" className="font-mono font-bold text-slate-700">
+                {paymentSession.transid}
+              </span>
+            </div>
+          </div>
+
+          {paymentStatusMsg && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-start gap-2 text-right leading-5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>{paymentStatusMsg}</span>
+            </div>
+          )}
+
+          <div className="space-y-2.5 pt-1">
+            {isNativeCapacitorRuntime() ? (
+              <button
+                type="button"
+                onClick={() => openExternalPushUrl(paymentSession.paymentUrl)}
+                className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
+              >
+                <ShieldCheck className="w-5 h-5" />
+                <span>ورود به صفحه پرداخت بانک</span>
+                <ExternalLink className="w-4 h-4" />
+              </button>
+            ) : (
+              <a
+                href={paymentSession.paymentUrl}
+                target={isInIframe ? '_blank' : '_self'}
+                rel="noopener noreferrer"
+                className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
+              >
+                <ShieldCheck className="w-5 h-5" />
+                <span>ورود به صفحه پرداخت آقای پرداخت</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            )}
+
+            <button
+              type="button"
+              disabled={isCheckingPayment}
+              onClick={() => void verifyPendingPayment(false)}
+              className="w-full h-11 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold flex items-center justify-center gap-2 hover:bg-[#E1F1E5] disabled:opacity-60 transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${isCheckingPayment ? 'animate-spin' : ''}`} />
+              <span>{isCheckingPayment ? 'در حال استعلام از درگاه...' : 'پرداخت را انجام دادم · بررسی وضعیت'}</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isRetryingPayment}
+                onClick={() => void handleRetryPayment()}
+                className="h-10 rounded-2xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-60 transition"
+              >
+                {isRetryingPayment ? 'در حال صدور لینک...' : 'تلاش مجدد پرداخت'}
+              </button>
+              <button
+                type="button"
+                disabled={isCancellingPending}
+                onClick={() => void handleCancelUnpaidOrder()}
+                className="h-10 rounded-2xl border border-rose-200 text-rose-600 text-xs font-bold hover:bg-rose-50 disabled:opacity-60 transition"
+              >
+                {isCancellingPending
+                  ? 'در حال لغو...'
+                  : createdOrder.walletUsed
+                    ? 'لغو و بازگشت کیف پول'
+                    : 'لغو سفارش'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Step 4: Order Confirmation View
   if (step === 'confirmed' && createdOrder) {
@@ -356,6 +647,28 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 {createdOrder.paymentMethodTitle}
               </span>
             </div>
+            {createdOrder.gatewayTrackingNumber && (
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 shrink-0">کد رهگیری شاپرک</span>
+                <span dir="ltr" className="font-mono font-bold text-slate-800">
+                  {createdOrder.gatewayTrackingNumber}
+                </span>
+              </div>
+            )}
+            {createdOrder.gatewayBank && (
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 shrink-0">بانک صادرکننده</span>
+                <span className="font-bold text-slate-800">{createdOrder.gatewayBank}</span>
+              </div>
+            )}
+            {createdOrder.gatewayCardNumber && (
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 shrink-0">شماره کارت</span>
+                <span dir="ltr" className="font-mono font-bold text-slate-800">
+                  {createdOrder.gatewayCardNumber}
+                </span>
+              </div>
+            )}
             {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0 && (
               <div className="flex justify-between text-[#0F7B33]">
                 <span>کسر از کیف پول زبیلو</span>
@@ -1065,20 +1378,25 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                             )} را زمان تحویل نقدی یا با کارتخوان بپردازید`
                           : 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
                       icon: Banknote,
+                      disabled: false,
+                      badge: '',
                     },
                     {
                       id: 'online' as PaymentMethodId,
                       title:
                         walletSplit.walletUsed > 0
-                          ? 'پرداخت آنلاین (مابقی مبلغ)'
-                          : 'پرداخت آنلاین',
-                      sub:
-                        walletSplit.walletUsed > 0
+                          ? `${onlineGatewayTitle} (مابقی مبلغ)`
+                          : onlineGatewayTitle,
+                      sub: onlineGatewayDisabled
+                        ? 'درگاه پرداخت آنلاین در پیشخوان وردپرس غیرفعال است'
+                        : walletSplit.walletUsed > 0
                           ? `پرداخت آنلاین مبلغ ${formatToman(
                               walletSplit.remainingPayable
-                            )} با کارت بانکی`
-                          : 'کلیه کارت‌های بانکی شتاب',
+                            )} با کارت بانکی شتاب`
+                          : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب',
                       icon: CreditCard,
+                      disabled: onlineGatewayDisabled,
+                      badge: onlineGatewaySandbox && !onlineGatewayDisabled ? 'آزمایشی' : '',
                     },
                   ].map((method) => {
                     const selected = paymentMethod === method.id;
@@ -1086,17 +1404,27 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       <button
                         key={method.id}
                         type="button"
-                        onClick={() => setPaymentMethod(method.id)}
+                        disabled={method.disabled}
+                        onClick={() => !method.disabled && setPaymentMethod(method.id)}
                         className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
-                          selected
-                            ? 'border-[#0F7B33] bg-[#F5FBF6]'
-                            : 'border-slate-200 hover:border-slate-300'
+                          method.disabled
+                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
+                            : selected
+                              ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                              : 'border-slate-200 hover:border-slate-300'
                         }`}
                       >
                         <div className="flex items-center gap-3">
                           <method.icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
                           <div>
-                            <p className="text-xs font-bold text-slate-900">{method.title}</p>
+                            <div className="flex items-center gap-2">
+                              <p className="text-xs font-bold text-slate-900">{method.title}</p>
+                              {method.badge && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  {method.badge}
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-slate-500">{method.sub}</p>
                           </div>
                         </div>

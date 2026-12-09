@@ -23,6 +23,7 @@ declare global {
     ZabiloNativePush?: {
       hasFirebaseConfigured?: () => boolean;
       consumePendingPushLaunch?: () => string;
+      consumePendingPaymentReturn?: () => string;
       requestNotificationPermission?: () => void;
       openExternalUrl?: (url: string) => boolean;
       subscribeToTopic?: (topic: string) => boolean;

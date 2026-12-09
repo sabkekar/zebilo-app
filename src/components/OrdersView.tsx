@@ -27,11 +27,15 @@ interface OrdersViewProps {
   initialFilter?: OrderStatus | 'all';
   onOpenCart: () => void;
   onSyncOrderToWp: (orderId: string) => Promise<void>;
+  onPayPendingOrder: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
+  onCheckOrderPaymentStatus: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
+  onCancelPendingOrder: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
   onRefreshOrders: () => void;
 }
 
 const FILTER_TABS: Array<{ id: OrderStatus | 'all'; label: string }> = [
   { id: 'all', label: 'همه سفارش‌ها' },
+  { id: 'pending', label: 'در انتظار پرداخت' },
   { id: 'processing', label: 'در حال پردازش' },
   { id: 'shipping', label: 'در حال ارسال' },
   { id: 'completed', label: 'تکمیل شده' },
@@ -40,6 +44,12 @@ const FILTER_TABS: Array<{ id: OrderStatus | 'all'; label: string }> = [
 
 function getStatusBadge(status: OrderStatus) {
   switch (status) {
+    case 'pending':
+      return {
+        label: 'در انتظار پرداخت',
+        cls: 'bg-[#FFF3E6] text-[#C25E00]',
+        Icon: CreditCard,
+      };
     case 'completed':
       return {
         label: 'تکمیل شده',
@@ -73,6 +83,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   initialFilter = 'all',
   onOpenCart,
   onSyncOrderToWp,
+  onPayPendingOrder,
+  onCheckOrderPaymentStatus,
+  onCancelPendingOrder,
   onRefreshOrders,
 }) => {
   const [filter, setFilter] = useState<OrderStatus | 'all'>(initialFilter);
@@ -80,6 +93,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<AppOrder | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
+  const [orderActionFeedback, setOrderActionFeedback] = useState<Record<string, string>>({});
 
   const visibleOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -101,6 +116,45 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       await onSyncOrderToWp(orderId);
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const handlePayNow = async (order: AppOrder) => {
+    setBusyPaymentId(order.id);
+    setOrderActionFeedback((prev) => ({ ...prev, [order.id]: '' }));
+    try {
+      const res = await onPayPendingOrder(order);
+      if (res.message) {
+        setOrderActionFeedback((prev) => ({ ...prev, [order.id]: res.message! }));
+      }
+    } finally {
+      setBusyPaymentId(null);
+    }
+  };
+
+  const handleCheckStatus = async (order: AppOrder) => {
+    setBusyPaymentId(order.id);
+    setOrderActionFeedback((prev) => ({ ...prev, [order.id]: '' }));
+    try {
+      const res = await onCheckOrderPaymentStatus(order);
+      if (res.message) {
+        setOrderActionFeedback((prev) => ({ ...prev, [order.id]: res.message! }));
+      }
+    } finally {
+      setBusyPaymentId(null);
+    }
+  };
+
+  const handleCancelOrder = async (order: AppOrder) => {
+    setBusyPaymentId(order.id);
+    setOrderActionFeedback((prev) => ({ ...prev, [order.id]: '' }));
+    try {
+      const res = await onCancelPendingOrder(order);
+      if (res.message) {
+        setOrderActionFeedback((prev) => ({ ...prev, [order.id]: res.message! }));
+      }
+    } finally {
+      setBusyPaymentId(null);
     }
   };
 
@@ -281,6 +335,43 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </div>
                 )}
 
+                {/* Pending Online Payment Action Strip */}
+                {order.status === 'pending' && order.paymentMethod === 'online' && order.wpSynced && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyPaymentId === order.id}
+                        onClick={() => void handlePayNow(order)}
+                        className="flex-1 min-w-[140px] h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] disabled:opacity-60 transition"
+                      >
+                        {busyPaymentId === order.id ? 'در حال انتقال...' : 'پرداخت آنلاین سفارش'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyPaymentId === order.id}
+                        onClick={() => void handleCheckStatus(order)}
+                        className="h-10 px-3 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold hover:bg-[#E1F1E5] disabled:opacity-60 transition"
+                      >
+                        بررسی وضعیت
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyPaymentId === order.id}
+                        onClick={() => void handleCancelOrder(order)}
+                        className="h-10 px-3 rounded-xl border border-rose-200 text-rose-600 text-xs font-bold hover:bg-rose-50 disabled:opacity-60 transition"
+                      >
+                        لغو
+                      </button>
+                    </div>
+                    {orderActionFeedback[order.id] && (
+                      <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 rounded-xl px-3 py-1.5">
+                        {orderActionFeedback[order.id]}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Zabilo Order Sync Strip */}
                 <div className="flex items-center justify-between text-[11px] bg-[#F7FAF8] rounded-xl px-3 py-1.5">
                   <span className="text-slate-600">
@@ -380,6 +471,38 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   {selectedOrder.paymentMethodTitle}
                 </span>
               </div>
+              {selectedOrder.gatewayTrackingNumber && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">کد رهگیری شاپرک</span>
+                  <span dir="ltr" className="font-mono font-bold text-slate-800">
+                    {selectedOrder.gatewayTrackingNumber}
+                  </span>
+                </div>
+              )}
+              {selectedOrder.gatewayTransId && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">شناسه تراکنش درگاه</span>
+                  <span dir="ltr" className="font-mono font-bold text-slate-800">
+                    {selectedOrder.gatewayTransId}
+                  </span>
+                </div>
+              )}
+              {selectedOrder.gatewayBank && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">بانک صادرکننده</span>
+                  <span className="font-bold text-slate-800">
+                    {selectedOrder.gatewayBank}
+                  </span>
+                </div>
+              )}
+              {selectedOrder.gatewayCardNumber && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">شماره کارت</span>
+                  <span dir="ltr" className="font-mono font-bold text-slate-800">
+                    {selectedOrder.gatewayCardNumber}
+                  </span>
+                </div>
+              )}
               {typeof selectedOrder.walletUsed === 'number' && selectedOrder.walletUsed > 0 && (
                 <div className="flex justify-between text-[#0F7B33]">
                   <span>کسر از کیف پول زبیلو</span>

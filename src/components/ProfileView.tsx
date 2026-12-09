@@ -323,7 +323,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const processingCount = orders.filter((o) => o.status === 'processing').length;
   const shippingCount = orders.filter((o) => o.status === 'shipping').length;
   const completedCount = orders.filter((o) => o.status === 'completed').length;
-  const cancelledOrPending = orders.filter((o) => o.status === 'cancelled').length;
+  const pendingCount = orders.filter((o) => o.status === 'pending').length;
+  const cancelledOrPending =
+    orders.filter((o) => o.status === 'cancelled').length + pendingCount;
 
   return (
     <div className="space-y-4 pb-6">
@@ -473,7 +475,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {
               label: 'لغو / معلق',
               count: cancelledOrPending,
-              filter: 'cancelled' as OrderStatus,
+              filter: (pendingCount > 0 ? 'pending' : 'cancelled') as OrderStatus,
               Icon: Clock,
               bg: 'bg-amber-50 text-amber-600',
             },

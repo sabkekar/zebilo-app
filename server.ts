@@ -597,6 +597,16 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
       ...SEED_REMOTE_CONFIG,
       ...raw,
       pluginDetected: Boolean(raw.pluginDetected ?? true),
+      ...(raw.payment
+        ? {
+            payment: {
+              onlineEnabled: Boolean(raw.payment.onlineEnabled),
+              provider: String(raw.payment.provider || 'aqayepardakht'),
+              title: String(raw.payment.title || 'درگاه پرداخت آنلاین آقای پرداخت'),
+              sandbox: Boolean(raw.payment.sandbox),
+            },
+          }
+        : {}),
       banners:
         Array.isArray(raw.banners) && raw.banners.length > 0
           ? raw.banners
@@ -1317,6 +1327,9 @@ async function startServer() {
               useWallet: Boolean(body.useWallet),
               customerNote: body.customerNote,
               couponCode: body.couponCode,
+              ...(typeof (bodyWithMeta as { paymentReturnUrl?: string }).paymentReturnUrl === 'string'
+                ? { paymentReturnUrl: (bodyWithMeta as { paymentReturnUrl?: string }).paymentReturnUrl }
+                : {}),
               ...(bodyWithMeta.idempotencyKey ? { idempotencyKey: bodyWithMeta.idempotencyKey } : {}),
               items: body.items!.map((it) => ({
                 productId: it.product.wpProductId || it.product.id,
@@ -1330,6 +1343,7 @@ async function startServer() {
               ok?: boolean;
               order?: WooOrderRaw;
               walletBalance?: number;
+              payment?: Record<string, unknown>;
             };
             if (data.ok && data.order) {
               const mapped = mapWooOrderToAppOrder(data.order);
@@ -1356,6 +1370,7 @@ async function startServer() {
                 ...(typeof data.walletBalance === 'number'
                   ? { walletBalance: data.walletBalance }
                   : {}),
+                ...(data.payment ? { payment: data.payment } : {}),
               });
               return;
             }
@@ -1544,7 +1559,7 @@ async function startServer() {
         syncError,
         createdAtLabel: nowFa,
         createdAtIso: new Date().toISOString(),
-        status: 'processing',
+        status: effectivePaymentMethod === 'online' ? 'pending' : 'processing',
         deliveryWindowLabel: `${body.deliverySlot!.dayLabel}، ${body.deliverySlot!.timeLabel}`,
         shippingMethod,
         paymentMethod: effectivePaymentMethod,
@@ -1664,6 +1679,177 @@ async function startServer() {
       ok: false,
       message: 'برای همگام‌سازی سفارش با فروشگاه، لطفاً مجدداً با کد پیامکی وارد شوید.',
     });
+  });
+
+  app.get('/api/store/payment/aqayepardakht/status', async (req, res) => {
+    const session = readVerifiedSession(req);
+    const orderId = Number(req.query.orderId || 0);
+    if (!orderId || orderId <= 0) {
+      res.status(400).json({ ok: false, message: 'شناسه سفارش نامعتبر است.' });
+      return;
+    }
+    if (!session?.wpToken) {
+      res.status(401).json({ ok: false, message: 'احراز هویت الزامی است.' });
+      return;
+    }
+    try {
+      const bridgeRes = await fetch(
+        `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/payment/aqayepardakht/status?orderId=${encodeURIComponent(String(orderId))}`,
+        {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const data = (await bridgeRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        paid?: boolean;
+        cancelled?: boolean;
+        order?: WooOrderRaw;
+        walletBalance?: number;
+        message?: string;
+      };
+      if (bridgeRes.ok && data.ok && data.order) {
+        const mapped = mapWooOrderToAppOrder(data.order);
+        const idx = localOrders.findIndex((o) => o.wpOrderId === mapped.wpOrderId);
+        if (idx !== -1) {
+          localOrders[idx] = mapped;
+        } else {
+          localOrders = [mapped, ...localOrders];
+        }
+        writeJsonSafe(ORDERS_FILE, localOrders);
+        if (typeof data.walletBalance === 'number') {
+          writeSessionCookie(req, res, { ...session, walletBalance: data.walletBalance });
+        }
+        res.json({
+          ok: true,
+          paid: Boolean(data.paid),
+          cancelled: Boolean(data.cancelled),
+          order: mapped,
+          walletBalance: data.walletBalance,
+        });
+        return;
+      }
+      res.status(bridgeRes.status || 400).json({
+        ok: false,
+        message: data.message || 'امکان استعلام وضعیت پرداخت وجود نداشت.',
+      });
+    } catch {
+      res.status(502).json({ ok: false, message: 'خطا در ارتباط با فروشگاه برای استعلام پرداخت.' });
+    }
+  });
+
+  app.post('/api/store/payment/aqayepardakht/retry', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session?.wpToken) {
+      res.status(401).json({ ok: false, message: 'احراز هویت الزامی است.' });
+      return;
+    }
+    const body = (req.body || {}) as { orderId?: number; paymentReturnUrl?: string };
+    try {
+      const bridgeRes = await fetch(
+        `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/payment/aqayepardakht/retry`,
+        {
+          method: 'POST',
+          headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            orderId: body.orderId,
+            paymentReturnUrl: body.paymentReturnUrl || '',
+          }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const data = (await bridgeRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        order?: WooOrderRaw;
+        payment?: Record<string, unknown>;
+        message?: string;
+      };
+      if (bridgeRes.ok && data.ok && data.order && data.payment) {
+        const mapped = mapWooOrderToAppOrder(data.order);
+        const idx = localOrders.findIndex((o) => o.wpOrderId === mapped.wpOrderId);
+        if (idx !== -1) {
+          localOrders[idx] = mapped;
+          writeJsonSafe(ORDERS_FILE, localOrders);
+        }
+        res.json({ ok: true, order: mapped, payment: data.payment });
+        return;
+      }
+      res.status(bridgeRes.status || 400).json({
+        ok: false,
+        message: data.message || 'خطا در ایجاد تراکنش جدید.',
+      });
+    } catch {
+      res.status(502).json({ ok: false, message: 'خطا در ارتباط با سرور پرداخت.' });
+    }
+  });
+
+  app.post('/api/store/orders/:id/cancel-pending', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    const body = (req.body || {}) as { wpOrderId?: number };
+    const matchedLocal = localOrders.find(
+      (o) => o.id === req.params.id || (body.wpOrderId && o.wpOrderId === body.wpOrderId)
+    );
+    const wpId = Number(body.wpOrderId || matchedLocal?.wpOrderId || req.params.id || 0);
+
+    if (session?.wpToken && wpId > 0) {
+      try {
+        const bridgeRes = await fetch(
+          `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/orders/${encodeURIComponent(String(wpId))}/cancel-pending`,
+          {
+            method: 'POST',
+            headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        const data = (await bridgeRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          order?: WooOrderRaw;
+          walletBalance?: number;
+          message?: string;
+        };
+        if (bridgeRes.ok && data.ok && data.order) {
+          const mapped = mapWooOrderToAppOrder(data.order);
+          const idx = localOrders.findIndex(
+            (o) => o.wpOrderId === mapped.wpOrderId || o.id === req.params.id
+          );
+          if (idx !== -1) {
+            localOrders[idx] = mapped;
+            writeJsonSafe(ORDERS_FILE, localOrders);
+          }
+          if (typeof data.walletBalance === 'number') {
+            writeSessionCookie(req, res, { ...session, walletBalance: data.walletBalance });
+          }
+          res.json({ ok: true, order: mapped, walletBalance: data.walletBalance });
+          return;
+        }
+        res.status(bridgeRes.status || 400).json({
+          ok: false,
+          message: data.message || 'امکان لغو سفارش وجود نداشت.',
+        });
+        return;
+      } catch {
+        res.status(502).json({ ok: false, message: 'خطا در لغو سفارش.' });
+        return;
+      }
+    }
+
+    if (matchedLocal && matchedLocal.status === 'pending' && (!session?.phone || matchedLocal.customerPhone === session.phone)) {
+      const updated: AppOrder = { ...matchedLocal, status: 'cancelled' };
+      localOrders = localOrders.map((o) => (o.id === matchedLocal.id ? updated : o));
+      writeJsonSafe(ORDERS_FILE, localOrders);
+      res.json({ ok: true, order: updated });
+      return;
+    }
+
+    res.status(404).json({ ok: false, message: 'سفارش در انتظار پرداخت یافت نشد.' });
   });
 
   app.post('/api/store/coupons/validate', async (req, res) => {

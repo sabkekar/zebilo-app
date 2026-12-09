@@ -74,6 +74,14 @@ if (!manifest.includes('ZABILO_OPEN_CONTENT')) {
   manifestUpdated = true;
 }
 
+if (!manifest.includes('android:scheme="zebilo"')) {
+  manifest = manifest.replace(
+    '</activity>',
+    `            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="zebilo" android:host="payment-result" />\n            </intent-filter>\n        </activity>`
+  );
+  manifestUpdated = true;
+}
+
 if (manifestUpdated) {
   fs.writeFileSync(manifestPath, manifest, 'utf-8');
   console.log('Updated AndroidManifest.xml with SMS, location, POST_NOTIFICATIONS, and FCM channel/click_action.');
@@ -343,6 +351,7 @@ public class MainActivity extends BridgeActivity {
     private boolean directReceiverRegistered = false;
     private boolean consentReceiverRegistered = false;
     private String pendingPushLaunchJson = "";
+    private String pendingPaymentReturnJson = "";
     private final AtomicBoolean apkDownloadCancelled = new AtomicBoolean(false);
     private File pendingInstallApkFile = null;
 
@@ -402,6 +411,7 @@ public class MainActivity extends BridgeActivity {
 
         ensurePushNotificationChannel();
         capturePushIntent(getIntent(), false);
+        capturePaymentReturnIntent(getIntent(), false);
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeBridge(), "ZabiloNativeSms");
@@ -440,6 +450,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         capturePushIntent(intent, true);
+        capturePaymentReturnIntent(intent, true);
     }
 
     @Override
@@ -502,6 +513,35 @@ public class MainActivity extends BridgeActivity {
             }
         } catch (Exception ignored) {
             // Ignore malformed intent extras
+        }
+    }
+
+    private void capturePaymentReturnIntent(Intent intent, boolean dispatchImmediately) {
+        if (intent == null || intent.getData() == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        if (!"zebilo".equalsIgnoreCase(data.getScheme()) || !"payment-result".equalsIgnoreCase(data.getHost())) {
+            return;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            String status = data.getQueryParameter("status");
+            String oid = data.getQueryParameter("oid");
+            String tracking = data.getQueryParameter("tracking");
+            if (status != null) payload.put("status", status);
+            if (oid != null) payload.put("oid", oid);
+            if (tracking != null) payload.put("tracking", tracking);
+            String json = payload.toString();
+            pendingPaymentReturnJson = json;
+            if (dispatchImmediately && this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                String js = "window.dispatchEvent(new CustomEvent('zabilo-payment-return',{detail:"
+                    + json
+                    + "}));";
+                webView.post(() -> webView.evaluateJavascript(js, null));
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed payment return URI
         }
     }
 
@@ -825,6 +865,13 @@ public class MainActivity extends BridgeActivity {
         public String consumePendingPushLaunch() {
             String copy = pendingPushLaunchJson != null ? pendingPushLaunchJson : "";
             pendingPushLaunchJson = "";
+            return copy;
+        }
+
+        @JavascriptInterface
+        public String consumePendingPaymentReturn() {
+            String copy = pendingPaymentReturnJson != null ? pendingPaymentReturnJson : "";
+            pendingPaymentReturnJson = "";
             return copy;
         }
 
