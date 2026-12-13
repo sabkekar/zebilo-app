@@ -36,6 +36,7 @@ interface OrdersViewProps {
 const FILTER_TABS: Array<{ id: OrderStatus | 'all'; label: string }> = [
   { id: 'all', label: 'همه سفارش‌ها' },
   { id: 'pending', label: 'در انتظار پرداخت' },
+  { id: 'on_hold', label: 'در انتظار بررسی' },
   { id: 'processing', label: 'در حال پردازش' },
   { id: 'shipping', label: 'در حال ارسال' },
   { id: 'completed', label: 'تکمیل شده' },
@@ -49,6 +50,12 @@ function getStatusBadge(status: OrderStatus) {
         label: 'در انتظار پرداخت',
         cls: 'bg-[#FFF3E6] text-[#C25E00]',
         Icon: CreditCard,
+      };
+    case 'on_hold':
+      return {
+        label: 'در انتظار بررسی',
+        cls: 'bg-slate-100 text-slate-700',
+        Icon: Clock,
       };
     case 'completed':
       return {
@@ -322,16 +329,37 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
                 {/* Footer row: Delivery time + Payment */}
                 {order.status !== 'cancelled' && (
-                  <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                    <div className="inline-flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-[#0F7B33]" />
-                      <span>زمان تحویل: {order.deliveryWindowLabel}</span>
+                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#0F7B33]" />
+                        <span>
+                          تحویل:{' '}
+                          {order.deliveryDateLabel && !order.deliveryWindowLabel.includes(order.deliveryDateLabel)
+                            ? `${order.deliveryDateLabel} · ${order.deliveryWindowLabel}`
+                            : order.deliveryWindowLabel}
+                        </span>
+                      </div>
+
+                      <div className="inline-flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-[#0F7B33]" />
+                        <span>{order.paymentMethodTitle}</span>
+                      </div>
                     </div>
 
-                    <div className="inline-flex items-center gap-1.5">
-                      <CreditCard className="w-3.5 h-3.5 text-[#0F7B33]" />
-                      <span>{order.paymentMethodTitle}</span>
-                    </div>
+                    {order.deliveryCode && order.status !== 'completed' && (
+                      <div className="flex items-center justify-between bg-[#EBF7EE] border border-[#CBE5D2] rounded-xl px-3 py-1.5 text-[11px]">
+                        <span className="font-bold text-[#114222]">
+                          کد تحویل بسته به پیک:
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="font-mono font-black text-sm text-[#0F7B33] tracking-widest bg-white px-2 py-0.5 rounded-lg border border-[#CBE5D2]"
+                        >
+                          {toPersianDigits(order.deliveryCode)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -463,6 +491,37 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     <MapPin className="w-3.5 h-3.5" />
                     <span>مشاهده لوکیشن تحویل</span>
                   </a>
+                </div>
+              )}
+              {(selectedOrder.deliveryDateLabel || selectedOrder.deliveryDateJalali) && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">تاریخ تحویل (شمسی)</span>
+                  <span className="font-bold text-slate-800 tabular-nums">
+                    {selectedOrder.deliveryDateLabel ||
+                      toPersianDigits(selectedOrder.deliveryDateJalali || '')}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-500">بازه زمانی تحویل</span>
+                <span className="font-bold text-slate-800">
+                  {selectedOrder.deliveryWindowLabel}
+                </span>
+              </div>
+              {selectedOrder.deliveryCode && selectedOrder.status !== 'cancelled' && (
+                <div className="flex items-center justify-between bg-[#E9F5EC] border border-[#CBE5D2] rounded-xl px-3 py-2 my-1">
+                  <div>
+                    <span className="font-extrabold text-[#0F7B33] block">کد تحویل ۴ رقمی</span>
+                    <span className="text-[10px] text-slate-600">
+                      هنگام تحویل سفارش به پیک ارائه دهید
+                    </span>
+                  </div>
+                  <span
+                    dir="ltr"
+                    className="font-mono text-base font-black text-[#0F7B33] tracking-widest bg-white px-2.5 py-1 rounded-lg border border-[#CBE5D2]"
+                  >
+                    {toPersianDigits(selectedOrder.deliveryCode)}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between">

@@ -73,6 +73,7 @@ interface ProfileViewProps {
   onToggleFavorite: (productId: number) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
   onAddAddress?: (addr: DeliveryAddress) => void;
+  onUpdateAddress?: (addr: DeliveryAddress) => void;
   onDeleteAddress?: (addressId: string) => void;
   onSetDefaultAddress?: (addressId: string) => void;
   onWalletBalanceSync?: (balance: number) => void;
@@ -137,7 +138,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   supportPhone,
   unreadNotificationsCount = 0,
   walletOpenSignal = 0,
-  installedAppVersion = '2.0.0',
+  installedAppVersion = '2.1.0',
   availableUpdateVersion,
   isCheckingUpdate = false,
   updateCheckFeedback,
@@ -149,6 +150,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onToggleFavorite,
   onUpdateCartQty,
   onAddAddress,
+  onUpdateAddress,
   onDeleteAddress,
   onSetDefaultAddress,
   onWalletBalanceSync,
@@ -166,6 +168,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     null
   );
   const [newAddrError, setNewAddrError] = useState('');
+  const [editingLocationAddr, setEditingLocationAddr] = useState<DeliveryAddress | null>(null);
+  const [editingCoords, setEditingCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [editingCoordsError, setEditingCoordsError] = useState('');
 
   const [favoritesModalOpen, setFavoritesModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
@@ -210,6 +215,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         setFavoritesModalOpen(false);
         return;
       }
+      if (editingLocationAddr) {
+        ev.preventDefault();
+        setEditingLocationAddr(null);
+        return;
+      }
       if (addAddressFormOpen) {
         ev.preventDefault();
         setAddAddressFormOpen(false);
@@ -231,6 +241,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     addAddressFormOpen,
     addressesModalOpen,
     editProfileOpen,
+    editingLocationAddr,
     favoritesModalOpen,
     infoModal,
     inviteWalletModal.open,
@@ -300,15 +311,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setNewAddrError('لطفاً نشانی پستی یا آدرس دقیق تحویل را وارد کنید.');
       return;
     }
+    if (!isValidCoordinatePair(newAddrCoords?.lat, newAddrCoords?.lng)) {
+      setNewAddrError('لطفاً موقعیت دقیق آدرس را روی نقشه انتخاب کنید.');
+      return;
+    }
     const addr: DeliveryAddress = {
       id: `addr-${Date.now()}`,
       label: newAddrLabel.trim() || 'آدرس من',
       addressLine: newAddrLine.trim(),
       city: newAddrCity.trim() || 'ایران',
       isDefault: addresses.length === 0,
-      ...(newAddrCoords
-        ? { lat: newAddrCoords.lat, lng: newAddrCoords.lng }
-        : {}),
+      lat: newAddrCoords!.lat,
+      lng: newAddrCoords!.lng,
     };
     onAddAddress?.(addr);
     setNewAddrLabel('');
@@ -319,13 +333,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setAddAddressFormOpen(false);
   };
 
+  const handleSaveEditedAddressCoords = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLocationAddr) return;
+    if (!isValidCoordinatePair(editingCoords?.lat, editingCoords?.lng)) {
+      setEditingCoordsError('لطفاً نقطه تحویل را روی نقشه مشخص کنید.');
+      return;
+    }
+    onUpdateAddress?.({
+      ...editingLocationAddr,
+      lat: editingCoords!.lat,
+      lng: editingCoords!.lng,
+    });
+    setEditingLocationAddr(null);
+    setEditingCoords(null);
+    setEditingCoordsError('');
+  };
+
   const firstName = userName.trim().split(/\s+/)[0] || 'کاربر زبیلو';
   const processingCount = orders.filter((o) => o.status === 'processing').length;
   const shippingCount = orders.filter((o) => o.status === 'shipping').length;
   const completedCount = orders.filter((o) => o.status === 'completed').length;
   const pendingCount = orders.filter((o) => o.status === 'pending').length;
+  const onHoldCount = orders.filter((o) => o.status === 'on_hold').length;
   const cancelledOrPending =
-    orders.filter((o) => o.status === 'cancelled').length + pendingCount;
+    orders.filter((o) => o.status === 'cancelled').length + pendingCount + onHoldCount;
 
   return (
     <div className="space-y-4 pb-6">
@@ -475,7 +507,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {
               label: 'لغو / معلق',
               count: cancelledOrPending,
-              filter: (pendingCount > 0 ? 'pending' : 'cancelled') as OrderStatus,
+              filter: (pendingCount > 0 ? 'pending' : onHoldCount > 0 ? 'on_hold' : 'cancelled') as OrderStatus,
               Icon: Clock,
               bg: 'bg-amber-50 text-amber-600',
             },
@@ -888,14 +920,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-sm font-extrabold text-slate-900">
-                              {addr.label}
+                              {addr.label?.trim() || 'آدرس ذخیره‌شده'}
                             </span>
                             {addr.isDefault && (
                               <span className="px-2 py-0.5 rounded-lg bg-[#0F7B33] text-white text-[10px] font-bold">
                                 آدرس پیش‌فرض
                               </span>
                             )}
-                            {hasMapCoords && (
+                            {hasMapCoords ? (
                               <a
                                 href={buildCourierMapUrl(addr.lat!, addr.lng!)}
                                 target="_blank"
@@ -905,6 +937,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                                 <MapPin className="w-3 h-3" />
                                 <span>موقعیت نقشه</span>
                               </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-lg">
+                                <MapPin className="w-3 h-3" />
+                                <span>بدون لوکیشن نقشه</span>
+                              </span>
                             )}
                           </div>
                           <p className="text-xs text-slate-600 leading-5">
@@ -916,7 +953,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {onDeleteAddress && (
                           <button
                             type="button"
-                            aria-label={`حذف آدرس ${addr.label}`}
+                            aria-label={`حذف آدرس ${addr.label?.trim() || 'ذخیره‌شده'}`}
                             onClick={() => onDeleteAddress(addr.id)}
                             className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center shrink-0 transition"
                           >
@@ -925,19 +962,78 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         )}
                       </div>
 
-                      {!addr.isDefault && onSetDefaultAddress && (
-                        <button
-                          type="button"
-                          onClick={() => onSetDefaultAddress(addr.id)}
-                          className="text-[11px] font-bold text-[#0F7B33] hover:underline"
-                        >
-                          تنظیم به عنوان آدرس پیش‌فرض
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {!addr.isDefault && onSetDefaultAddress ? (
+                          <button
+                            type="button"
+                            onClick={() => onSetDefaultAddress(addr.id)}
+                            className="text-[11px] font-bold text-[#0F7B33] hover:underline"
+                          >
+                            تنظیم به عنوان آدرس پیش‌فرض
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        {!hasMapCoords && onUpdateAddress && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLocationAddr(addr);
+                              setEditingCoords(null);
+                              setEditingCoordsError('');
+                            }}
+                            className="px-2.5 py-1 rounded-xl bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 transition"
+                          >
+                            ثبت موقعیت نقشه
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
+            )}
+
+            {editingLocationAddr && (
+              <form
+                onSubmit={handleSaveEditedAddressCoords}
+                className="rounded-2xl border border-amber-300 bg-amber-50/40 p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-900">
+                    تکمیل لوکیشن برای «{editingLocationAddr.label}»
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingLocationAddr(null)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+                  >
+                    انصراف
+                  </button>
+                </div>
+
+                <AddressMapPicker
+                  lat={editingCoords?.lat}
+                  lng={editingCoords?.lng}
+                  onChangeLocation={(coords) => {
+                    setEditingCoords(coords);
+                    setEditingCoordsError('');
+                  }}
+                />
+
+                {editingCoordsError && (
+                  <p role="alert" className="text-xs text-rose-600 font-semibold">
+                    {editingCoordsError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full h-10 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
+                >
+                  ذخیره موقعیت روی نقشه
+                </button>
+              </form>
             )}
 
             <button

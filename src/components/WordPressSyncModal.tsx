@@ -189,12 +189,16 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
         {/* Companion Plugin Download */}
         <div className="rounded-2xl bg-[#F7FAF8] border border-slate-200/80 p-3.5 space-y-2.5 text-xs text-slate-600 leading-5">
           <p className="font-bold text-slate-900">
-            افزونه اختصاصی وردپرس زبیلو (نسخه ۱.۲.۰ - بدون نیاز به کلید API ووکامرس):
+            افزونه اختصاصی وردپرس زبیلو (نسخه ۲.۰.۰ - با زمان‌بندی شمسی و ماژول پیک):
           </p>
           <p>
             با نصب و فعال‌سازی فایل{' '}
             <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
               zabilo-wp-bridge.php
+            </code>{' '}
+            به‌همراه ماژول{' '}
+            <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
+              includes/courier.php
             </code>{' '}
             در پوشه{' '}
             <code
@@ -203,7 +207,7 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
             >
               wp-content/plugins/zabilo-wp-bridge/
             </code>{' '}
-            تمام امکانات شامل کاتالوگ محصولات، کد تخفیف، ثبت و پیگیری سفارش با توکن پیامکی، بنرها، قوانین ارسال و فراز اس‌ام‌اس به‌صورت خودکار و ایمن فعال می‌شوند.
+            تمام امکانات شامل کاتالوگ محصولات، بازه‌های زمانی شمسی با ظرفیت هر بازه، کد تحویل ۴ رقمی، نقش پیک و API اختصاصی پیک فعال می‌شوند.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">

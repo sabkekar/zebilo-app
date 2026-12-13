@@ -12,7 +12,9 @@ import {
   buildWooOrderPayload,
   calculateCartSummary,
   computeWalletSplit,
+  generateFourDigitDeliveryCode,
   getPaymentMethodTitle,
+  getTehranClockParts,
   isValidCoordinatePair,
   isValidWooCategory,
   mapWooCategoryToAppCategory,
@@ -1069,7 +1071,7 @@ async function startServer() {
           productCount,
           message: `فروشگاه متصل است (${toPersianDigits(
             productCount
-          )} محصول). فایل افزونه نسخه ۱.۷.۰ آماده دریافت و بروزرسانی است.`,
+          )} محصول). فایل افزونه نسخه ۲.۰.۰ آماده دریافت و بروزرسانی است.`,
         });
         return;
       }
@@ -1430,6 +1432,92 @@ async function startServer() {
 
       const remoteDelivery = await fetchRemoteConfigFromWp();
       const shippingMethod: ShippingMethodId = body.shippingMethod || 'standard';
+      const configuredSlot = remoteDelivery.delivery.slots.find(
+        (s) => s.id === body.deliverySlot?.id
+      );
+      const isSameDaySlot = (configuredSlot?.isSameDay ?? body.deliverySlot?.isSameDay) !== false;
+      const tehranDateInfo = getTehranClockParts(undefined, isSameDaySlot ? 0 : 1);
+      const targetDeliveryDate =
+        body.deliverySlot!.deliveryDate || configuredSlot?.deliveryDate || tehranDateInfo.ymd;
+      const targetDeliveryJalali =
+        body.deliverySlot!.deliveryDateJalali ||
+        configuredSlot?.deliveryDateJalali ||
+        tehranDateInfo.jalaliYmd;
+      const targetDeliveryJalaliLabel =
+        body.deliverySlot!.deliveryDateLabel ||
+        configuredSlot?.deliveryDateLabel ||
+        tehranDateInfo.jalaliLabel;
+
+      if (configuredSlot) {
+        if (
+          configuredSlot.allowedShippingMethods &&
+          configuredSlot.allowedShippingMethods.length > 0 &&
+          !configuredSlot.allowedShippingMethods.includes(shippingMethod)
+        ) {
+          recentOrderTimestampByKey.delete(lockPhone);
+          res.status(400).json({
+            ok: false,
+            message: 'بازه زمانی انتخاب‌شده با روش ارسال سازگار نیست.',
+          });
+          return;
+        }
+        const currentHour =
+          remoteDelivery.delivery.serverHourTehran ?? getTehranClockParts().hour;
+        const cutoffHour = remoteDelivery.delivery.sameDayCutoffHour ?? 20;
+        if (isSameDaySlot) {
+          if (currentHour >= cutoffHour) {
+            recentOrderTimestampByKey.delete(lockPhone);
+            res.status(400).json({
+              ok: false,
+              message: 'مهلت ارسال امروز به پایان رسیده است.',
+            });
+            return;
+          }
+          if (
+            !configuredSlot.isExpress &&
+            typeof configuredSlot.startHour === 'number' &&
+            configuredSlot.startHour > 0 &&
+            currentHour >= configuredSlot.startHour
+          ) {
+            recentOrderTimestampByKey.delete(lockPhone);
+            res.status(400).json({
+              ok: false,
+              message: 'زمان انتخاب این بازه گذشته است.',
+            });
+            return;
+          }
+          if (
+            configuredSlot.isExpress &&
+            typeof configuredSlot.endHour === 'number' &&
+            configuredSlot.endHour > 0 &&
+            currentHour >= configuredSlot.endHour
+          ) {
+            recentOrderTimestampByKey.delete(lockPhone);
+            res.status(400).json({
+              ok: false,
+              message: 'بازه ارسال سریع برای امروز به پایان رسیده است.',
+            });
+            return;
+          }
+        }
+        if (typeof configuredSlot.maxOrders === 'number' && configuredSlot.maxOrders > 0) {
+          const bookedInSlot = localOrders.filter(
+            (o) =>
+              o.status !== 'cancelled' &&
+              o.deliverySlotId === configuredSlot.id &&
+              (!o.deliveryDate || o.deliveryDate === targetDeliveryDate)
+          ).length;
+          if (bookedInSlot >= configuredSlot.maxOrders) {
+            recentOrderTimestampByKey.delete(lockPhone);
+            res.status(409).json({
+              ok: false,
+              message: 'ظرفیت پذیرش این بازه زمانی تکمیل شده است. لطفاً بازه دیگری انتخاب کنید.',
+            });
+            return;
+          }
+        }
+      }
+
       const expressExtraFee =
         shippingMethod === 'express' ? remoteDelivery.delivery.expressDeliveryFee : 0;
       const summary = calculateCartSummary(
@@ -1551,6 +1639,9 @@ async function startServer() {
       }
 
       const hasValidCoords = isValidCoordinatePair(body.address!.lat, body.address!.lng);
+      const deliveryWindowLabel = targetDeliveryJalaliLabel
+        ? `${body.deliverySlot!.dayLabel} · ${targetDeliveryJalaliLabel} (${body.deliverySlot!.timeLabel})`
+        : `${body.deliverySlot!.dayLabel}، ${body.deliverySlot!.timeLabel}`;
       const createdOrder: AppOrder = {
         id: `ord-${nextNumber}-${Date.now()}`,
         orderNumber: nextNumber,
@@ -1560,7 +1651,12 @@ async function startServer() {
         createdAtLabel: nowFa,
         createdAtIso: new Date().toISOString(),
         status: effectivePaymentMethod === 'online' ? 'pending' : 'processing',
-        deliveryWindowLabel: `${body.deliverySlot!.dayLabel}، ${body.deliverySlot!.timeLabel}`,
+        deliveryWindowLabel,
+        deliverySlotId: configuredSlot?.id || body.deliverySlot!.id,
+        deliveryDate: targetDeliveryDate,
+        deliveryDateJalali: targetDeliveryJalali,
+        deliveryDateLabel: targetDeliveryJalaliLabel,
+        deliveryCode: generateFourDigitDeliveryCode(),
         shippingMethod,
         paymentMethod: effectivePaymentMethod,
         paymentMethodTitle: effectivePaymentTitle,
@@ -1639,9 +1735,12 @@ async function startServer() {
                 : {}),
             },
             deliverySlot: {
-              id: 'sync',
+              id: order.deliverySlotId || 'sync',
               dayLabel: order.deliveryWindowLabel,
               timeLabel: '',
+              ...(order.deliveryDate ? { deliveryDate: order.deliveryDate } : {}),
+              ...(order.deliveryDateJalali ? { deliveryDateJalali: order.deliveryDateJalali } : {}),
+              ...(order.deliveryDateLabel ? { deliveryDateLabel: order.deliveryDateLabel } : {}),
             },
             shippingMethod: order.shippingMethod || 'standard',
             paymentMethod: order.paymentMethod,

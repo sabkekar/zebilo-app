@@ -947,6 +947,14 @@ export default function App() {
     });
   };
 
+  const handleUpdateAddress = (updated: DeliveryAddress) => {
+    setAddresses((prev) => {
+      const next = prev.map((a) => (a.id === updated.id ? { ...a, ...updated } : a));
+      void saveCustomerAddresses(next);
+      return next;
+    });
+  };
+
   const handleWalletBalanceSync = useCallback((bal: number) => {
     setWalletBalance(bal);
     if (typeof window !== 'undefined') {
@@ -1401,6 +1409,7 @@ export default function App() {
             }}
             onApplyCoupon={setAppliedCoupon}
             onAddAddress={handleAddAddress}
+            onUpdateAddress={handleUpdateAddress}
             onOrderCreated={(order, newWalletBalance) => {
               setOrders((prev) => [order, ...prev]);
               if (typeof newWalletBalance === 'number') {
@@ -1481,6 +1490,7 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onUpdateCartQty={handleUpdateCartQty}
             onAddAddress={handleAddAddress}
+            onUpdateAddress={handleUpdateAddress}
             onDeleteAddress={(addrId) => {
               setAddresses((prev) => {
                 const next = prev.filter((a) => a.id !== addrId);

@@ -4,7 +4,9 @@ import {
   buildInviteMessage,
   calculateCartSummary,
   computeWalletSplit,
+  generateFourDigitDeliveryCode,
   getPaymentMethodTitle,
+  getTehranClockParts,
   isValidCoordinatePair,
   isValidWooCategory,
   mapWooCategoryToAppCategory,
@@ -1295,6 +1297,18 @@ export async function createStoreOrder(
 
   const hasValidCoords = isValidCoordinatePair(payload.address.lat, payload.address.lng);
   const now = new Date();
+  const tehranDateInfo = getTehranClockParts(
+    now,
+    payload.deliverySlot.isSameDay === false ? 1 : 0
+  );
+  const resolvedDeliveryDate = payload.deliverySlot.deliveryDate || tehranDateInfo.ymd;
+  const resolvedJalaliYmd =
+    payload.deliverySlot.deliveryDateJalali || tehranDateInfo.jalaliYmd;
+  const resolvedJalaliLabel =
+    payload.deliverySlot.deliveryDateLabel || tehranDateInfo.jalaliLabel;
+  const resolvedWindowLabel = resolvedJalaliLabel
+    ? `${payload.deliverySlot.dayLabel} · ${resolvedJalaliLabel} (${payload.deliverySlot.timeLabel})`
+    : `${payload.deliverySlot.dayLabel} (${payload.deliverySlot.timeLabel})`;
   const orderIdNum = Math.floor(4280 + Math.random() * 5000);
   const newOrder: AppOrder = {
     id: `ord-${Date.now()}`,
@@ -1303,7 +1317,12 @@ export async function createStoreOrder(
     createdAtLabel: 'هم‌اکنون',
     createdAtIso: now.toISOString(),
     status: offlineEffectiveMethod === 'online' ? 'pending' : 'processing',
-    deliveryWindowLabel: `${payload.deliverySlot.dayLabel} (${payload.deliverySlot.timeLabel})`,
+    deliveryWindowLabel: resolvedWindowLabel,
+    deliverySlotId: payload.deliverySlot.id,
+    deliveryDate: resolvedDeliveryDate,
+    deliveryDateJalali: resolvedJalaliYmd,
+    deliveryDateLabel: resolvedJalaliLabel,
+    deliveryCode: generateFourDigitDeliveryCode(),
     shippingMethod,
     paymentMethod: offlineEffectiveMethod,
     paymentMethodTitle: offlinePaymentTitle,
@@ -1503,9 +1522,12 @@ export async function syncOrderToWp(
             : {}),
         },
         deliverySlot: {
-          id: 'sync',
+          id: order.deliverySlotId || 'sync',
           dayLabel: order.deliveryWindowLabel,
           timeLabel: '',
+          ...(order.deliveryDate ? { deliveryDate: order.deliveryDate } : {}),
+          ...(order.deliveryDateJalali ? { deliveryDateJalali: order.deliveryDateJalali } : {}),
+          ...(order.deliveryDateLabel ? { deliveryDateLabel: order.deliveryDateLabel } : {}),
         },
         shippingMethod: order.shippingMethod || 'standard',
         paymentMethod: order.paymentMethod,

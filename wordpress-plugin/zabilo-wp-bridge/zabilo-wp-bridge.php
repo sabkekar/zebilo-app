@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 1.9.0
+ * Version: 2.0.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -43,11 +43,11 @@ function zabilo_default_settings() {
     'cold_chain_categories'    => '',
     'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
-    'app_latest_version'       => '2.0.0',
+    'app_latest_version'       => '2.1.0',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
-    'app_release_notes'        => 'بهبود سرعت، رفع خطاها و پشتیبانی از بروزرسانی درون‌برنامه‌ای',
+    'app_release_notes'        => 'پشتیبانی از تاریخ شمسی تحویل سفارش، کد تحویل ۴ رقمی و بهبود ارسال',
     'app_apk_url'              => '',
     'banners' => array(
       array(
@@ -68,6 +68,9 @@ function zabilo_default_settings() {
         'id'                     => 'express-2h',
         'dayLabel'               => 'ارسال سریع',
         'timeLabel'              => 'تا ۲ ساعت',
+        'startHour'              => 0,
+        'endHour'                => 21,
+        'maxOrders'              => 8,
         'isExpress'              => true,
         'isSameDay'              => true,
         'allowedShippingMethods' => array('express', 'cold_chain'),
@@ -77,6 +80,9 @@ function zabilo_default_settings() {
         'id'                     => 'today-eve',
         'dayLabel'               => 'امروز',
         'timeLabel'              => '۱۸:۰۰ - ۲۰:۰۰',
+        'startHour'              => 18,
+        'endHour'                => 20,
+        'maxOrders'              => 5,
         'isExpress'              => false,
         'isSameDay'              => true,
         'allowedShippingMethods' => array('standard', 'cold_chain'),
@@ -86,6 +92,9 @@ function zabilo_default_settings() {
         'id'                     => 'today-late',
         'dayLabel'               => 'امروز',
         'timeLabel'              => '۲۰:۰۰ - ۲۲:۰۰',
+        'startHour'              => 20,
+        'endHour'                => 22,
+        'maxOrders'              => 5,
         'isExpress'              => false,
         'isSameDay'              => true,
         'allowedShippingMethods' => array('standard', 'cold_chain'),
@@ -95,6 +104,9 @@ function zabilo_default_settings() {
         'id'                     => 'tomorrow-am',
         'dayLabel'               => 'فردا',
         'timeLabel'              => '۱۰:۰۰ - ۱۲:۰۰',
+        'startHour'              => 10,
+        'endHour'                => 12,
+        'maxOrders'              => 5,
         'isExpress'              => false,
         'isSameDay'              => false,
         'allowedShippingMethods' => array('standard', 'cold_chain'),
@@ -104,12 +116,54 @@ function zabilo_default_settings() {
   );
 }
 
+function zabilo_normalize_slot_config($slot, $idx = 0) {
+  $defaults_by_id = array(
+    'express-2h'  => array('startHour' => 0, 'endHour' => 21, 'maxOrders' => 8),
+    'today-eve'   => array('startHour' => 18, 'endHour' => 20, 'maxOrders' => 5),
+    'today-late'  => array('startHour' => 20, 'endHour' => 22, 'maxOrders' => 5),
+    'tomorrow-am' => array('startHour' => 10, 'endHour' => 12, 'maxOrders' => 5),
+  );
+  $id = sanitize_key((string) ($slot['id'] ?? ('slot-' . ($idx + 1))));
+  $fallback = $defaults_by_id[$id] ?? array('startHour' => 0, 'endHour' => 23, 'maxOrders' => 5);
+  $start_hour = isset($slot['startHour']) ? min(23, max(0, (int) $slot['startHour'])) : $fallback['startHour'];
+  $end_hour = isset($slot['endHour']) ? min(24, max(1, (int) $slot['endHour'])) : $fallback['endHour'];
+  if ($end_hour <= $start_hour) {
+    $end_hour = min(24, $start_hour + 2);
+  }
+  $max_orders = isset($slot['maxOrders']) ? max(0, (int) $slot['maxOrders']) : $fallback['maxOrders'];
+
+  return array(
+    'id'                     => $id !== '' ? $id : ('slot-' . ($idx + 1)),
+    'dayLabel'               => sanitize_text_field((string) ($slot['dayLabel'] ?? '')),
+    'timeLabel'              => sanitize_text_field((string) ($slot['timeLabel'] ?? '')),
+    'startHour'              => $start_hour,
+    'endHour'                => $end_hour,
+    'maxOrders'              => $max_orders,
+    'isExpress'              => !empty($slot['isExpress']),
+    'isSameDay'              => !empty($slot['isSameDay']),
+    'allowedShippingMethods' => !empty($slot['allowedShippingMethods']) && is_array($slot['allowedShippingMethods'])
+      ? array_values($slot['allowedShippingMethods'])
+      : array('standard'),
+    'extraFee'               => max(0, (int) ($slot['extraFee'] ?? 0)),
+  );
+}
+
 function zabilo_get_settings() {
   $saved = get_option(ZABILO_BRIDGE_OPTION, array());
   if (!is_array($saved)) {
     $saved = array();
   }
-  return wp_parse_args($saved, zabilo_default_settings());
+  $merged = wp_parse_args($saved, zabilo_default_settings());
+  $raw_slots = isset($merged['slots']) && is_array($merged['slots']) ? $merged['slots'] : zabilo_default_settings()['slots'];
+  $normalized_slots = array();
+  foreach (array_values($raw_slots) as $idx => $sl) {
+    if (!is_array($sl)) {
+      continue;
+    }
+    $normalized_slots[] = zabilo_normalize_slot_config($sl, $idx);
+  }
+  $merged['slots'] = $normalized_slots;
+  return $merged;
 }
 
 function zabilo_get_signing_secret() {
@@ -690,8 +744,177 @@ function zabilo_ensure_wallet_tables($force = false) {
   $verified = true;
 }
 
-register_activation_hook(__FILE__, 'zabilo_ensure_wallet_tables');
+if (file_exists(__DIR__ . '/includes/courier.php')) {
+  require_once __DIR__ . '/includes/courier.php';
+}
+
+function zabilo_activate_bridge_plugin() {
+  zabilo_ensure_wallet_tables(true);
+  if (function_exists('zabilo_register_courier_role')) {
+    zabilo_register_courier_role();
+  }
+  if (function_exists('zabilo_ensure_courier_table')) {
+    zabilo_ensure_courier_table(true);
+  }
+}
+
+register_activation_hook(__FILE__, 'zabilo_activate_bridge_plugin');
 add_action('plugins_loaded', 'zabilo_ensure_wallet_tables', 5);
+if (function_exists('zabilo_ensure_courier_table')) {
+  add_action('plugins_loaded', 'zabilo_ensure_courier_table', 6);
+}
+
+function zabilo_register_out_for_delivery_status() {
+  register_post_status('wc-out-for-delivery', array(
+    'label'                     => 'در حال ارسال',
+    'public'                    => true,
+    'exclude_from_search'       => false,
+    'show_in_admin_all_list'    => true,
+    'show_in_admin_status_list' => true,
+    'label_count'               => _n_noop('در حال ارسال <span class="count">(%s)</span>', 'در حال ارسال <span class="count">(%s)</span>'),
+  ));
+}
+add_action('init', 'zabilo_register_out_for_delivery_status', 9);
+
+function zabilo_add_out_for_delivery_to_wc_statuses($order_statuses) {
+  $updated = array();
+  foreach ((array) $order_statuses as $key => $label) {
+    $updated[$key] = $label;
+    if ($key === 'wc-processing') {
+      $updated['wc-out-for-delivery'] = 'در حال ارسال';
+    }
+  }
+  if (!isset($updated['wc-out-for-delivery'])) {
+    $updated['wc-out-for-delivery'] = 'در حال ارسال';
+  }
+  return $updated;
+}
+add_filter('wc_order_statuses', 'zabilo_add_out_for_delivery_to_wc_statuses');
+
+add_filter('woocommerce_reports_order_statuses', function ($statuses) {
+  if (is_array($statuses) && !in_array('out-for-delivery', $statuses, true)) {
+    $statuses[] = 'out-for-delivery';
+  }
+  return $statuses;
+});
+
+add_filter('woocommerce_order_is_paid_statuses', function ($statuses) {
+  if (is_array($statuses) && !in_array('out-for-delivery', $statuses, true)) {
+    $statuses[] = 'out-for-delivery';
+  }
+  return $statuses;
+});
+
+function zabilo_to_persian_digits($raw) {
+  $en = array('0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+  $fa = array('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹');
+  return str_replace($en, $fa, (string) $raw);
+}
+
+function zabilo_gregorian_to_jalali($gy, $gm, $gd) {
+  $gy = (int) $gy;
+  $gm = (int) $gm;
+  $gd = (int) $gd;
+  $g_d_m = array(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334);
+  $gy2 = ($gm > 2) ? ($gy + 1) : $gy;
+  $days = 355666 + (365 * $gy) + (int) (($gy2 + 3) / 4) - (int) (($gy2 + 99) / 100) + (int) (($gy2 + 399) / 400) + $gd + $g_d_m[$gm - 1];
+  $jy = -1595 + (33 * (int) ($days / 12053));
+  $days %= 12053;
+  $jy += 4 * (int) ($days / 1461);
+  $days %= 1461;
+  if ($days > 365) {
+    $jy += (int) (($days - 1) / 365);
+    $days = ($days - 1) % 365;
+  }
+  if ($days < 186) {
+    $jm = 1 + (int) ($days / 31);
+    $jd = 1 + ($days % 31);
+  } else {
+    $jm = 7 + (int) (($days - 186) / 30);
+    $jd = 1 + (($days - 186) % 30);
+  }
+  return array('year' => $jy, 'month' => $jm, 'day' => $jd);
+}
+
+function zabilo_tehran_today_info($day_offset = 0) {
+  $tz = new \DateTimeZone('Asia/Tehran');
+  $now = new \DateTimeImmutable('now', $tz);
+  $offset = (int) $day_offset;
+  $target = $offset !== 0 ? $now->modify(($offset > 0 ? '+' : '') . $offset . ' days') : $now;
+
+  $j = zabilo_gregorian_to_jalali((int) $target->format('Y'), (int) $target->format('n'), (int) $target->format('j'));
+  $months = array(
+    1  => 'فروردین',
+    2  => 'اردیبهشت',
+    3  => 'خرداد',
+    4  => 'تیر',
+    5  => 'مرداد',
+    6  => 'شهریور',
+    7  => 'مهر',
+    8  => 'آبان',
+    9  => 'آذر',
+    10 => 'دی',
+    11 => 'بهمن',
+    12 => 'اسفند',
+  );
+  $jalali_ascii = sprintf('%04d/%02d/%02d', $j['year'], $j['month'], $j['day']);
+  $month_name = $months[$j['month']] ?? '';
+  $jalali_label = zabilo_to_persian_digits($j['day']) . ' ' . $month_name . ' ' . zabilo_to_persian_digits($j['year']);
+
+  return array(
+    'ymd'          => $target->format('Y-m-d'),
+    'jalali'       => $jalali_ascii,
+    'jalali_label' => trim($jalali_label),
+    'hour'         => (int) $now->format('G'),
+    'minute'       => (int) $now->format('i'),
+  );
+}
+
+function zabilo_generate_delivery_code() {
+  return str_pad((string) random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
+}
+
+function zabilo_ensure_order_delivery_code(WC_Order $order) {
+  $existing = trim((string) $order->get_meta('_zabilo_delivery_code'));
+  if (preg_match('/^\d{4}$/', $existing)) {
+    return $existing;
+  }
+  $code = zabilo_generate_delivery_code();
+  $order->update_meta_data('_zabilo_delivery_code', $code);
+  if ($order->get_id() > 0) {
+    $order->save_meta_data();
+  }
+  return $code;
+}
+
+function zabilo_count_slot_orders($slot_id, $delivery_date_ymd) {
+  $clean_slot = sanitize_key((string) $slot_id);
+  $clean_date = sanitize_text_field((string) $delivery_date_ymd);
+  if ($clean_slot === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $clean_date) || !function_exists('wc_get_orders')) {
+    return 0;
+  }
+
+  $order_ids = wc_get_orders(array(
+    'status'     => array('wc-pending', 'wc-processing', 'wc-on-hold', 'wc-out-for-delivery', 'wc-completed'),
+    'limit'      => -1,
+    'return'     => 'ids',
+    'meta_query' => array(
+      'relation' => 'AND',
+      array(
+        'key'     => '_zabilo_slot_id',
+        'value'   => $clean_slot,
+        'compare' => '=',
+      ),
+      array(
+        'key'     => '_zabilo_delivery_date',
+        'value'   => $clean_date,
+        'compare' => '=',
+      ),
+    ),
+  ));
+
+  return is_array($order_ids) ? count($order_ids) : 0;
+}
 
 function zabilo_acquire_wallet_lock($user_id, $timeout_sec = 5) {
   global $wpdb;
@@ -1135,6 +1358,7 @@ function zabilo_maybe_reward_referral_on_first_order($order_or_id) {
 }
 
 add_action('woocommerce_order_status_processing', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
+add_action('woocommerce_order_status_out-for-delivery', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
 add_action('woocommerce_order_status_completed', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
 
 function zabilo_is_allowed_origin($origin) {
@@ -1182,6 +1406,13 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
 
   $meta_data = array();
   $window = $order->get_meta('_zabilo_delivery_window');
+  $slot_id = (string) $order->get_meta('_zabilo_slot_id');
+  $delivery_date = (string) $order->get_meta('_zabilo_delivery_date');
+  $delivery_jalali = (string) $order->get_meta('_zabilo_delivery_date_jalali');
+  $delivery_jalali_label = (string) $order->get_meta('_zabilo_delivery_date_jalali_label');
+  $delivery_code = zabilo_ensure_order_delivery_code($order);
+  $assigned_courier_id = (string) $order->get_meta('_zabilo_assigned_courier_id');
+  $assigned_courier_name = (string) $order->get_meta('_zabilo_assigned_courier_name');
   $ship_method = $order->get_meta('_zabilo_shipping_method');
   $pay_channel = $order->get_meta('_zabilo_payment_channel');
   $wallet_used = (int) $order->get_meta('_zabilo_wallet_used');
@@ -1196,6 +1427,27 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   $ap_pay_url = (string) $order->get_meta('_zabilo_payment_url');
   if ($window) {
     $meta_data[] = array('key' => '_zabilo_delivery_window', 'value' => (string) $window);
+  }
+  if ($slot_id !== '') {
+    $meta_data[] = array('key' => '_zabilo_slot_id', 'value' => $slot_id);
+  }
+  if ($delivery_date !== '') {
+    $meta_data[] = array('key' => '_zabilo_delivery_date', 'value' => $delivery_date);
+  }
+  if ($delivery_jalali !== '') {
+    $meta_data[] = array('key' => '_zabilo_delivery_date_jalali', 'value' => $delivery_jalali);
+  }
+  if ($delivery_jalali_label !== '') {
+    $meta_data[] = array('key' => '_zabilo_delivery_date_jalali_label', 'value' => $delivery_jalali_label);
+  }
+  if ($delivery_code !== '') {
+    $meta_data[] = array('key' => '_zabilo_delivery_code', 'value' => $delivery_code);
+  }
+  if ($assigned_courier_id !== '') {
+    $meta_data[] = array('key' => '_zabilo_assigned_courier_id', 'value' => $assigned_courier_id);
+  }
+  if ($assigned_courier_name !== '') {
+    $meta_data[] = array('key' => '_zabilo_assigned_courier_name', 'value' => $assigned_courier_name);
   }
   if ($ship_method) {
     $meta_data[] = array('key' => '_zabilo_shipping_method', 'value' => (string) $ship_method);
@@ -1771,7 +2023,7 @@ add_action('rest_api_init', function () {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.0.0')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.1.0')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -1791,6 +2043,27 @@ add_action('rest_api_init', function () {
       $s = zabilo_get_settings();
       $cold = array_values(array_filter(array_map('trim', explode(',', (string) $s['cold_chain_categories']))));
       $sched = array_values(array_filter(array_map('trim', explode(',', (string) $s['scheduled_only_categories']))));
+
+      $tehran_now = zabilo_tehran_today_info(0);
+      $tehran_tomorrow = zabilo_tehran_today_info(1);
+      $enriched_slots = array();
+      foreach ((array) $s['slots'] as $sl) {
+        if (!is_array($sl)) continue;
+        $is_same_day = !empty($sl['isSameDay']);
+        $date_info = $is_same_day ? $tehran_now : $tehran_tomorrow;
+        $max_orders = max(0, (int) ($sl['maxOrders'] ?? 0));
+        $booked = zabilo_count_slot_orders((string) ($sl['id'] ?? ''), $date_info['ymd']);
+        $remaining = $max_orders > 0 ? max(0, $max_orders - $booked) : null;
+
+        $enriched_slots[] = array_merge($sl, array(
+          'maxOrders'         => $max_orders,
+          'bookedOrders'      => $booked,
+          'remainingCapacity' => $remaining,
+          'deliveryDate'      => $date_info['ymd'],
+          'deliveryDateJalali'=> $date_info['jalali'],
+          'deliveryDateLabel' => $date_info['jalali_label'],
+        ));
+      }
 
       return rest_ensure_response(array(
         'pluginDetected'        => true,
@@ -1813,7 +2086,11 @@ add_action('rest_api_init', function () {
           'coldChainCategories'     => $cold,
           'scheduledOnlyCategories' => $sched,
           'sameDayCutoffHour'       => (int) $s['same_day_cutoff_hour'],
-          'slots'                   => is_array($s['slots']) ? array_values($s['slots']) : array(),
+          'serverHourTehran'        => (int) $tehran_now['hour'],
+          'serverMinuteTehran'      => (int) $tehran_now['minute'],
+          'serverDateTehran'        => $tehran_now['ymd'],
+          'serverDateJalali'        => $tehran_now['jalali'],
+          'slots'                   => $enriched_slots,
         ),
         'appUpdate'             => zabilo_build_app_update_payload($s),
         'updatedAt'             => gmdate('c'),
@@ -2413,13 +2690,97 @@ add_action('rest_api_init', function () {
           }
         }
 
-        // Set rate-limit at the very start of order processing (inside exclusive per-user advisory lock)
-        set_transient($rate_key, 1, 8);
-
         $slot_input = $req->get_param('deliverySlot');
         $shipping_method = sanitize_text_field((string) ($req->get_param('shippingMethod') ?: 'standard'));
         if (!in_array($shipping_method, array('standard', 'express', 'cold_chain'), true)) {
           $shipping_method = 'standard';
+        }
+
+        $s = zabilo_get_settings();
+        $slot_id = is_array($slot_input) ? sanitize_key((string) ($slot_input['id'] ?? '')) : '';
+        $matched_slot = null;
+        if ($slot_id !== '') {
+          foreach ((array) $s['slots'] as $cfg_slot) {
+            if (is_array($cfg_slot) && ($cfg_slot['id'] ?? '') === $slot_id) {
+              $matched_slot = $cfg_slot;
+              break;
+            }
+          }
+        }
+        if (!is_array($matched_slot)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'بازه زمانی انتخاب‌شده معتبر نیست. لطفاً بازه تحویل را مجدداً انتخاب کنید.'), 400);
+        }
+
+        // Validate cart items and shipping rules before creating the WooCommerce order
+        $resolved_items = array();
+        $scheduled_only_cats = array_values(array_filter(array_map(function ($v) {
+          return strtolower(trim((string) $v));
+        }, explode(',', (string) ($s['scheduled_only_categories'] ?? '')))));
+        $has_scheduled_only_items = false;
+
+        foreach ($items_input as $entry) {
+          if (!is_array($entry)) continue;
+          $pid = isset($entry['productId']) ? absint($entry['productId']) : 0;
+          $qty = isset($entry['quantity']) ? max(1, min(99, absint($entry['quantity']))) : 1;
+          $product = $pid > 0 ? wc_get_product($pid) : null;
+          if (!$product || $product->get_status() !== 'publish') {
+            continue;
+          }
+          if (!empty($scheduled_only_cats) && !$has_scheduled_only_items) {
+            $term_ids = $product->get_category_ids();
+            foreach ((array) $term_ids as $tid) {
+              $term = get_term((int) $tid, 'product_cat');
+              if ($term && !is_wp_error($term)) {
+                $t_slug = strtolower((string) $term->slug);
+                $t_name = strtolower((string) $term->name);
+                if (in_array($t_slug, $scheduled_only_cats, true) || in_array($t_name, $scheduled_only_cats, true)) {
+                  $has_scheduled_only_items = true;
+                  break;
+                }
+              }
+            }
+          }
+          $resolved_items[] = array('product' => $product, 'qty' => $qty);
+        }
+
+        if (empty($resolved_items)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'محصول معتبری در سبد خرید یافت نشد.'), 400);
+        }
+
+        if ($shipping_method === 'express' && (empty($s['express_enabled']) || $has_scheduled_only_items)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'ارسال سریع برای اقلام سبد خرید یا در تنظیمات فروشگاه فعال نیست.'), 422);
+        }
+
+        $allowed_methods = !empty($matched_slot['allowedShippingMethods']) && is_array($matched_slot['allowedShippingMethods'])
+          ? $matched_slot['allowedShippingMethods']
+          : array('standard');
+        if (!in_array($shipping_method, $allowed_methods, true)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'بازه انتخاب‌شده با روش ارسال هماهنگ نیست.'), 422);
+        }
+        if ($shipping_method === 'express' && empty($matched_slot['isExpress']) && empty($matched_slot['isSameDay'])) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'برای پیک سریع باید بازه ارسال سریع را انتخاب کنید.'), 422);
+        }
+        if ($shipping_method === 'standard' && !empty($matched_slot['isExpress'])) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'برای این بازه باید روش ارسال سریع را انتخاب کنید.'), 422);
+        }
+
+        $tehran_now = zabilo_tehran_today_info(0);
+        $is_same_day = !empty($matched_slot['isSameDay']);
+        $delivery_date_info = $is_same_day ? $tehran_now : zabilo_tehran_today_info(1);
+        $cutoff_hour = (int) ($s['same_day_cutoff_hour'] ?? 20);
+        $start_hour = (int) ($matched_slot['startHour'] ?? 0);
+        $end_hour = (int) ($matched_slot['endHour'] ?? 0);
+
+        if ($is_same_day) {
+          if ($tehran_now['hour'] >= $cutoff_hour) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'مهلت ثبت سفارش برای تحویل امروز به پایان رسیده است. لطفاً بازه فردا را انتخاب کنید.'), 422);
+          }
+          if (!empty($matched_slot['isExpress']) && $end_hour > 0 && $tehran_now['hour'] >= $end_hour) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'بازه ارسال سریع برای امروز به پایان رسیده است.'), 422);
+          }
+          if (empty($matched_slot['isExpress']) && $start_hour > 0 && $tehran_now['hour'] >= $start_hour) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'زمان شروع بازه انتخابی گذشته است. لطفاً بازه دیگری را انتخاب کنید.'), 422);
+          }
         }
 
         $payment_method = sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'));
@@ -2432,11 +2793,25 @@ add_action('rest_api_init', function () {
         $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
         $coupon_code = strtoupper(sanitize_text_field((string) ($req->get_param('couponCode') ?: '')));
 
+        $slot_lock_name = 'zabilo_slot_' . md5($slot_id . '|' . $delivery_date_info['ymd']);
+        $got_slot_lock = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 3)', $slot_lock_name));
+        if ((string) $got_slot_lock !== '1') {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'ترافیک ثبت سفارش در این بازه بالاست. لطفاً چند لحظه دیگر تلاش کنید.'), 429);
+        }
+
         $debited_wallet_uid = 0;
         $debited_wallet_amt = 0;
         $order = null;
 
         try {
+          $max_orders = max(0, (int) ($matched_slot['maxOrders'] ?? 0));
+          if ($max_orders > 0 && zabilo_count_slot_orders($slot_id, $delivery_date_info['ymd']) >= $max_orders) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'ظرفیت ثبت سفارش در این بازه زمانی تکمیل شده است. لطفاً بازه دیگری را انتخاب کنید.'), 409);
+          }
+
+          // Set rate-limit once order creation is actually starting
+          set_transient($rate_key, 1, 8);
+
           $order = wc_create_order();
           if (is_wp_error($order)) {
             delete_transient($rate_key);
@@ -2448,25 +2823,10 @@ add_action('rest_api_init', function () {
             $order->set_customer_id((int) $wp_user->ID);
           }
 
-          $added_count = 0;
           $subtotal = 0;
-          foreach ($items_input as $entry) {
-            if (!is_array($entry)) continue;
-            $pid = isset($entry['productId']) ? absint($entry['productId']) : 0;
-            $qty = isset($entry['quantity']) ? max(1, min(99, absint($entry['quantity']))) : 1;
-            $product = $pid > 0 ? wc_get_product($pid) : null;
-            if (!$product || $product->get_status() !== 'publish') {
-              continue;
-            }
-            $order->add_product($product, $qty);
-            $subtotal += ((float) $product->get_price()) * $qty;
-            $added_count++;
-          }
-
-          if ($added_count === 0) {
-            $order->delete(true);
-            delete_transient($rate_key);
-            return new WP_REST_Response(array('ok' => false, 'message' => 'محصول معتبری در سبد خرید یافت نشد.'), 400);
+          foreach ($resolved_items as $entry) {
+            $order->add_product($entry['product'], $entry['qty']);
+            $subtotal += ((float) $entry['product']->get_price()) * $entry['qty'];
           }
 
           $name_parts = preg_split('/\s+/', trim($customer_name));
@@ -2497,26 +2857,12 @@ add_action('rest_api_init', function () {
             'country'    => 'IR',
           ), 'shipping');
 
-          $s = zabilo_get_settings();
           $free_threshold = (int) $s['free_shipping_threshold'];
           $base_fee = ($free_threshold > 0 && $subtotal >= $free_threshold) ? 0 : (int) $s['standard_delivery_fee'];
           $express_fee = ($shipping_method === 'express' && !empty($s['express_enabled'])) ? (int) $s['express_delivery_fee'] : 0;
 
-          $slot_extra = 0;
-          $delivery_window_label = 'ارسال هماهنگ‌شده';
-          if (is_array($slot_input)) {
-            $slot_id = sanitize_key((string) ($slot_input['id'] ?? ''));
-            foreach ((array) $s['slots'] as $cfg_slot) {
-              if (isset($cfg_slot['id']) && $cfg_slot['id'] === $slot_id) {
-                $slot_extra = max(0, (int) ($cfg_slot['extraFee'] ?? 0));
-                $delivery_window_label = trim(($cfg_slot['dayLabel'] ?? '') . ' (' . ($cfg_slot['timeLabel'] ?? '') . ')');
-                break;
-              }
-            }
-            if ($delivery_window_label === 'ارسال هماهنگ‌شده' && !empty($slot_input['dayLabel'])) {
-              $delivery_window_label = sanitize_text_field($slot_input['dayLabel'] . (!empty($slot_input['timeLabel']) ? ' (' . $slot_input['timeLabel'] . ')' : ''));
-            }
-          }
+          $slot_extra = max(0, (int) ($matched_slot['extraFee'] ?? 0));
+          $delivery_window_label = trim(($matched_slot['dayLabel'] ?? '') . ' · ' . $delivery_date_info['jalali_label'] . ' (' . ($matched_slot['timeLabel'] ?? '') . ')');
 
           if ($coupon_code !== '') {
             $coupon_result = $order->apply_coupon($coupon_code);
@@ -2546,8 +2892,15 @@ add_action('rest_api_init', function () {
           }
 
           $order->update_meta_data('_zabilo_source', 'mobile_app');
+          $order->update_meta_data('_zabilo_slot_id', $slot_id);
+          $order->update_meta_data('_zabilo_delivery_date', $delivery_date_info['ymd']);
+          $order->update_meta_data('_zabilo_delivery_date_jalali', $delivery_date_info['jalali']);
+          $order->update_meta_data('_zabilo_delivery_date_jalali_label', $delivery_date_info['jalali_label']);
+          $order->update_meta_data('_zabilo_delivery_start_hour', (string) $start_hour);
+          $order->update_meta_data('_zabilo_delivery_end_hour', (string) $end_hour);
           $order->update_meta_data('_zabilo_delivery_window', $delivery_window_label);
           $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
+          zabilo_ensure_order_delivery_code($order);
 
           if (isset($address_input['lat'], $address_input['lng']) && is_numeric($address_input['lat']) && is_numeric($address_input['lng'])) {
             $lat_num = (float) $address_input['lat'];
@@ -2692,6 +3045,8 @@ add_action('rest_api_init', function () {
             ? $e->getMessage()
             : 'خطا در ثبت نهایی سفارش. مبلغی از کیف پول کسر نشده است.';
           return new WP_REST_Response(array('ok' => false, 'message' => $msg), $code);
+        } finally {
+          $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $slot_lock_name));
         }
 
         if (!$needs_online_gateway) {
@@ -3223,6 +3578,10 @@ add_action('rest_api_init', function () {
 add_action('woocommerce_admin_order_data_after_shipping_address', function ($order) {
   $window = $order->get_meta('_zabilo_delivery_window');
   $method = $order->get_meta('_zabilo_shipping_method');
+  $j_label = (string) $order->get_meta('_zabilo_delivery_date_jalali_label');
+  $j_date = (string) $order->get_meta('_zabilo_delivery_date_jalali');
+  $delivery_code = zabilo_ensure_order_delivery_code($order);
+  $assigned_cid = (int) $order->get_meta('_zabilo_assigned_courier_id');
   $wallet_used = (int) $order->get_meta('_zabilo_wallet_used');
   $lat = $order->get_meta('_zabilo_delivery_lat');
   $lng = $order->get_meta('_zabilo_delivery_lng');
@@ -3231,30 +3590,54 @@ add_action('woocommerce_admin_order_data_after_shipping_address', function ($ord
     $map_url = 'https://maps.google.com/?q=' . $lat . ',' . $lng;
   }
 
-  if ($window || $method || $wallet_used > 0 || ($lat !== '' && $lng !== '')) {
-    echo '<div style="margin-top:10px;padding:10px 12px;background:#eef8f0;border:1px solid #cce7d2;border-radius:8px;">';
-    if ($method) {
-      echo '<p style="margin:0 0 4px;"><strong>روش ارسال زبیلو:</strong> ' . esc_html($method) . '</p>';
+  $couriers = function_exists('get_users') && defined('ZABILO_COURIER_ROLE')
+    ? get_users(array('role' => ZABILO_COURIER_ROLE, 'orderby' => 'display_name', 'order' => 'ASC'))
+    : array();
+
+  echo '<div style="margin-top:10px;padding:10px 12px;background:#eef8f0;border:1px solid #cce7d2;border-radius:8px;">';
+  if ($method) {
+    echo '<p style="margin:0 0 4px;"><strong>روش ارسال زبیلو:</strong> ' . esc_html($method) . '</p>';
+  }
+  if ($j_label || $j_date) {
+    echo '<p style="margin:0 0 4px;"><strong>تاریخ تحویل (شمسی):</strong> ' . esc_html($j_label ? ($j_label . ($j_date ? ' (' . $j_date . ')' : '')) : $j_date) . '</p>';
+  }
+  if ($window) {
+    echo '<p style="margin:0 0 6px;"><strong>بازه زمانی تحویل:</strong> ' . esc_html($window) . '</p>';
+  }
+  if ($delivery_code !== '') {
+    echo '<p style="margin:0 0 6px;"><strong>کد تحویل ۴ رقمی مشتری:</strong> <code dir="ltr" style="font-size:13px;font-weight:bold;">' . esc_html($delivery_code) . '</code> <span style="color:#646970;font-size:11px;">(فقط نزد مشتری نمایش داده می‌شود)</span></p>';
+  }
+  if ($wallet_used > 0) {
+    echo '<p style="margin:0 0 6px;color:#0f7b33;"><strong>کسرشده از کیف پول زبیلو:</strong> ' . esc_html(number_format($wallet_used)) . ' تومان</p>';
+  }
+
+  echo '<div style="margin:8px 0;padding:8px 0;border-top:1px dashed #b7dfc0;">';
+  wp_nonce_field('zabilo_assign_order_courier', 'zabilo_courier_nonce');
+  echo '<label for="zabilo_assigned_courier_id" style="display:block;font-weight:bold;margin-bottom:4px;">پیک مأمور تحویل:</label>';
+  echo '<select id="zabilo_assigned_courier_id" name="zabilo_assigned_courier_id" style="width:100%;max-width:260px;">';
+  echo '<option value="0">— بدون پیک —</option>';
+  foreach ((array) $couriers as $cr) {
+    if (get_user_meta($cr->ID, '_zabilo_courier_disabled', true) === '1' && (int) $cr->ID !== $assigned_cid) {
+      continue;
     }
-    if ($window) {
-      echo '<p style="margin:0 0 6px;"><strong>بازه زمانی تحویل:</strong> ' . esc_html($window) . '</p>';
-    }
-    if ($wallet_used > 0) {
-      echo '<p style="margin:0 0 6px;color:#0f7b33;"><strong>کسرشده از کیف پول زبیلو:</strong> ' . esc_html(number_format($wallet_used)) . ' تومان</p>';
-    }
-    if ($lat !== '' && $lng !== '' && $map_url) {
-      $neshan_url = 'https://neshan.org/maps/places/' . rawurlencode($lat . ',' . $lng) . '#c' . rawurlencode($lat . '-' . $lng . '-17z');
-      echo '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #b7dfc0;">';
-      echo '<p style="margin:0 0 6px;"><strong>موقعیت مکانی پیک (لوکیشن):</strong> <code dir="ltr">' . esc_html($lat . ', ' . $lng) . '</code></p>';
-      echo '<p style="margin:0 0 6px;display:flex;gap:6px;flex-wrap:wrap;">';
-      echo '<a class="button button-primary" target="_blank" rel="noopener noreferrer" href="' . esc_url($map_url) . '">باز کردن در گوگل‌مپ (ارسال به پیک)</a>';
-      echo '<a class="button" target="_blank" rel="noopener noreferrer" href="' . esc_url($neshan_url) . '">مشاهده در نقشه نشان</a>';
-      echo '</p>';
-      echo '<input type="text" readonly dir="ltr" onclick="this.select();" value="' . esc_attr($map_url) . '" style="width:100%;font-size:11px;background:#fff;" />';
-      echo '</div>';
-    }
+    echo '<option value="' . (int) $cr->ID . '" ' . selected($assigned_cid, (int) $cr->ID, false) . '>' . esc_html($cr->display_name . ' (' . $cr->user_login . ')') . '</option>';
+  }
+  echo '</select>';
+  echo '<p style="margin:4px 0 0;font-size:11px;color:#646970;">با ذخیره سفارش، مأموریت به‌صورت خودکار برای پیک انتخاب‌شده ارسال می‌شود.</p>';
+  echo '</div>';
+
+  if ($lat !== '' && $lng !== '' && $map_url) {
+    $neshan_url = 'https://neshan.org/maps/places/' . rawurlencode($lat . ',' . $lng) . '#c' . rawurlencode($lat . '-' . $lng . '-17z');
+    echo '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #b7dfc0;">';
+    echo '<p style="margin:0 0 6px;"><strong>موقعیت مکانی پیک (لوکیشن):</strong> <code dir="ltr">' . esc_html($lat . ', ' . $lng) . '</code></p>';
+    echo '<p style="margin:0 0 6px;display:flex;gap:6px;flex-wrap:wrap;">';
+    echo '<a class="button button-primary" target="_blank" rel="noopener noreferrer" href="' . esc_url($map_url) . '">باز کردن در گوگل‌مپ (ارسال به پیک)</a>';
+    echo '<a class="button" target="_blank" rel="noopener noreferrer" href="' . esc_url($neshan_url) . '">مشاهده در نقشه نشان</a>';
+    echo '</p>';
+    echo '<input type="text" readonly dir="ltr" onclick="this.select();" value="' . esc_attr($map_url) . '" style="width:100%;font-size:11px;background:#fff;" />';
     echo '</div>';
   }
+  echo '</div>';
 });
 
 // 4. WordPress Admin Menu & Submenu Pages for Zabilo App Management
@@ -3965,15 +4348,24 @@ function zabilo_render_admin_page() {
     $slots_raw = isset($_POST['slots']) && is_array($_POST['slots']) ? $_POST['slots'] : array();
     $clean_slots = array();
     foreach ($slots_raw as $idx => $sl) {
+      if (!is_array($sl)) continue;
       $day = sanitize_text_field($sl['dayLabel'] ?? '');
       $time = sanitize_text_field($sl['timeLabel'] ?? '');
       if (!$day || !$time) continue;
       $methods_str = sanitize_text_field($sl['allowedMethods'] ?? 'standard,cold_chain');
       $methods = array_values(array_filter(array_map('trim', explode(',', $methods_str))));
+      $start_hour = min(23, max(0, (int) ($sl['startHour'] ?? 0)));
+      $end_hour = min(24, max(1, (int) ($sl['endHour'] ?? 22)));
+      if ($end_hour <= $start_hour) {
+        $end_hour = min(24, $start_hour + 2);
+      }
       $clean_slots[] = array(
         'id'                     => sanitize_key($sl['id'] ?? ('slot-' . ($idx + 1))),
         'dayLabel'               => $day,
         'timeLabel'              => $time,
+        'startHour'              => $start_hour,
+        'endHour'                => $end_hour,
+        'maxOrders'              => max(0, (int) ($sl['maxOrders'] ?? 0)),
         'isExpress'              => !empty($sl['isExpress']),
         'isSameDay'              => !empty($sl['isSameDay']),
         'allowedShippingMethods' => !empty($methods) ? $methods : array('standard'),
@@ -4004,7 +4396,7 @@ function zabilo_render_admin_page() {
       'cold_chain_categories'     => sanitize_text_field($_POST['cold_chain_categories'] ?? ''),
       'scheduled_only_categories' => sanitize_text_field($_POST['scheduled_only_categories'] ?? ''),
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.0.0')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.1.0')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4027,8 +4419,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۱.۹.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (ثبت‌نام و ویرایش پروفایل، سفارش‌ها، آدرس‌ها، بنرهای تمام‌عرض لینک‌دار، کنترل نسخه و آپدیت درون‌برنامه‌ای، درگاه پرداخت آنلاین آقای پرداخت، تیکت پشتیبانی، سوالات متداول، کیف پول و پاداش دعوت از دوستان).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۰.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، کد تحویل ۴ رقمی، مدیریت پیک‌ها و مأموریت‌ها، درگاه پرداخت آنلاین آقای پرداخت، کیف پول و دعوت از دوستان).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -4171,18 +4563,30 @@ function zabilo_render_admin_page() {
           </tr>
         </table>
 
-        <h3>بازه‌های زمانی تحویل</h3>
-        <?php foreach ($s['slots'] as $i => $sl): ?>
-          <div style="border:1px solid #e5e7eb;padding:10px;border-radius:6px;margin-bottom:8px;">
-            <input type="hidden" name="slots[<?php echo (int) $i; ?>][id]" value="<?php echo esc_attr($sl['id']); ?>" />
-            <input type="text" name="slots[<?php echo (int) $i; ?>][dayLabel]" value="<?php echo esc_attr($sl['dayLabel']); ?>" placeholder="روز (مثلاً امروز)" style="width:18%;" />
-            <input type="text" name="slots[<?php echo (int) $i; ?>][timeLabel]" value="<?php echo esc_attr($sl['timeLabel']); ?>" placeholder="بازه ساعت" style="width:20%;" />
-            <input type="text" dir="ltr" name="slots[<?php echo (int) $i; ?>][allowedMethods]" value="<?php echo esc_attr(implode(',', (array) ($sl['allowedShippingMethods'] ?? array('standard')))); ?>" placeholder="express,cold_chain,standard" style="width:28%;" />
-            <input type="number" dir="ltr" name="slots[<?php echo (int) $i; ?>][extraFee]" value="<?php echo esc_attr($sl['extraFee'] ?? 0); ?>" placeholder="هزینه اضافه" style="width:12%;" />
-            <label style="margin:0 6px;"><input type="checkbox" name="slots[<?php echo (int) $i; ?>][isExpress]" value="1" <?php checked(!empty($sl['isExpress'])); ?> /> سریع</label>
-            <label><input type="checkbox" name="slots[<?php echo (int) $i; ?>][isSameDay]" value="1" <?php checked(!empty($sl['isSameDay'])); ?> /> هم‌روز</label>
-          </div>
-        <?php endforeach; ?>
+        <h3>بازه‌های زمانی تحویل، ساعت شروع/پایان (به وقت تهران) و سقف سفارش هر بازه</h3>
+        <p class="description" style="margin-bottom:10px;">برای جلوگیری از انتخاب بازه‌های گذشته (مثلاً بازه ۱۸ تا ۲۰ در ساعت ۱۹:۳۰) و کنترل ظرفیت پیک، ساعت شروع و پایان عددی (۰ تا ۲۴) و سقف مجاز سفارش در هر روز (۰ = نامحدود) را تنظیم کنید.</p>
+        <div id="zabilo-slots-wrap">
+          <?php foreach ($s['slots'] as $i => $sl): ?>
+            <div class="zabilo-slot-row" style="border:1px solid #e5e7eb;padding:10px;border-radius:6px;margin-bottom:8px;background:#f9fafb;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px;">
+                <input type="hidden" name="slots[<?php echo (int) $i; ?>][id]" value="<?php echo esc_attr($sl['id']); ?>" />
+                <label>عنوان روز: <input type="text" name="slots[<?php echo (int) $i; ?>][dayLabel]" value="<?php echo esc_attr($sl['dayLabel']); ?>" placeholder="امروز / فردا" style="width:110px;" /></label>
+                <label>بازه نمایشی: <input type="text" name="slots[<?php echo (int) $i; ?>][timeLabel]" value="<?php echo esc_attr($sl['timeLabel']); ?>" placeholder="۱۸:۰۰ - ۲۰:۰۰" style="width:130px;" /></label>
+                <label>شروع (ساعت): <input type="number" dir="ltr" min="0" max="23" name="slots[<?php echo (int) $i; ?>][startHour]" value="<?php echo esc_attr($sl['startHour'] ?? 0); ?>" style="width:65px;" /></label>
+                <label>پایان (ساعت): <input type="number" dir="ltr" min="1" max="24" name="slots[<?php echo (int) $i; ?>][endHour]" value="<?php echo esc_attr($sl['endHour'] ?? 22); ?>" style="width:65px;" /></label>
+                <label>سقف سفارش: <input type="number" dir="ltr" min="0" name="slots[<?php echo (int) $i; ?>][maxOrders]" value="<?php echo esc_attr($sl['maxOrders'] ?? 5); ?>" style="width:70px;" /></label>
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                <label>روش‌ها: <input type="text" dir="ltr" name="slots[<?php echo (int) $i; ?>][allowedMethods]" value="<?php echo esc_attr(implode(',', (array) ($sl['allowedShippingMethods'] ?? array('standard')))); ?>" placeholder="express,cold_chain,standard" style="width:200px;" /></label>
+                <label>هزینه اضافه: <input type="number" dir="ltr" min="0" name="slots[<?php echo (int) $i; ?>][extraFee]" value="<?php echo esc_attr($sl['extraFee'] ?? 0); ?>" style="width:95px;" /></label>
+                <label><input type="checkbox" name="slots[<?php echo (int) $i; ?>][isExpress]" value="1" <?php checked(!empty($sl['isExpress'])); ?> /> ارسال سریع</label>
+                <label><input type="checkbox" name="slots[<?php echo (int) $i; ?>][isSameDay]" value="1" <?php checked(!empty($sl['isSameDay'])); ?> /> هم‌روز (امروز)</label>
+                <button type="button" class="button zabilo-remove-slot" style="margin-right:auto;">حذف بازه</button>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </div>
+        <button type="button" id="zabilo-add-slot" class="button">+ افزودن بازه زمانی جدید</button>
       </div>
 
       <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
@@ -4191,8 +4595,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.0.0'); ?>" placeholder="2.0.0" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.1.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.1.0'); ?>" placeholder="2.1.0" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.2.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>
@@ -4275,6 +4679,7 @@ function zabilo_render_admin_page() {
           <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-faqs')); ?>">سوالات متداول</a>
           <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-support-tickets')); ?>">تیکت‌های پشتیبانی</a>
           <a class="button button-secondary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-wallet-referrals')); ?>">کیف پول و دعوت دوستان</a>
+          <a class="button button-primary" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-couriers')); ?>">مدیریت پیک‌ها و مأموریت‌ها</a>
         </div>
       </div>
       <?php if (!empty($requests) && is_array($requests)): ?>
@@ -4330,6 +4735,31 @@ function zabilo_render_admin_page() {
 
       $(document).on('click', '.zabilo-remove-banner', function(){
         $(this).closest('.zabilo-banner-row').remove();
+      });
+
+      $('#zabilo-add-slot').on('click', function(){
+        var idx = $('#zabilo-slots-wrap .zabilo-slot-row').length;
+        var slotId = 'slot-' + Date.now();
+        var html = '<div class="zabilo-slot-row" style="border:1px solid #e5e7eb;padding:10px;border-radius:6px;margin-bottom:8px;background:#f9fafb;">' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px;">' +
+          '<input type="hidden" name="slots[' + idx + '][id]" value="' + slotId + '" />' +
+          '<label>عنوان روز: <input type="text" name="slots[' + idx + '][dayLabel]" value="امروز" style="width:110px;" /></label>' +
+          '<label>بازه نمایشی: <input type="text" name="slots[' + idx + '][timeLabel]" value="۱۶:۰۰ - ۱۸:۰۰" style="width:130px;" /></label>' +
+          '<label>شروع (ساعت): <input type="number" dir="ltr" min="0" max="23" name="slots[' + idx + '][startHour]" value="16" style="width:65px;" /></label>' +
+          '<label>پایان (ساعت): <input type="number" dir="ltr" min="1" max="24" name="slots[' + idx + '][endHour]" value="18" style="width:65px;" /></label>' +
+          '<label>سقف سفارش: <input type="number" dir="ltr" min="0" name="slots[' + idx + '][maxOrders]" value="5" style="width:70px;" /></label>' +
+          '</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">' +
+          '<label>روش‌ها: <input type="text" dir="ltr" name="slots[' + idx + '][allowedMethods]" value="standard,cold_chain" style="width:200px;" /></label>' +
+          '<label>هزینه اضافه: <input type="number" dir="ltr" min="0" name="slots[' + idx + '][extraFee]" value="0" style="width:95px;" /></label>' +
+          '<label><input type="checkbox" name="slots[' + idx + '][isExpress]" value="1" /> ارسال سریع</label>' +
+          '<label><input type="checkbox" name="slots[' + idx + '][isSameDay]" value="1" checked /> هم‌روز (امروز)</label>' +
+          '<button type="button" class="button zabilo-remove-slot" style="margin-right:auto;">حذف بازه</button>' +
+          '</div></div>';
+        $('#zabilo-slots-wrap').append(html);
+      });
+
+      $(document).on('click', '.zabilo-remove-slot', function(){
+        $(this).closest('.zabilo-slot-row').remove();
       });
     });
   </script>

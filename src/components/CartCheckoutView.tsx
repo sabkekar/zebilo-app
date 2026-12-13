@@ -30,6 +30,7 @@ import {
   computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
+  isValidCoordinatePair,
   toPersianDigits,
   type AppOrder,
   type CartItem,
@@ -67,6 +68,7 @@ interface CartCheckoutViewProps {
   onClearCart: () => void;
   onApplyCoupon: (coupon: CouponInfo | null) => void;
   onAddAddress: (addr: DeliveryAddress) => void;
+  onUpdateAddress?: (addr: DeliveryAddress) => void;
   onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
   onOrderUpdated?: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
@@ -88,6 +90,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   onClearCart,
   onApplyCoupon,
   onAddAddress,
+  onUpdateAddress,
   onOrderCreated,
   onOrderUpdated,
   onAddMoreProducts,
@@ -168,6 +171,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     null
   );
   const [newAddrError, setNewAddrError] = useState('');
+  const [fixingLocationAddr, setFixingLocationAddr] = useState<DeliveryAddress | null>(null);
+  const [fixingCoords, setFixingCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [fixingCoordsError, setFixingCoordsError] = useState('');
 
   const activeSlot =
     deliveryEval.slots.find((s) => s.id === selectedSlotId && s.available) ||
@@ -192,7 +198,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const walletSplit = computeWalletSplit(walletBalance, summary.totalPayable, useWallet);
 
   useEffect(() => {
-    if (activeAddress && submitError) {
+    if (
+      activeAddress &&
+      isValidCoordinatePair(activeAddress.lat, activeAddress.lng) &&
+      submitError
+    ) {
       setSubmitError('');
     }
   }, [activeAddress, submitError]);
@@ -324,6 +334,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   useEffect(() => {
     const handleCloseOverlay = (ev: Event) => {
+      if (fixingLocationAddr) {
+        ev.preventDefault();
+        setFixingLocationAddr(null);
+        return;
+      }
       if (newAddressOpen) {
         ev.preventDefault();
         setNewAddressOpen(false);
@@ -336,7 +351,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     };
     window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
     return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
-  }, [initialStep, newAddressOpen, step]);
+  }, [fixingLocationAddr, initialStep, newAddressOpen, step]);
 
   const handleValidateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -361,15 +376,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setNewAddrError('لطفاً نشانی پستی یا آدرس دقیق تحویل را وارد کنید.');
       return;
     }
+    if (!isValidCoordinatePair(newAddrCoords?.lat, newAddrCoords?.lng)) {
+      setNewAddrError('لطفاً موقعیت دقیق تحویل را روی نقشه انتخاب کنید.');
+      return;
+    }
     const addr: DeliveryAddress = {
       id: `addr-${Date.now()}`,
       label: newAddrLabel.trim() || 'آدرس من',
       addressLine: newAddrLine.trim(),
       city: newAddrCity.trim() || 'ایران',
       isDefault: addresses.length === 0,
-      ...(newAddrCoords
-        ? { lat: newAddrCoords.lat, lng: newAddrCoords.lng }
-        : {}),
+      lat: newAddrCoords!.lat,
+      lng: newAddrCoords!.lng,
     };
     onAddAddress(addr);
     setSelectedAddressId(addr.id);
@@ -382,11 +400,38 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     setNewAddressOpen(false);
   };
 
+  const handleSaveFixedLocation = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fixingLocationAddr) return;
+    if (!isValidCoordinatePair(fixingCoords?.lat, fixingCoords?.lng)) {
+      setFixingCoordsError('لطفاً یک نقطه روی نقشه انتخاب کنید تا پیک بتواند آدرس شما را پیدا کند.');
+      return;
+    }
+    const updatedAddr: DeliveryAddress = {
+      ...fixingLocationAddr,
+      lat: fixingCoords!.lat,
+      lng: fixingCoords!.lng,
+    };
+    onUpdateAddress?.(updatedAddr);
+    setSelectedAddressId(updatedAddr.id);
+    setFixingLocationAddr(null);
+    setFixingCoords(null);
+    setFixingCoordsError('');
+    setSubmitError('');
+  };
+
   const handleSubmitOrder = async () => {
     if (items.length === 0) return;
     if (!activeAddress) {
       setSubmitError('لطفاً ابتدا یک آدرس تحویل اضافه و انتخاب کنید.');
       setNewAddressOpen(true);
+      return;
+    }
+    if (!isValidCoordinatePair(activeAddress.lat, activeAddress.lng)) {
+      setSubmitError('برای ارسال سفارش توسط پیک، ثبت موقعیت مکانی این آدرس روی نقشه الزامی است.');
+      setFixingLocationAddr(activeAddress);
+      setFixingCoords(null);
+      setFixingCoordsError('');
       return;
     }
     if (!activeSlot) {
@@ -712,6 +757,31 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 {createdOrder.deliveryWindowLabel}
               </span>
             </div>
+            {(createdOrder.deliveryDateLabel || createdOrder.deliveryDateJalali) && (
+              <div className="flex justify-between">
+                <span className="text-slate-500">تاریخ تحویل (شمسی)</span>
+                <span className="font-bold text-slate-800 tabular-nums">
+                  {createdOrder.deliveryDateLabel ||
+                    toPersianDigits(createdOrder.deliveryDateJalali || '')}
+                </span>
+              </div>
+            )}
+            {createdOrder.deliveryCode && (
+              <div className="flex items-center justify-between gap-2 bg-[#E9F5EC] border border-[#CBE5D2] rounded-xl px-3 py-2 my-1">
+                <div>
+                  <span className="font-extrabold text-[#0F7B33] block">کد تحویل به پیک</span>
+                  <span className="text-[10px] text-slate-600">
+                    هنگام تحویل بسته این کد را به پیک اعلام کنید
+                  </span>
+                </div>
+                <span
+                  dir="ltr"
+                  className="font-mono text-base font-black text-[#0F7B33] tracking-widest bg-white px-2.5 py-1 rounded-lg border border-[#CBE5D2]"
+                >
+                  {toPersianDigits(createdOrder.deliveryCode)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between gap-3">
               <span className="text-slate-500 shrink-0">روش پرداخت</span>
               <span className="font-bold text-slate-800 text-left">
@@ -1124,52 +1194,83 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 ) : (
                 addresses.map((addr) => {
                   const selected = addr.id === selectedAddressId;
+                  const hasCoords = isValidCoordinatePair(addr.lat, addr.lng);
                   return (
-                    <button
+                    <div
                       key={addr.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedAddressId(addr.id);
-                        setSubmitError('');
-                      }}
-                      className={`w-full text-right rounded-2xl border p-3.5 flex items-start justify-between gap-3 transition ${
+                      className={`w-full rounded-2xl border p-3.5 transition ${
                         selected
-                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                          ? hasCoords
+                            ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                            : 'border-amber-400 bg-amber-50/40'
                           : 'border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-bold text-slate-900">
-                            {addr.label}
-                          </span>
-                          {addr.isDefault && (
-                            <span className="text-xs font-semibold text-[#0F7B33]">
-                              (پیش‌فرض)
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedAddressId(addr.id);
+                          setSubmitError('');
+                        }}
+                        className="w-full text-right flex items-start justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-bold text-slate-900">
+                              {addr.label}
                             </span>
-                          )}
-                          {typeof addr.lat === 'number' &&
-                            typeof addr.lng === 'number' && (
+                            {addr.isDefault && (
+                              <span className="text-xs font-semibold text-[#0F7B33]">
+                                (پیش‌فرض)
+                              </span>
+                            )}
+                            {hasCoords ? (
                               <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0F7B33]">
                                 <MapPin className="w-3 h-3" />
                                 <span>دارای موقعیت نقشه</span>
                               </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-lg">
+                                <AlertCircle className="w-3 h-3" />
+                                <span>بدون لوکیشن نقشه</span>
+                              </span>
                             )}
+                          </div>
+                          <p className="text-xs text-slate-600 leading-5">
+                            {addr.city ? `${addr.city}، ` : ''}{addr.addressLine}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-600 leading-5">
-                          {addr.city ? `${addr.city}، ` : ''}{addr.addressLine}
-                        </p>
-                      </div>
-                      <span
-                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
-                          selected ? 'border-[#0F7B33]' : 'border-slate-300'
-                        }`}
-                      >
-                        {selected && (
-                          <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
-                        )}
-                      </span>
-                    </button>
+                        <span
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                            selected ? 'border-[#0F7B33]' : 'border-slate-300'
+                          }`}
+                        >
+                          {selected && (
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+                          )}
+                        </span>
+                      </button>
+
+                      {!hasCoords && (
+                        <div className="mt-2.5 pt-2 border-t border-amber-200/70 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-amber-800">
+                            برای ارسال سفارش توسط پیک، ثبت نقطه روی نقشه الزامی است.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFixingLocationAddr(addr);
+                              setFixingCoords(null);
+                              setFixingCoordsError('');
+                              setSubmitError('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-500 text-white text-[11px] font-bold hover:bg-amber-600 transition shrink-0"
+                          >
+                            ثبت موقعیت نقشه
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })
                 )}
@@ -1275,7 +1376,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         }`}
                       >
                         <p className="text-xs font-extrabold">{slot.dayLabel}</p>
+                        {(slot.deliveryDateLabel || slot.deliveryDateJalali) && (
+                          <p className="text-[10px] font-bold opacity-85 mt-0.5 tabular-nums">
+                            {slot.deliveryDateLabel ||
+                              toPersianDigits(slot.deliveryDateJalali || '')}
+                          </p>
+                        )}
                         <p className="text-[11px] mt-0.5 tabular-nums">{slot.timeLabel}</p>
+                        {slot.available && typeof slot.remainingCapacity === 'number' && (
+                          <p className="text-[10px] text-[#0F7B33] font-semibold mt-1 tabular-nums">
+                            ظرفیت: {toPersianDigits(slot.remainingCapacity)} سفارش
+                          </p>
+                        )}
                         {!slot.available && slot.disabledReason && (
                           <p className="text-[10px] text-rose-500 mt-1 leading-3">
                             {slot.disabledReason}
@@ -1628,6 +1740,68 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] transition"
               >
                 ذخیره آدرس و موقعیت
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Mandatory Map Coordinates Modal for Existing Addresses */}
+      {fixingLocationAddr && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تکمیل موقعیت تحویل روی نقشه"
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3.5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {fixingLocationAddr.label?.trim()
+                    ? `ثبت موقعیت روی نقشه (${fixingLocationAddr.label.trim()})`
+                    : 'ثبت موقعیت آدرس روی نقشه'}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  برای مسیریابی دقیق پیک زبیلو، نقطه تحویل این آدرس را روی نقشه مشخص کنید.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="بستن پنجره ثبت موقعیت"
+                onClick={() => setFixingLocationAddr(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:text-slate-700 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 leading-5">
+              {fixingLocationAddr.city ? `${fixingLocationAddr.city}، ` : ''}
+              {fixingLocationAddr.addressLine}
+            </div>
+
+            <form onSubmit={handleSaveFixedLocation} className="space-y-3">
+              <AddressMapPicker
+                lat={fixingCoords?.lat}
+                lng={fixingCoords?.lng}
+                onChangeLocation={(coords) => {
+                  setFixingCoords(coords);
+                  setFixingCoordsError('');
+                }}
+              />
+
+              {fixingCoordsError && (
+                <p role="alert" className="text-xs text-rose-600 font-semibold">
+                  {fixingCoordsError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] transition"
+              >
+                ذخیره موقعیت نقشه و ادامه خرید
               </button>
             </form>
           </div>

@@ -12,8 +12,13 @@ import {
   computeAvailableDeliverySlots,
   computeWalletSplit,
   extractOtpDigits,
+  formatJalaliDateLabel,
+  formatJalaliSlash,
   formatToman,
+  generateFourDigitDeliveryCode,
   getProductDisplaySpecs,
+  getTehranClockParts,
+  gregorianToJalali,
   inferCategoryVisualKey,
   isValidCoordinatePair,
   isValidIranPhone,
@@ -470,12 +475,12 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v1.9.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, app version control, signup gift, partial/full wallet deduction, FAQs, support tickets, referrals, dynamic catalog attributes, and linked banners', () => {
+test('WP plugin v2.0.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, Jalali slots & capacity, delivery codes, and courier module', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 1.9.0'));
+  assert.ok(phpPluginSource.includes('Version: 2.0.0'));
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -787,9 +792,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.0.0');
-  assert.equal(compareSemVer('2.0.0', '2.0.0'), 0);
-  assert.equal(compareSemVer('v۲.۱.۰', '2.0.5'), 1);
+  assert.equal(APP_VERSION, '2.1.0');
+  assert.equal(compareSemVer('2.1.0', '2.1.0'), 0);
+  assert.equal(compareSemVer('v۲.۲.۰', '2.1.0'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -998,17 +1003,18 @@ test('mapWooProductToAppProduct and mapWooStoreProductToAppProduct preserve zero
   assert.equal(evalColdAttr.hasColdChainItems, true);
 });
 
-test('mapWooStatusToAppStatus handles pending status and mapWooOrderToAppOrder extracts Aqayepardakht gateway metadata safely', () => {
+test('mapWooStatusToAppStatus distinguishes on_hold from shipping and mapWooOrderToAppOrder extracts Aqayepardakht, Jalali, and delivery code metadata safely', () => {
   assert.equal(mapWooStatusToAppStatus('pending'), 'pending');
+  assert.equal(mapWooStatusToAppStatus('on-hold'), 'on_hold');
   assert.equal(mapWooStatusToAppStatus('processing'), 'processing');
-  assert.equal(mapWooStatusToAppStatus('on-hold'), 'shipping');
+  assert.equal(mapWooStatusToAppStatus('out-for-delivery'), 'shipping');
   assert.equal(mapWooStatusToAppStatus('completed'), 'completed');
   assert.equal(mapWooStatusToAppStatus('cancelled'), 'cancelled');
 
   const pendingGatewayOrder = mapWooOrderToAppOrder({
     id: 8821,
     number: 'ZB-8821',
-    status: 'pending',
+    status: 'out-for-delivery',
     total: '125000',
     shipping_total: '0',
     discount_total: '0',
@@ -1022,16 +1028,26 @@ test('mapWooStatusToAppStatus handles pending status and mapWooOrderToAppOrder e
       { key: '_zabilo_ap_cardnumber', value: '6037-99**-****-1234' },
       { key: '_zabilo_ap_bank', value: 'بانک ملی' },
       { key: '_zabilo_payment_url', value: 'https://zebilo.ir/?zabilo_ap_start=1&oid=8821' },
+      { key: '_zabilo_slot_id', value: 'today-eve' },
+      { key: '_zabilo_delivery_date', value: '2026-12-13' },
+      { key: '_zabilo_delivery_date_jalali', value: '1405/09/22' },
+      { key: '_zabilo_delivery_date_jalali_label', value: '۲۲ آذر ۱۴۰۵' },
+      { key: '_zabilo_delivery_code', value: '4829' },
     ],
     line_items: [{ product_id: 501, name: 'شیر تازه میهن', quantity: 2, total: '125000' }],
   });
 
-  assert.equal(pendingGatewayOrder.status, 'pending');
+  assert.equal(pendingGatewayOrder.status, 'shipping');
   assert.equal(pendingGatewayOrder.gatewayProvider, 'aqayepardakht');
   assert.equal(pendingGatewayOrder.gatewayTransId, 'AP-TRANS-998877');
   assert.equal(pendingGatewayOrder.gatewayTrackingNumber, 'TRK-554433');
   assert.equal(pendingGatewayOrder.gatewayCardNumber, '6037-99**-****-1234');
   assert.equal(pendingGatewayOrder.gatewayBank, 'بانک ملی');
+  assert.equal(pendingGatewayOrder.deliverySlotId, 'today-eve');
+  assert.equal(pendingGatewayOrder.deliveryDate, '2026-12-13');
+  assert.equal(pendingGatewayOrder.deliveryDateJalali, '1405/09/22');
+  assert.equal(pendingGatewayOrder.deliveryDateLabel, '۲۲ آذر ۱۴۰۵');
+  assert.equal(pendingGatewayOrder.deliveryCode, '4829');
   assert.equal(
     pendingGatewayOrder.paymentUrl,
     'https://zebilo.ir/?zabilo_ap_start=1&oid=8821'
@@ -1045,4 +1061,160 @@ test('mapWooStatusToAppStatus handles pending status and mapWooOrderToAppOrder e
     line_items: [],
   });
   assert.equal(unsafeUrlOrder.paymentUrl, undefined);
+});
+
+test('Jalali calendar conversion, per-slot startHour/capacity enforcement, and 4-digit delivery codes work accurately', () => {
+  const nowruz = gregorianToJalali(2026, 3, 21);
+  assert.deepEqual(nowruz, { year: 1405, month: 1, day: 1 });
+  assert.equal(formatJalaliSlash(nowruz.year, nowruz.month, nowruz.day), '1405/01/01');
+  assert.equal(formatJalaliDateLabel(nowruz.year, nowruz.month, nowruz.day), '۱ فروردین ۱۴۰۵');
+
+  const dec13 = gregorianToJalali(2026, 12, 13);
+  assert.deepEqual(dec13, { year: 1405, month: 9, day: 22 });
+  assert.equal(formatJalaliDateLabel(dec13.year, dec13.month, dec13.day), '۲۲ آذر ۱۴۰۵');
+
+  const tehran = getTehranClockParts(new Date('2026-12-13T10:00:00Z'), 0);
+  assert.equal(tehran.ymd, '2026-12-13');
+  assert.equal(tehran.jalaliYmd, '1405/09/22');
+  assert.equal(tehran.hour, 13);
+  assert.equal(tehran.minute, 30);
+
+  const code = generateFourDigitDeliveryCode();
+  assert.match(code, /^\d{4}$/);
+
+  const rules: DeliveryRuleConfig = {
+    freeShippingThreshold: 500000,
+    standardDeliveryFee: 29000,
+    expressDeliveryFee: 15000,
+    expressEnabled: true,
+    coldChainCategories: [],
+    scheduledOnlyCategories: [],
+    sameDayCutoffHour: 20,
+    slots: [
+      {
+        id: 'today-eve',
+        dayLabel: 'امروز',
+        timeLabel: '۱۸:۰۰ - ۲۰:۰۰',
+        startHour: 18,
+        endHour: 20,
+        maxOrders: 5,
+        bookedOrders: 2,
+        isExpress: false,
+        isSameDay: true,
+        allowedShippingMethods: ['standard'],
+      },
+      {
+        id: 'today-full',
+        dayLabel: 'امروز',
+        timeLabel: '۲۰:۰۰ - ۲۲:۰۰',
+        startHour: 20,
+        endHour: 22,
+        maxOrders: 3,
+        bookedOrders: 3,
+        isExpress: false,
+        isSameDay: true,
+        allowedShippingMethods: ['standard'],
+      },
+      {
+        id: 'tomorrow-am',
+        dayLabel: 'فردا',
+        timeLabel: '۱۰:۰۰ - ۱۲:۰۰',
+        startHour: 10,
+        endHour: 12,
+        maxOrders: 5,
+        bookedOrders: 1,
+        isExpress: false,
+        isSameDay: false,
+        allowedShippingMethods: ['standard'],
+      },
+    ],
+  };
+
+  // At 19:xx Tehran, today-eve (startHour 18) is already past even though cutoff is 20
+  const at19Eval = computeAvailableDeliverySlots([{ product: rice, quantity: 1 }], 'standard', rules, 19);
+  assert.equal(at19Eval.slots.find((s) => s.id === 'today-eve')?.available, false);
+  assert.equal(at19Eval.slots.find((s) => s.id === 'today-eve')?.disabledReason, 'زمان شروع این بازه گذشته است');
+  assert.equal(at19Eval.slots.find((s) => s.id === 'today-full')?.available, false);
+  assert.equal(at19Eval.slots.find((s) => s.id === 'today-full')?.disabledReason, 'ظرفیت این بازه تکمیل شده است');
+
+  const tomorrowSlot = at19Eval.slots.find((s) => s.id === 'tomorrow-am');
+  assert.equal(tomorrowSlot?.available, true);
+  assert.equal(tomorrowSlot?.remainingCapacity, 4);
+  assert.match(tomorrowSlot?.deliveryDate || '', /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(tomorrowSlot?.deliveryDateJalali || '', /^\d{4}\/\d{2}\/\d{2}$/);
+  assert.ok((tomorrowSlot?.deliveryDateLabel || '').length > 4);
+
+  // Legacy cached cart item missing categoryId/categoryName & slot missing numeric startHour
+  const legacyEval = computeAvailableDeliverySlots(
+    [{ product: { ...rice, categoryId: undefined as unknown as string, categoryName: undefined as unknown as string }, quantity: 1 }],
+    'standard',
+    {
+      ...rules,
+      slots: [
+        {
+          id: 'legacy-today',
+          dayLabel: 'امروز',
+          timeLabel: '۱۴:۰۰ - ۱۶:۰۰',
+          isExpress: false,
+          isSameDay: true,
+          allowedShippingMethods: ['standard'],
+        },
+      ],
+    },
+    15
+  );
+  assert.equal(legacyEval.slots[0]?.startHour, 14);
+  assert.equal(legacyEval.slots[0]?.available, false);
+  assert.equal(legacyEval.slots[0]?.disabledReason, 'زمان شروع این بازه گذشته است');
+});
+
+test('WP plugin scheduling, courier role/module, and customer-only delivery code privacy invariants hold', () => {
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  const courierPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
+    'utf-8'
+  );
+
+  // Main plugin scheduling & Woo status invariants
+  assert.ok(mainPhp.includes("includes/courier.php"));
+  assert.ok(mainPhp.includes('wc-out-for-delivery'));
+  assert.ok(mainPhp.includes('zabilo_gregorian_to_jalali'));
+  assert.ok(mainPhp.includes('zabilo_tehran_today_info'));
+  assert.ok(mainPhp.includes('zabilo_count_slot_orders'));
+  assert.ok(mainPhp.includes('zabilo_ensure_order_delivery_code'));
+  assert.ok(mainPhp.includes("zabilo_slot_"));
+  assert.ok(mainPhp.includes("'startHour'"));
+  assert.ok(mainPhp.includes("'endHour'"));
+  assert.ok(mainPhp.includes("'maxOrders'"));
+  assert.ok(mainPhp.includes('[startHour]'));
+  assert.ok(mainPhp.includes('[endHour]'));
+  assert.ok(mainPhp.includes('[maxOrders]'));
+  assert.ok(mainPhp.includes('_zabilo_delivery_code'));
+  assert.ok(mainPhp.includes('_zabilo_delivery_date_jalali'));
+
+  // Courier module invariants
+  assert.ok(courierPhp.includes("'zabilo_courier'"));
+  assert.ok(courierPhp.includes('zabilo_courier_missions'));
+  assert.ok(courierPhp.includes("zblc1."));
+  assert.ok(courierPhp.includes("'/courier/login'"));
+  assert.ok(courierPhp.includes("'/courier/orders'"));
+  assert.ok(courierPhp.includes("'/courier/orders/(?P<id>\\d+)/depart'"));
+  assert.ok(courierPhp.includes("'/courier/orders/(?P<id>\\d+)/deliver'"));
+  assert.ok(courierPhp.includes('hash_equals'));
+  assert.ok(courierPhp.includes('zabilo_assign_order_to_courier'));
+
+  // Security check: courier mission formatter must NEVER leak _zabilo_delivery_code
+  const formatterMatch = courierPhp.match(
+    /function zabilo_format_mission_for_courier[\s\S]*?\n\}\n/
+  );
+  assert.ok(formatterMatch?.[0], 'Expected zabilo_format_mission_for_courier function');
+  assert.equal(
+    formatterMatch[0].includes("get_meta('_zabilo_delivery_code')"),
+    false,
+    'Courier mission formatter must never expose customer 4-digit delivery code'
+  );
+  assert.equal(formatterMatch[0].includes("'deliveryCode'"), false);
 });

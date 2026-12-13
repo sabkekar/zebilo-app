@@ -1,0 +1,996 @@
+<?php
+/**
+ * Zabilo Courier Management Module
+ * Handles the `zabilo_courier` WordPress role, courier token authentication,
+ * delivery missions table, courier REST API endpoints, and WP Admin management UI.
+ */
+
+if (!defined('ABSPATH')) {
+  exit;
+}
+
+if (!defined('ZABILO_COURIER_ROLE')) {
+  define('ZABILO_COURIER_ROLE', 'zabilo_courier');
+}
+if (!defined('ZABILO_COURIER_CAP')) {
+  define('ZABILO_COURIER_CAP', 'zabilo_courier_access');
+}
+if (!defined('ZABILO_COURIER_DB_VERSION')) {
+  define('ZABILO_COURIER_DB_VERSION', '1');
+}
+if (!defined('ZABILO_COURIER_DB_VERSION_OPTION')) {
+  define('ZABILO_COURIER_DB_VERSION_OPTION', 'zabilo_courier_db_version');
+}
+
+function zabilo_courier_to_english_digits($raw) {
+  $persian = array('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹', '٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩');
+  $english = array('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+  return str_replace($persian, $english, (string) $raw);
+}
+
+function zabilo_register_courier_role() {
+  $role = get_role(ZABILO_COURIER_ROLE);
+  if (!$role) {
+    add_role(ZABILO_COURIER_ROLE, 'پیک زبیلو', array(
+      'read'              => true,
+      ZABILO_COURIER_CAP  => true,
+    ));
+  } elseif (!$role->has_cap(ZABILO_COURIER_CAP)) {
+    $role->add_cap(ZABILO_COURIER_CAP);
+  }
+}
+add_action('init', 'zabilo_register_courier_role', 5);
+
+function zabilo_courier_missions_table() {
+  global $wpdb;
+  return $wpdb->prefix . 'zabilo_courier_missions';
+}
+
+function zabilo_ensure_courier_table($force = false) {
+  static $verified = false;
+  if ($verified && !$force) {
+    return;
+  }
+
+  $installed = (string) get_option(ZABILO_COURIER_DB_VERSION_OPTION, '');
+  if (!$force && $installed === ZABILO_COURIER_DB_VERSION) {
+    $verified = true;
+    return;
+  }
+
+  global $wpdb;
+  $table = zabilo_courier_missions_table();
+  $charset_collate = $wpdb->get_charset_collate();
+
+  if (!function_exists('dbDelta')) {
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+  }
+
+  $sql = "CREATE TABLE {$table} (
+    id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+    order_id BIGINT(20) UNSIGNED NOT NULL,
+    courier_user_id BIGINT(20) UNSIGNED NOT NULL,
+    assigned_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+    delivery_date VARCHAR(10) NOT NULL DEFAULT '',
+    delivery_date_jalali VARCHAR(16) NOT NULL DEFAULT '',
+    slot_id VARCHAR(64) NOT NULL DEFAULT '',
+    status VARCHAR(24) NOT NULL DEFAULT 'assigned',
+    started_at DATETIME NULL,
+    delivered_at DATETIME NULL,
+    collected_amount BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+    payment_collected_method VARCHAR(32) NOT NULL DEFAULT '',
+    notes TEXT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY  (id),
+    UNIQUE KEY idx_order_id (order_id),
+    KEY idx_courier_status (courier_user_id, status),
+    KEY idx_delivery_date (delivery_date)
+  ) {$charset_collate};";
+
+  dbDelta($sql);
+  update_option(ZABILO_COURIER_DB_VERSION_OPTION, ZABILO_COURIER_DB_VERSION, true);
+  $verified = true;
+}
+
+function zabilo_is_active_courier_user($user) {
+  if (!($user instanceof WP_User)) {
+    return false;
+  }
+  if (!user_can($user, ZABILO_COURIER_CAP)) {
+    return false;
+  }
+  if (get_user_meta($user->ID, '_zabilo_courier_disabled', true) === '1') {
+    return false;
+  }
+  return true;
+}
+
+function zabilo_get_courier_token_version($user_id) {
+  $ver = (int) get_user_meta(absint($user_id), '_zabilo_courier_token_ver', true);
+  return $ver > 0 ? $ver : 1;
+}
+
+function zabilo_issue_courier_token(WP_User $user) {
+  $uid = (int) $user->ID;
+  $ver = zabilo_get_courier_token_version($uid);
+  $payload = wp_json_encode(array(
+    'uid'  => $uid,
+    'role' => 'courier',
+    'ver'  => $ver,
+    'exp'  => time() + (30 * DAY_IN_SECONDS),
+  ));
+  $encoded = zabilo_base64url_encode($payload);
+  $sig = hash_hmac('sha256', 'courier|' . $encoded, zabilo_get_signing_secret());
+  return 'zblc1.' . $encoded . '.' . $sig;
+}
+
+function zabilo_verify_courier_token_from_request(WP_REST_Request $req) {
+  $token = zabilo_extract_token_from_request($req);
+  if ($token === '') {
+    return null;
+  }
+
+  $parts = explode('.', $token);
+  if (count($parts) !== 3 || $parts[0] !== 'zblc1') {
+    return null;
+  }
+
+  $encoded = $parts[1];
+  $sig = $parts[2];
+  $expected_sig = hash_hmac('sha256', 'courier|' . $encoded, zabilo_get_signing_secret());
+  if (!hash_equals($expected_sig, $sig)) {
+    return null;
+  }
+
+  $json = zabilo_base64url_decode($encoded);
+  if ($json === false) {
+    return null;
+  }
+  $data = json_decode($json, true);
+  if (!is_array($data) || ($data['role'] ?? '') !== 'courier') {
+    return null;
+  }
+
+  $uid = absint($data['uid'] ?? 0);
+  $exp = (int) ($data['exp'] ?? 0);
+  $ver = (int) ($data['ver'] ?? 0);
+  if ($uid <= 0 || $exp < time()) {
+    return null;
+  }
+
+  $user = get_userdata($uid);
+  if (!zabilo_is_active_courier_user($user)) {
+    return null;
+  }
+  if ($ver !== zabilo_get_courier_token_version($uid)) {
+    return null;
+  }
+
+  return $user;
+}
+
+function zabilo_rest_require_courier_token(WP_REST_Request $req) {
+  $token = zabilo_extract_token_from_request($req);
+  if ($token === '') {
+    return new WP_Error(
+      'zabilo_courier_missing_token',
+      'توکن احراز هویت پیک ارسال نشده است.',
+      array('status' => 401)
+    );
+  }
+  $courier = zabilo_verify_courier_token_from_request($req);
+  if (!($courier instanceof WP_User)) {
+    return new WP_Error(
+      'zabilo_courier_invalid_token',
+      'نشست کاربری پیک نامعتبر، منقضی یا غیرفعال شده است.',
+      array('status' => 401)
+    );
+  }
+  return true;
+}
+
+function zabilo_get_mission_by_order($order_id) {
+  global $wpdb;
+  zabilo_ensure_courier_table();
+  $table = zabilo_courier_missions_table();
+  $row = $wpdb->get_row(
+    $wpdb->prepare("SELECT * FROM {$table} WHERE order_id = %d LIMIT 1", absint($order_id)),
+    ARRAY_A
+  );
+  return is_array($row) ? $row : null;
+}
+
+function zabilo_assign_order_to_courier($order_id, $courier_user_id, $assigned_by = 0) {
+  global $wpdb;
+  if (!function_exists('wc_get_order')) {
+    return new WP_Error('wc_missing', 'ووکامرس فعال نیست.');
+  }
+
+  $oid = absint($order_id);
+  $cid = absint($courier_user_id);
+  $order = $oid > 0 ? wc_get_order($oid) : null;
+  if (!($order instanceof WC_Order)) {
+    return new WP_Error('invalid_order', 'سفارش مورد نظر یافت نشد.');
+  }
+
+  $courier = $cid > 0 ? get_userdata($cid) : null;
+  if (!zabilo_is_active_courier_user($courier)) {
+    return new WP_Error('invalid_courier', 'پیک انتخاب‌شده معتبر یا فعال نیست.');
+  }
+
+  zabilo_ensure_courier_table();
+  if (function_exists('zabilo_ensure_order_delivery_code')) {
+    zabilo_ensure_order_delivery_code($order);
+  }
+
+  $delivery_date = sanitize_text_field((string) $order->get_meta('_zabilo_delivery_date'));
+  $delivery_jalali = sanitize_text_field((string) $order->get_meta('_zabilo_delivery_date_jalali'));
+  $slot_id = sanitize_key((string) $order->get_meta('_zabilo_slot_id'));
+
+  $table = zabilo_courier_missions_table();
+  $now_mysql = current_time('mysql', true);
+  $existing = zabilo_get_mission_by_order($oid);
+
+  if ($existing) {
+    $next_status = in_array($existing['status'], array('assigned', 'on_the_way'), true)
+      ? $existing['status']
+      : 'assigned';
+    $updated = $wpdb->query($wpdb->prepare(
+      "UPDATE {$table} SET courier_user_id = %d, assigned_by = %d, delivery_date = %s, delivery_date_jalali = %s, slot_id = %s, status = %s, updated_at = %s WHERE order_id = %d",
+      $cid,
+      absint($assigned_by),
+      $delivery_date,
+      $delivery_jalali,
+      $slot_id,
+      $next_status,
+      $now_mysql,
+      $oid
+    ));
+    if ($updated === false) {
+      return new WP_Error('mission_update_failed', 'خطا در به‌روزرسانی مأموریت پیک.');
+    }
+  } else {
+    $inserted = $wpdb->query($wpdb->prepare(
+      "INSERT INTO {$table} (order_id, courier_user_id, assigned_by, delivery_date, delivery_date_jalali, slot_id, status, created_at, updated_at) VALUES (%d, %d, %d, %s, %s, %s, 'assigned', %s, %s)",
+      $oid,
+      $cid,
+      absint($assigned_by),
+      $delivery_date,
+      $delivery_jalali,
+      $slot_id,
+      $now_mysql,
+      $now_mysql
+    ));
+    if ($inserted === false) {
+      return new WP_Error('mission_insert_failed', 'خطا در ثبت مأموریت پیک.');
+    }
+  }
+
+  $order->update_meta_data('_zabilo_assigned_courier_id', (string) $cid);
+  $order->update_meta_data('_zabilo_assigned_courier_name', $courier->display_name);
+  $order->add_order_note('سفارش به پیک «' . $courier->display_name . '» محول شد.');
+  $order->save();
+
+  return zabilo_get_mission_by_order($oid);
+}
+
+function zabilo_unassign_order_courier($order_id) {
+  global $wpdb;
+  $oid = absint($order_id);
+  if ($oid <= 0) {
+    return;
+  }
+  zabilo_ensure_courier_table();
+  $table = zabilo_courier_missions_table();
+  $existing = zabilo_get_mission_by_order($oid);
+  if ($existing && ($existing['status'] ?? '') !== 'delivered') {
+    $wpdb->query($wpdb->prepare(
+      "UPDATE {$table} SET status = 'cancelled', updated_at = %s WHERE order_id = %d",
+      current_time('mysql', true),
+      $oid
+    ));
+  }
+  if (function_exists('wc_get_order')) {
+    $order = wc_get_order($oid);
+    if ($order instanceof WC_Order) {
+      $order->delete_meta_data('_zabilo_assigned_courier_id');
+      $order->delete_meta_data('_zabilo_assigned_courier_name');
+      $order->save();
+    }
+  }
+}
+
+function zabilo_format_mission_for_courier($mission, WC_Order $order) {
+  $items = array();
+  foreach ($order->get_items() as $item) {
+    $product = is_callable(array($item, 'get_product')) ? $item->get_product() : null;
+    $img_url = '';
+    if ($product && $product->get_image_id()) {
+      $src = wp_get_attachment_image_url($product->get_image_id(), 'thumbnail');
+      if ($src) {
+        $img_url = $src;
+      }
+    }
+    $qty = max(1, (int) $item->get_quantity());
+    $total = (float) $item->get_total();
+    $items[] = array(
+      'productId' => (int) $item->get_product_id(),
+      'name'      => (string) $item->get_name(),
+      'quantity'  => $qty,
+      'unitPrice' => $qty > 0 ? round($total / $qty) : 0,
+      'image'     => $img_url,
+    );
+  }
+
+  $lat = trim((string) $order->get_meta('_zabilo_delivery_lat'));
+  $lng = trim((string) $order->get_meta('_zabilo_delivery_lng'));
+  $has_coords = ($lat !== '' && $lng !== '' && is_numeric($lat) && is_numeric($lng));
+  $map_url = $has_coords ? ('https://maps.google.com/?q=' . $lat . ',' . $lng) : '';
+  $neshan_url = $has_coords ? ('https://neshan.org/maps/places/' . rawurlencode($lat . ',' . $lng) . '#c' . rawurlencode($lat . '-' . $lng . '-17z')) : '';
+
+  $pay_channel = (string) ($order->get_meta('_zabilo_payment_channel') ?: $order->get_payment_method());
+  $is_cod = ($pay_channel === 'cod' || $order->get_payment_method() === 'cod');
+  $order_total = max(0, (int) round((float) $order->get_total()));
+  $amount_to_collect = $is_cod ? $order_total : 0;
+
+  $delivery_date = (string) ($order->get_meta('_zabilo_delivery_date') ?: ($mission['delivery_date'] ?? ''));
+  $delivery_date_jalali = (string) ($order->get_meta('_zabilo_delivery_date_jalali') ?: ($mission['delivery_date_jalali'] ?? ''));
+  $delivery_date_label = (string) $order->get_meta('_zabilo_delivery_date_jalali_label');
+  $delivery_window = (string) $order->get_meta('_zabilo_delivery_window');
+
+  $customer_name = trim($order->get_billing_first_name() . ' ' . $order->get_billing_last_name());
+  if ($customer_name === '') {
+    $customer_name = 'مشتری زبیلو';
+  }
+
+  // SECURITY: Never expose `_zabilo_delivery_code` to courier responses.
+  return array(
+    'missionId'              => (int) ($mission['id'] ?? 0),
+    'orderId'                => (int) $order->get_id(),
+    'orderNumber'            => (string) $order->get_order_number(),
+    'missionStatus'          => (string) ($mission['status'] ?? 'assigned'),
+    'orderStatus'            => (string) $order->get_status(),
+    'deliveryDate'           => $delivery_date,
+    'deliveryDateJalali'     => $delivery_date_jalali,
+    'deliveryDateLabel'      => $delivery_date_label !== '' ? $delivery_date_label : $delivery_date_jalali,
+    'deliveryWindow'         => $delivery_window !== '' ? $delivery_window : 'ارسال هماهنگ‌شده',
+    'slotId'                 => (string) ($order->get_meta('_zabilo_slot_id') ?: ($mission['slot_id'] ?? '')),
+    'shippingMethod'         => (string) ($order->get_meta('_zabilo_shipping_method') ?: 'standard'),
+    'customerName'           => $customer_name,
+    'customerPhone'          => (string) $order->get_billing_phone(),
+    'customerNote'           => (string) $order->get_customer_note(),
+    'address'                => array(
+      'city'        => (string) ($order->get_shipping_city() ?: $order->get_billing_city()),
+      'addressLine' => (string) ($order->get_shipping_address_1() ?: $order->get_billing_address_1()),
+      'postalCode'  => (string) ($order->get_shipping_postcode() ?: $order->get_billing_postcode()),
+      'lat'         => $has_coords ? (float) $lat : null,
+      'lng'         => $has_coords ? (float) $lng : null,
+      'mapUrl'      => $map_url,
+      'neshanUrl'   => $neshan_url,
+    ),
+    'paymentMethod'          => $pay_channel,
+    'paymentMethodTitle'     => (string) $order->get_payment_method_title(),
+    'isCod'                  => $is_cod,
+    'orderTotal'             => $order_total,
+    'amountToCollect'        => $amount_to_collect,
+    'collectedAmount'        => (int) ($mission['collected_amount'] ?? 0),
+    'paymentCollectedMethod' => (string) ($mission['payment_collected_method'] ?? ''),
+    'startedAt'              => !empty($mission['started_at']) ? (string) $mission['started_at'] : null,
+    'deliveredAt'            => !empty($mission['delivered_at']) ? (string) $mission['delivered_at'] : null,
+    'createdAt'              => (string) ($mission['created_at'] ?? ''),
+    'items'                  => $items,
+  );
+}
+
+// Register Courier REST API Routes
+add_action('rest_api_init', function () {
+  // 1) Courier Login (Username or Phone + Password -> zblc1.* token)
+  register_rest_route('zabilo/v1', '/courier/login', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => function (WP_REST_Request $req) {
+      $identifier = sanitize_text_field(trim((string) ($req->get_param('username') ?: $req->get_param('phone') ?: '')));
+      $password = (string) ($req->get_param('password') ?: '');
+      if ($identifier === '' || $password === '') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'نام کاربری (یا شماره موبایل) و رمز عبور الزامی است.'), 400);
+      }
+
+      $client_ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field((string) $_SERVER['REMOTE_ADDR']) : 'unknown';
+      $rl_key = 'zabilo_cl_rl_' . md5($client_ip . '|' . strtolower($identifier));
+      $fails = (int) get_transient($rl_key);
+      if ($fails >= 5) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد تلاش‌های ناموفق بیش از حد مجاز است. لطفاً ۱۰ دقیقه دیگر تلاش کنید.'), 429);
+      }
+
+      $user = get_user_by('login', $identifier);
+      if (!$user && function_exists('zabilo_normalize_iran_phone')) {
+        $phone = zabilo_normalize_iran_phone($identifier);
+        if (preg_match('/^09\d{9}$/', $phone) && function_exists('zabilo_find_user_by_phone')) {
+          $user = zabilo_find_user_by_phone($phone);
+        }
+      }
+
+      if (!($user instanceof WP_User) || !wp_check_password($password, $user->user_pass, $user->ID)) {
+        set_transient($rl_key, $fails + 1, 10 * MINUTE_IN_SECONDS);
+        return new WP_REST_Response(array('ok' => false, 'message' => 'نام کاربری یا رمز عبور اشتباه است.'), 401);
+      }
+
+      if (!zabilo_is_active_courier_user($user)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'این حساب کاربری دسترسی پیک فعال ندارد.'), 403);
+      }
+
+      delete_transient($rl_key);
+      $token = zabilo_issue_courier_token($user);
+      $courier_phone = (string) get_user_meta($user->ID, 'billing_phone', true);
+
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'token'   => $token,
+        'courier' => array(
+          'id'       => (int) $user->ID,
+          'name'     => (string) $user->display_name,
+          'username' => (string) $user->user_login,
+          'phone'    => $courier_phone,
+        ),
+      ));
+    },
+  ));
+
+  // 2) List Assigned Missions for Logged-in Courier
+  register_rest_route('zabilo/v1', '/courier/orders', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_courier_token',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $courier = zabilo_verify_courier_token_from_request($req);
+      if (!($courier instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'احراز هویت پیک نامعتبر است.'), 401);
+      }
+
+      global $wpdb;
+      zabilo_ensure_courier_table();
+      $table = zabilo_courier_missions_table();
+      $status_filter = sanitize_key((string) ($req->get_param('status') ?: 'active'));
+      $date_filter = sanitize_text_field((string) ($req->get_param('date') ?: ''));
+
+      $where = array('courier_user_id = %d');
+      $args = array((int) $courier->ID);
+
+      if ($status_filter === 'active') {
+        $where[] = "status IN ('assigned', 'on_the_way')";
+      } elseif (in_array($status_filter, array('assigned', 'on_the_way', 'delivered', 'cancelled'), true)) {
+        $where[] = 'status = %s';
+        $args[] = $status_filter;
+      }
+
+      if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date_filter)) {
+        $where[] = 'delivery_date = %s';
+        $args[] = $date_filter;
+      }
+
+      $sql = "SELECT * FROM {$table} WHERE " . implode(' AND ', $where) . ' ORDER BY delivery_date ASC, id DESC LIMIT 100';
+      $rows = $wpdb->get_results($wpdb->prepare($sql, $args), ARRAY_A);
+
+      $orders = array();
+      foreach ((array) $rows as $row) {
+        $order = wc_get_order(absint($row['order_id'] ?? 0));
+        if (!($order instanceof WC_Order)) {
+          continue;
+        }
+        $wc_status = (string) $order->get_status();
+        if ($status_filter === 'active' && in_array($wc_status, array('cancelled', 'refunded', 'failed', 'trash'), true)) {
+          continue;
+        }
+        $orders[] = zabilo_format_mission_for_courier($row, $order);
+      }
+
+      $today_info = function_exists('zabilo_tehran_today_info') ? zabilo_tehran_today_info(0) : array('ymd' => gmdate('Y-m-d'), 'jalali' => '');
+
+      return rest_ensure_response(array(
+        'ok'               => true,
+        'orders'           => $orders,
+        'serverDateTehran' => $today_info['ymd'],
+        'serverDateJalali' => $today_info['jalali'],
+      ));
+    },
+  ));
+
+  // 3) Courier Depart Action ("حرکت کردم")
+  register_rest_route('zabilo/v1', '/courier/orders/(?P<id>\d+)/depart', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_courier_token',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $courier = zabilo_verify_courier_token_from_request($req);
+      if (!($courier instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'احراز هویت پیک نامعتبر است.'), 401);
+      }
+
+      global $wpdb;
+      zabilo_ensure_courier_table();
+      $table = zabilo_courier_missions_table();
+      $oid = absint($req['id']);
+
+      $mission = $wpdb->get_row(
+        $wpdb->prepare("SELECT * FROM {$table} WHERE order_id = %d AND courier_user_id = %d LIMIT 1", $oid, (int) $courier->ID),
+        ARRAY_A
+      );
+      if (!is_array($mission)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'این مأموریت به شما محول نشده یا وجود ندارد.'), 404);
+      }
+
+      $order = wc_get_order($oid);
+      if (!($order instanceof WC_Order)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش یافت نشد.'), 404);
+      }
+
+      if (in_array((string) $order->get_status(), array('cancelled', 'refunded', 'failed', 'trash', 'completed'), true) || ($mission['status'] ?? '') === 'cancelled' || ($mission['status'] ?? '') === 'delivered') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'وضعیت این سفارش اجازه شروع ارسال را نمی‌دهد.'), 409);
+      }
+
+      $now_mysql = current_time('mysql', true);
+      if (($mission['status'] ?? '') !== 'on_the_way') {
+        $wpdb->query($wpdb->prepare(
+          "UPDATE {$table} SET status = 'on_the_way', started_at = COALESCE(started_at, %s), updated_at = %s WHERE id = %d AND courier_user_id = %d",
+          $now_mysql,
+          $now_mysql,
+          (int) $mission['id'],
+          (int) $courier->ID
+        ));
+      }
+
+      if ($order->get_status() !== 'out-for-delivery') {
+        $order->update_status('out-for-delivery', 'پیک «' . $courier->display_name . '» حرکت برای تحویل سفارش را آغاز کرد.');
+        $order->save();
+      }
+
+      $updated_mission = zabilo_get_mission_by_order($oid);
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'message' => 'وضعیت سفارش به «در حال ارسال» تغییر یافت.',
+        'order'   => zabilo_format_mission_for_courier($updated_mission ?: $mission, $order),
+      ));
+    },
+  ));
+
+  // 4) Courier Deliver Action ("تحویل دادم") with 4-digit code & collected amount verification
+  register_rest_route('zabilo/v1', '/courier/orders/(?P<id>\d+)/deliver', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_courier_token',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $courier = zabilo_verify_courier_token_from_request($req);
+      if (!($courier instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'احراز هویت پیک نامعتبر است.'), 401);
+      }
+
+      global $wpdb;
+      zabilo_ensure_courier_table();
+      $table = zabilo_courier_missions_table();
+      $oid = absint($req['id']);
+
+      $mission = $wpdb->get_row(
+        $wpdb->prepare("SELECT * FROM {$table} WHERE order_id = %d AND courier_user_id = %d LIMIT 1", $oid, (int) $courier->ID),
+        ARRAY_A
+      );
+      if (!is_array($mission)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'این مأموریت به شما محول نشده یا وجود ندارد.'), 404);
+      }
+
+      $order = wc_get_order($oid);
+      if (!($order instanceof WC_Order)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش یافت نشد.'), 404);
+      }
+
+      if (($mission['status'] ?? '') === 'cancelled' || in_array((string) $order->get_status(), array('cancelled', 'refunded', 'failed', 'trash'), true)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'این سفارش لغو شده است و قابل تحویل نیست.'), 409);
+      }
+
+      if (($mission['status'] ?? '') === 'delivered' && $order->get_status() === 'completed') {
+        return rest_ensure_response(array(
+          'ok'               => true,
+          'alreadyDelivered' => true,
+          'message'          => 'این سفارش قبلاً تحویل داده شده است.',
+          'order'            => zabilo_format_mission_for_courier($mission, $order),
+        ));
+      }
+
+      $fail_key = 'zabilo_dcode_fail_' . $oid . '_' . (int) $courier->ID;
+      $fail_count = (int) get_transient($fail_key);
+      if ($fail_count >= 5) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد کدهای اشتباه بیش از حد مجاز است. لطفاً ۱۵ دقیقه دیگر یا با پشتیبانی تماس بگیرید.'), 429);
+      }
+
+      $raw_code = $req->get_param('delivery_code');
+      if ($raw_code === null) {
+        $raw_code = $req->get_param('code');
+      }
+      $submitted_code = preg_replace('/\D+/', '', zabilo_courier_to_english_digits((string) $raw_code));
+      if (strlen($submitted_code) !== 4) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'کد تحویل ۴ رقمی مشتری را وارد کنید.'), 400);
+      }
+
+      $expected_code = function_exists('zabilo_ensure_order_delivery_code')
+        ? zabilo_ensure_order_delivery_code($order)
+        : (string) $order->get_meta('_zabilo_delivery_code');
+
+      if ($expected_code === '' || !hash_equals($expected_code, $submitted_code)) {
+        set_transient($fail_key, $fail_count + 1, 15 * MINUTE_IN_SECONDS);
+        return new WP_REST_Response(array('ok' => false, 'message' => 'کد تحویل ۴ رقمی مطابقت ندارد. لطفاً کد را از مشتری دریافت کنید.'), 422);
+      }
+
+      delete_transient($fail_key);
+
+      $pay_channel = (string) ($order->get_meta('_zabilo_payment_channel') ?: $order->get_payment_method());
+      $is_cod = ($pay_channel === 'cod' || $order->get_payment_method() === 'cod');
+      $raw_collected = $req->get_param('collected_amount');
+      if ($raw_collected === null) {
+        $raw_collected = $req->get_param('collectedAmount');
+      }
+      if ($is_cod && ($raw_collected === null || $raw_collected === '' || !is_numeric($raw_collected))) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'برای سفارش پرداخت در محل، وارد کردن مبلغ دریافتی الزامی است.'), 400);
+      }
+      $collected_amount = is_numeric($raw_collected) ? max(0, (int) round((float) $raw_collected)) : 0;
+
+      $collected_method = sanitize_key((string) ($req->get_param('payment_collected_method') ?: $req->get_param('paymentCollectedMethod') ?: ($is_cod ? 'cash' : 'prepaid')));
+      if (!in_array($collected_method, array('prepaid', 'cash', 'pos', 'card_to_card', 'none'), true)) {
+        $collected_method = $is_cod ? 'cash' : 'prepaid';
+      }
+      $notes = sanitize_textarea_field((string) ($req->get_param('notes') ?: ''));
+
+      $now_mysql = current_time('mysql', true);
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET status = 'delivered', started_at = COALESCE(started_at, %s), delivered_at = %s, collected_amount = %d, payment_collected_method = %s, notes = %s, updated_at = %s WHERE id = %d AND courier_user_id = %d",
+        $now_mysql,
+        $now_mysql,
+        $collected_amount,
+        $collected_method,
+        $notes,
+        $now_mysql,
+        (int) $mission['id'],
+        (int) $courier->ID
+      ));
+
+      $order->update_meta_data('_zabilo_collected_amount', (string) $collected_amount);
+      $order->update_meta_data('_zabilo_payment_collected_method', $collected_method);
+      $order->update_meta_data('_zabilo_delivered_by_courier_id', (string) $courier->ID);
+      if ($is_cod && !$order->is_paid()) {
+        $order->set_date_paid(time());
+      }
+      $note_msg = 'سفارش با تایید کد تحویل ۴ رقمی توسط پیک «' . $courier->display_name . '» تحویل داده شد.';
+      if ($collected_amount > 0) {
+        $note_msg .= ' مبلغ دریافتی: ' . number_format($collected_amount) . ' تومان (' . $collected_method . ')';
+      }
+      $order->update_status('completed', $note_msg);
+      $order->save();
+
+      if (function_exists('zabilo_maybe_reward_referral_on_first_order')) {
+        zabilo_maybe_reward_referral_on_first_order($order);
+      }
+
+      $updated_mission = zabilo_get_mission_by_order($oid);
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'message' => 'سفارش با موفقیت تحویل داده شد و تکمیل گردید.',
+        'order'   => zabilo_format_mission_for_courier($updated_mission ?: $mission, $order),
+      ));
+    },
+  ));
+});
+
+// Admin Submenu for Managing Couriers & Assigning Delivery Missions
+add_action('admin_menu', function () {
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'مدیریت پیک‌ها و مأموریت‌های ارسال',
+    'پیک‌ها و مأموریت‌ها',
+    'manage_options',
+    'zabilo-couriers',
+    'zabilo_render_couriers_admin_page'
+  );
+}, 20);
+
+function zabilo_save_order_courier_assignment($order_id) {
+  if (!current_user_can('manage_woocommerce') && !current_user_can('manage_options')) {
+    return;
+  }
+  if (!isset($_POST['zabilo_courier_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash((string) $_POST['zabilo_courier_nonce'])), 'zabilo_assign_order_courier')) {
+    return;
+  }
+  if (!isset($_POST['zabilo_assigned_courier_id'])) {
+    return;
+  }
+  $cid = absint($_POST['zabilo_assigned_courier_id']);
+  if ($cid > 0) {
+    zabilo_assign_order_to_courier($order_id, $cid, get_current_user_id());
+  } else {
+    zabilo_unassign_order_courier($order_id);
+  }
+}
+add_action('woocommerce_process_shop_order_meta', 'zabilo_save_order_courier_assignment', 45, 1);
+
+function zabilo_render_couriers_admin_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+  zabilo_register_courier_role();
+  zabilo_ensure_courier_table();
+
+  $notice = '';
+  $err = '';
+
+  if (isset($_POST['zabilo_create_courier_btn']) && check_admin_referer('zabilo_manage_couriers')) {
+    $display_name = sanitize_text_field(wp_unslash((string) ($_POST['courier_name'] ?? '')));
+    $username = sanitize_user(wp_unslash((string) ($_POST['courier_username'] ?? '')), true);
+    $phone_raw = sanitize_text_field(wp_unslash((string) ($_POST['courier_phone'] ?? '')));
+    $phone = function_exists('zabilo_normalize_iran_phone') ? zabilo_normalize_iran_phone($phone_raw) : $phone_raw;
+    $password = (string) ($_POST['courier_password'] ?? '');
+
+    if ($display_name === '' || $username === '' || strlen($password) < 6) {
+      $err = 'نام پیک، نام کاربری معتبر و رمز عبور حداقل ۶ کاراکتری الزامی است.';
+    } elseif (username_exists($username)) {
+      $existing_user = get_user_by('login', $username);
+      if ($existing_user instanceof WP_User) {
+        $existing_user->add_role(ZABILO_COURIER_ROLE);
+        if ($phone !== '') {
+          update_user_meta($existing_user->ID, 'billing_phone', $phone);
+        }
+        delete_user_meta($existing_user->ID, '_zabilo_courier_disabled');
+        $notice = 'نقش «پیک زبیلو» به کاربر موجود (' . $username . ') اضافه شد.';
+      } else {
+        $err = 'این نام کاربری قبلاً استفاده شده است.';
+      }
+    } else {
+      $email = $username . '@courier.zabilo.local';
+      $uid = wp_insert_user(array(
+        'user_login'   => $username,
+        'user_pass'    => $password,
+        'user_email'   => $email,
+        'display_name' => $display_name,
+        'first_name'   => $display_name,
+        'role'         => ZABILO_COURIER_ROLE,
+      ));
+      if (is_wp_error($uid)) {
+        $err = $uid->get_error_message();
+      } else {
+        if ($phone !== '') {
+          update_user_meta($uid, 'billing_phone', $phone);
+        }
+        update_user_meta($uid, '_zabilo_courier_token_ver', 1);
+        $notice = 'پیک جدید «' . $display_name . '» با موفقیت ایجاد شد.';
+      }
+    }
+  }
+
+  if (isset($_POST['zabilo_toggle_courier_btn'], $_POST['courier_uid']) && check_admin_referer('zabilo_manage_couriers')) {
+    $cid = absint($_POST['courier_uid']);
+    $u = get_userdata($cid);
+    if ($u instanceof WP_User) {
+      $currently_disabled = get_user_meta($cid, '_zabilo_courier_disabled', true) === '1';
+      if ($currently_disabled) {
+        delete_user_meta($cid, '_zabilo_courier_disabled');
+        $notice = 'دسترسی پیک «' . $u->display_name . '» مجدداً فعال شد.';
+      } else {
+        update_user_meta($cid, '_zabilo_courier_disabled', '1');
+        $ver = zabilo_get_courier_token_version($cid);
+        update_user_meta($cid, '_zabilo_courier_token_ver', $ver + 1);
+        $notice = 'دسترسی پیک «' . $u->display_name . '» غیرفعال و توکن او باطل شد.';
+      }
+    }
+  }
+
+  if (isset($_POST['zabilo_assign_mission_btn']) && check_admin_referer('zabilo_manage_couriers')) {
+    $oid = absint($_POST['mission_order_id'] ?? 0);
+    $cid = absint($_POST['mission_courier_id'] ?? 0);
+    $res = zabilo_assign_order_to_courier($oid, $cid, get_current_user_id());
+    if (is_wp_error($res)) {
+      $err = $res->get_error_message();
+    } else {
+      $notice = 'سفارش #' . $oid . ' با موفقیت به پیک محول شد.';
+    }
+  }
+
+  $couriers = get_users(array(
+    'role'    => ZABILO_COURIER_ROLE,
+    'orderby' => 'ID',
+    'order'   => 'DESC',
+  ));
+
+  $assignable_orders = function_exists('wc_get_orders')
+    ? wc_get_orders(array(
+        'status'  => array('wc-processing', 'wc-on-hold', 'wc-out-for-delivery'),
+        'limit'   => 60,
+        'orderby' => 'date',
+        'order'   => 'DESC',
+      ))
+    : array();
+
+  global $wpdb;
+  $table = zabilo_courier_missions_table();
+  $missions = $wpdb->get_results("SELECT * FROM {$table} ORDER BY id DESC LIMIT 80", ARRAY_A);
+
+  $mission_status_labels = array(
+    'assigned'   => 'محول شده به پیک',
+    'on_the_way' => 'در حال ارسال (حرکت کرده)',
+    'delivered'  => 'تحویل داده شده',
+    'cancelled'  => 'لغو شده',
+  );
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>مدیریت پیک‌ها و مأموریت‌های تحویل زبیلو</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+    <?php if ($err): ?>
+      <div class="notice notice-error is-dismissible"><p><?php echo esc_html($err); ?></p></div>
+    <?php endif; ?>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;margin-top:14px;">
+      <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;">
+        <h2 style="margin-top:0;">۱. تعریف کاربر پیک جدید</h2>
+        <form method="post">
+          <?php wp_nonce_field('zabilo_manage_couriers'); ?>
+          <table class="form-table">
+            <tr>
+              <th>نام و نام خانوادگی پیک</th>
+              <td><input type="text" required name="courier_name" class="regular-text" placeholder="مثلاً رضا محمدی" /></td>
+            </tr>
+            <tr>
+              <th>نام کاربری ورود (لاتین)</th>
+              <td><input type="text" dir="ltr" required name="courier_username" class="regular-text" placeholder="courier_reza" /></td>
+            </tr>
+            <tr>
+              <th>شماره موبایل پیک</th>
+              <td><input type="text" dir="ltr" name="courier_phone" class="regular-text" placeholder="09123456789" /></td>
+            </tr>
+            <tr>
+              <th>رمز عبور اپ پیک (حداقل ۶ کاراکتر)</th>
+              <td><input type="password" dir="ltr" required minlength="6" name="courier_password" class="regular-text" /></td>
+            </tr>
+          </table>
+          <p><button type="submit" name="zabilo_create_courier_btn" class="button button-primary">ایجاد حساب پیک زبیلو</button></p>
+        </form>
+      </div>
+
+      <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;">
+        <h2 style="margin-top:0;">۲. تخصیص سفارش به پیک</h2>
+        <form method="post">
+          <?php wp_nonce_field('zabilo_manage_couriers'); ?>
+          <table class="form-table">
+            <tr>
+              <th>انتخاب سفارش آماده ارسال</th>
+              <td>
+                <select name="mission_order_id" required style="width:100%;">
+                  <option value="">— انتخاب سفارش —</option>
+                  <?php foreach ((array) $assignable_orders as $ord): ?>
+                    <?php
+                      $j_date = (string) $ord->get_meta('_zabilo_delivery_date_jalali');
+                      $win = (string) $ord->get_meta('_zabilo_delivery_window');
+                    ?>
+                    <option value="<?php echo (int) $ord->get_id(); ?>">
+                      <?php echo esc_html('#' . $ord->get_order_number() . ' — ' . trim($ord->get_billing_first_name() . ' ' . $ord->get_billing_last_name()) . ($j_date ? ' (' . $j_date . ')' : '') . ($win ? ' · ' . $win : '')); ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+              </td>
+            </tr>
+            <tr>
+              <th>انتخاب پیک</th>
+              <td>
+                <select name="mission_courier_id" required style="width:100%;">
+                  <option value="">— انتخاب پیک —</option>
+                  <?php foreach ($couriers as $cr): ?>
+                    <?php if (get_user_meta($cr->ID, '_zabilo_courier_disabled', true) === '1') continue; ?>
+                    <option value="<?php echo (int) $cr->ID; ?>">
+                      <?php echo esc_html($cr->display_name . ' (' . $cr->user_login . ')'); ?>
+                    </option>
+                  <?php endforeach; ?>
+                </select>
+              </td>
+            </tr>
+          </table>
+          <p><button type="submit" name="zabilo_assign_mission_btn" class="button button-primary">ثبت مأموریت و ارسال به اپ پیک</button></p>
+        </form>
+        <p class="description">مسیرهای وب‌سرویس اپ پیک: <code dir="ltr">/wp-json/zabilo/v1/courier/login</code> و <code dir="ltr">/courier/orders</code></p>
+      </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">فهرست پیک‌های ثبت‌شده (<?php echo (int) count($couriers); ?>)</h2>
+      <?php if (empty($couriers)): ?>
+        <p style="color:#646970;">هنوز هیچ کاربری با نقش پیک زبیلو تعریف نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th>نام پیک</th>
+              <th>نام کاربری</th>
+              <th>موبایل</th>
+              <th>وضعیت حساب</th>
+              <th>مدیریت</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($couriers as $cr): ?>
+              <?php
+                $is_disabled = get_user_meta($cr->ID, '_zabilo_courier_disabled', true) === '1';
+                $cr_phone = (string) get_user_meta($cr->ID, 'billing_phone', true);
+              ?>
+              <tr>
+                <td><strong><?php echo esc_html($cr->display_name); ?></strong></td>
+                <td><code dir="ltr"><?php echo esc_html($cr->user_login); ?></code></td>
+                <td><code dir="ltr"><?php echo esc_html($cr_phone ?: '—'); ?></code></td>
+                <td>
+                  <strong style="color:<?php echo $is_disabled ? '#b91c1c' : '#0f7b33'; ?>">
+                    <?php echo $is_disabled ? 'غیرفعال' : 'فعال'; ?>
+                  </strong>
+                </td>
+                <td>
+                  <form method="post" style="margin:0;">
+                    <?php wp_nonce_field('zabilo_manage_couriers'); ?>
+                    <input type="hidden" name="courier_uid" value="<?php echo (int) $cr->ID; ?>" />
+                    <button type="submit" name="zabilo_toggle_courier_btn" value="1" class="button button-small">
+                      <?php echo $is_disabled ? 'فعال‌سازی مجدد' : 'مسدودسازی و ابطال توکن'; ?>
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">جدول مأموریت‌های تحویل (<?php echo (int) count((array) $missions); ?>)</h2>
+      <?php if (empty($missions)): ?>
+        <p style="color:#646970;">هنوز مأموریتی برای پیک‌ها ثبت نشده است.</p>
+      <?php else: ?>
+        <table class="widefat fixed striped">
+          <thead>
+            <tr>
+              <th>سفارش</th>
+              <th>پیک</th>
+              <th>تاریخ تحویل (شمسی)</th>
+              <th>وضعیت مأموریت</th>
+              <th>مبلغ دریافتی</th>
+              <th>زمان تحویل</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($missions as $m): ?>
+              <?php
+                $cu = get_userdata((int) ($m['courier_user_id'] ?? 0));
+                $m_status = (string) ($m['status'] ?? 'assigned');
+                $ord_obj = function_exists('wc_get_order') ? wc_get_order((int) ($m['order_id'] ?? 0)) : null;
+                $edit_url = $ord_obj ? $ord_obj->get_edit_order_url() : admin_url('post.php?post=' . (int) $m['order_id'] . '&action=edit');
+              ?>
+              <tr>
+                <td>
+                  <a href="<?php echo esc_url($edit_url); ?>"><strong>#<?php echo esc_html($ord_obj ? $ord_obj->get_order_number() : (string) $m['order_id']); ?></strong></a>
+                </td>
+                <td><?php echo esc_html($cu instanceof WP_User ? $cu->display_name : ('#' . (int) $m['courier_user_id'])); ?></td>
+                <td><code dir="ltr"><?php echo esc_html(($m['delivery_date_jalali'] ?: $m['delivery_date']) ?: '—'); ?></code></td>
+                <td><strong><?php echo esc_html($mission_status_labels[$m_status] ?? $m_status); ?></strong></td>
+                <td><?php echo $m['collected_amount'] > 0 ? esc_html(number_format((int) $m['collected_amount']) . ' تومان') : '—'; ?></td>
+                <td dir="ltr"><?php echo esc_html($m['delivered_at'] ?: ($m['started_at'] ?: '—')); ?></td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php endif; ?>
+    </div>
+  </div>
+  <?php
+}

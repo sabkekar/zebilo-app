@@ -118,7 +118,7 @@ if (fs.existsSync(filePathsXml)) {
 }
 
 // 2. Patch android/app/build.gradle with Google Play Services Auth API Phone and synced app version
-let pkgVersion = '2.0.0';
+let pkgVersion = '2.1.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
   if (pkg?.version && /^\d+\.\d+\.\d+/.test(String(pkg.version))) {

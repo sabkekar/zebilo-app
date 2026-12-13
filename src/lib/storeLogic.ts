@@ -94,6 +94,14 @@ export interface DeliverySlot {
   id: string;
   dayLabel: string;
   timeLabel: string;
+  startHour?: number;
+  endHour?: number;
+  maxOrders?: number;
+  bookedOrders?: number;
+  remainingCapacity?: number | null;
+  deliveryDate?: string;
+  deliveryDateJalali?: string;
+  deliveryDateLabel?: string;
   isExpress?: boolean;
   isSameDay?: boolean;
   allowedShippingMethods?: ShippingMethodId[];
@@ -179,6 +187,10 @@ export interface DeliveryRuleConfig {
   coldChainCategories: string[];
   scheduledOnlyCategories: string[];
   sameDayCutoffHour?: number;
+  serverHourTehran?: number;
+  serverMinuteTehran?: number;
+  serverDateTehran?: string;
+  serverDateJalali?: string;
   slots: DeliverySlot[];
 }
 
@@ -214,7 +226,13 @@ export interface ZabiloRemoteConfig {
 
 export type PaymentMethodId = 'online' | 'cod' | 'wallet';
 
-export type OrderStatus = 'pending' | 'processing' | 'shipping' | 'completed' | 'cancelled';
+export type OrderStatus =
+  | 'pending'
+  | 'on_hold'
+  | 'processing'
+  | 'shipping'
+  | 'completed'
+  | 'cancelled';
 
 export interface OrderItemSummary {
   productId: number;
@@ -236,6 +254,11 @@ export interface AppOrder {
   createdAtIso: string;
   status: OrderStatus;
   deliveryWindowLabel: string;
+  deliverySlotId?: string;
+  deliveryDate?: string;
+  deliveryDateJalali?: string;
+  deliveryDateLabel?: string;
+  deliveryCode?: string;
   shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
   paymentMethodTitle: string;
@@ -463,6 +486,133 @@ export function calculateCartSummary(
   };
 }
 
+const JALALI_MONTH_NAMES = [
+  '',
+  'فروردین',
+  'اردیبهشت',
+  'خرداد',
+  'تیر',
+  'مرداد',
+  'شهریور',
+  'مهر',
+  'آبان',
+  'آذر',
+  'دی',
+  'بهمن',
+  'اسفند',
+];
+
+export function gregorianToJalali(
+  gy: number,
+  gm: number,
+  gd: number
+): { year: number; month: number; day: number } {
+  const gdm = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+  const gy2 = gm > 2 ? gy + 1 : gy;
+  let days =
+    355666 +
+    365 * gy +
+    Math.floor((gy2 + 3) / 4) -
+    Math.floor((gy2 + 99) / 100) +
+    Math.floor((gy2 + 399) / 400) +
+    gd +
+    (gdm[gm - 1] ?? 0);
+  let jy = -1595 + 33 * Math.floor(days / 12053);
+  days %= 12053;
+  jy += 4 * Math.floor(days / 1461);
+  days %= 1461;
+  if (days > 365) {
+    jy += Math.floor((days - 1) / 365);
+    days = (days - 1) % 365;
+  }
+  let jm: number;
+  let jd: number;
+  if (days < 186) {
+    jm = 1 + Math.floor(days / 31);
+    jd = 1 + (days % 31);
+  } else {
+    jm = 7 + Math.floor((days - 186) / 30);
+    jd = 1 + ((days - 186) % 30);
+  }
+  return { year: jy, month: jm, day: jd };
+}
+
+export function formatJalaliSlash(jy: number, jm: number, jd: number): string {
+  return `${String(jy).padStart(4, '0')}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`;
+}
+
+export function formatJalaliDateLabel(jy: number, jm: number, jd: number): string {
+  const monthName = JALALI_MONTH_NAMES[jm] || '';
+  return `${toPersianDigits(jd)} ${monthName} ${toPersianDigits(jy)}`.trim();
+}
+
+export interface TehranClockParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  ymd: string;
+  jalaliYmd: string;
+  jalaliLabel: string;
+}
+
+export function getTehranClockParts(now = new Date(), dayOffset = 0): TehranClockParts {
+  const target = new Date(now.getTime() + dayOffset * 86_400_000);
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(target);
+
+    const lookup = Object.fromEntries(parts.map((p) => [p.type, Number(p.value)]));
+    year = Number.isFinite(lookup.year) ? lookup.year : 0;
+    month = Number.isFinite(lookup.month) ? lookup.month : 0;
+    day = Number.isFinite(lookup.day) ? lookup.day : 0;
+    hour = Number.isFinite(lookup.hour) ? lookup.hour % 24 : 0;
+    minute = Number.isFinite(lookup.minute) ? lookup.minute : 0;
+  } catch {
+    year = 0;
+  }
+
+  if (!year || !month || !day) {
+    // Fixed UTC+03:30 fallback
+    const tehranFallback = new Date(target.getTime() + 210 * 60_000);
+    year = tehranFallback.getUTCFullYear();
+    month = tehranFallback.getUTCMonth() + 1;
+    day = tehranFallback.getUTCDate();
+    hour = tehranFallback.getUTCHours();
+    minute = tehranFallback.getUTCMinutes();
+  }
+
+  const jalali = gregorianToJalali(year, month, day);
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    ymd: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    jalaliYmd: formatJalaliSlash(jalali.year, jalali.month, jalali.day),
+    jalaliLabel: formatJalaliDateLabel(jalali.year, jalali.month, jalali.day),
+  };
+}
+
+export function generateFourDigitDeliveryCode(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
 export interface ManagedDeliveryEvaluation {
   hasColdChainItems: boolean;
   hasScheduledOnlyItems: boolean;
@@ -488,19 +638,21 @@ export function computeAvailableDeliverySlots(
   items: CartItem[],
   selectedShippingMethod: ShippingMethodId,
   rules: DeliveryRuleConfig,
-  currentHour = new Date().getHours()
+  currentHour = rules.serverHourTehran ?? getTehranClockParts().hour
 ): ManagedDeliveryEvaluation {
-  const coldSet = new Set(rules.coldChainCategories.map((c) => c.toLowerCase()));
+  const coldSet = new Set(
+    (rules.coldChainCategories || []).map((c) => (c || '').toLowerCase())
+  );
   const scheduledSet = new Set(
-    rules.scheduledOnlyCategories.map((c) => c.toLowerCase())
+    (rules.scheduledOnlyCategories || []).map((c) => (c || '').toLowerCase())
   );
 
   const hasColdChainItems = items.some((item) => {
-    const cat = item.product.categoryId.toLowerCase();
-    const catName = item.product.categoryName.toLowerCase();
-    const storage = (item.product.specs?.storage || '').toLowerCase();
-    const attrCold = (item.product.attributeSpecs || []).some((attr) => {
-      const text = `${attr.name} ${attr.value}`.toLowerCase();
+    const cat = (item.product?.categoryId || '').toLowerCase();
+    const catName = (item.product?.categoryName || '').toLowerCase();
+    const storage = (item.product?.specs?.storage || '').toLowerCase();
+    const attrCold = (item.product?.attributeSpecs || []).some((attr) => {
+      const text = `${attr?.name || ''} ${attr?.value || ''}`.toLowerCase();
       return text.includes('یخچال') || text.includes('فریز');
     });
     return (
@@ -514,7 +666,7 @@ export function computeAvailableDeliverySlots(
   });
 
   const hasScheduledOnlyItems = items.some((item) => {
-    const cat = item.product.categoryId.toLowerCase();
+    const cat = (item.product?.categoryId || '').toLowerCase();
     return scheduledSet.has(cat);
   });
 
@@ -567,8 +719,53 @@ export function computeAvailableDeliverySlots(
       ? recommendedShippingMethod
       : selectedShippingMethod;
 
+  const todayTehran = getTehranClockParts(undefined, 0);
+  const tomorrowTehran = getTehranClockParts(undefined, 1);
   const cutoff = rules.sameDayCutoffHour ?? 20;
-  const slots: ManagedDeliveryEvaluation['slots'] = rules.slots.map((slot) => {
+
+  const slots: ManagedDeliveryEvaluation['slots'] = rules.slots.map((rawSlot) => {
+    const isSameDay = rawSlot.isSameDay !== false;
+    const dateInfo = isSameDay ? todayTehran : tomorrowTehran;
+    const maxOrders = typeof rawSlot.maxOrders === 'number' ? rawSlot.maxOrders : 0;
+    const bookedOrders = typeof rawSlot.bookedOrders === 'number' ? rawSlot.bookedOrders : 0;
+    const remainingCapacity =
+      rawSlot.remainingCapacity !== undefined
+        ? rawSlot.remainingCapacity
+        : maxOrders > 0
+          ? Math.max(0, maxOrders - bookedOrders)
+          : null;
+
+    let inferredStartHour = rawSlot.startHour;
+    let inferredEndHour = rawSlot.endHour;
+    if (
+      (typeof inferredStartHour !== 'number' || typeof inferredEndHour !== 'number') &&
+      rawSlot.timeLabel
+    ) {
+      const m = toEnglishDigits(rawSlot.timeLabel).match(
+        /(\d{1,2})\s*:\s*\d{2}\s*[-–تا]+\s*(\d{1,2})\s*:\s*\d{2}/
+      );
+      if (m) {
+        const s = Number(m[1]);
+        const e = Number(m[2]);
+        if (typeof inferredStartHour !== 'number' && !rawSlot.isExpress && s >= 0 && s <= 23) {
+          inferredStartHour = s;
+        }
+        if (typeof inferredEndHour !== 'number' && e >= 1 && e <= 24) {
+          inferredEndHour = e;
+        }
+      }
+    }
+
+    const slot: DeliverySlot = {
+      ...rawSlot,
+      ...(typeof inferredStartHour === 'number' ? { startHour: inferredStartHour } : {}),
+      ...(typeof inferredEndHour === 'number' ? { endHour: inferredEndHour } : {}),
+      deliveryDate: rawSlot.deliveryDate || dateInfo.ymd,
+      deliveryDateJalali: rawSlot.deliveryDateJalali || dateInfo.jalaliYmd,
+      deliveryDateLabel: rawSlot.deliveryDateLabel || dateInfo.jalaliLabel,
+      remainingCapacity,
+    };
+
     const allowedMethods = slot.allowedShippingMethods;
     if (
       allowedMethods &&
@@ -602,7 +799,43 @@ export function computeAvailableDeliverySlots(
       return {
         ...slot,
         available: false,
-        disabledReason: 'تکمیل ظرفیت ارسال امروز',
+        disabledReason: 'مهلت ارسال امروز به پایان رسیده است',
+      };
+    }
+
+    if (
+      slot.isSameDay &&
+      !slot.isExpress &&
+      typeof slot.startHour === 'number' &&
+      slot.startHour > 0 &&
+      currentHour >= slot.startHour
+    ) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'زمان شروع این بازه گذشته است',
+      };
+    }
+
+    if (
+      slot.isSameDay &&
+      slot.isExpress &&
+      typeof slot.endHour === 'number' &&
+      slot.endHour > 0 &&
+      currentHour >= slot.endHour
+    ) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'بازه ارسال سریع برای امروز به پایان رسیده است',
+      };
+    }
+
+    if (maxOrders > 0 && bookedOrders >= maxOrders) {
+      return {
+        ...slot,
+        available: false,
+        disabledReason: 'ظرفیت این بازه تکمیل شده است',
       };
     }
 
@@ -1183,9 +1416,21 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
     customer_note: input.customerNote || '',
     meta_data: [
       { key: '_zabilo_app_source', value: 'zabilo-android-pwa' },
+      { key: '_zabilo_slot_id', value: input.deliverySlot.id },
+      ...(input.deliverySlot.deliveryDate
+        ? [{ key: '_zabilo_delivery_date', value: input.deliverySlot.deliveryDate }]
+        : []),
+      ...(input.deliverySlot.deliveryDateJalali
+        ? [{ key: '_zabilo_delivery_date_jalali', value: input.deliverySlot.deliveryDateJalali }]
+        : []),
+      ...(input.deliverySlot.deliveryDateLabel
+        ? [{ key: '_zabilo_delivery_date_jalali_label', value: input.deliverySlot.deliveryDateLabel }]
+        : []),
       {
         key: '_zabilo_delivery_window',
-        value: `${input.deliverySlot.dayLabel} - ${input.deliverySlot.timeLabel}`,
+        value: input.deliverySlot.deliveryDateLabel
+          ? `${input.deliverySlot.dayLabel} · ${input.deliverySlot.deliveryDateLabel} (${input.deliverySlot.timeLabel})`
+          : `${input.deliverySlot.dayLabel} - ${input.deliverySlot.timeLabel}`,
       },
       {
         key: '_zabilo_shipping_method',
@@ -1248,15 +1493,16 @@ export function mapWooStatusToAppStatus(status: string): OrderStatus {
   switch (status) {
     case 'pending':
       return 'pending';
+    case 'on-hold':
+      return 'on_hold';
+    case 'out-for-delivery':
+      return 'shipping';
     case 'completed':
       return 'completed';
     case 'cancelled':
     case 'refunded':
     case 'failed':
       return 'cancelled';
-    case 'on-hold':
-    case 'out-for-delivery':
-      return 'shipping';
     default:
       return 'processing';
   }
@@ -1273,6 +1519,19 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     Number.isFinite(walletUsedMeta) && walletUsedMeta > 0 ? Math.round(walletUsedMeta) : 0;
   const subtotal = Math.max(0, totalAmount - shippingFee + discountAmount + walletUsed);
   const windowMeta = wc.meta_data?.find((m) => m.key === '_zabilo_delivery_window')?.value;
+  const slotIdMeta = wc.meta_data?.find((m) => m.key === '_zabilo_slot_id')?.value;
+  const deliveryDateMeta = wc.meta_data?.find((m) => m.key === '_zabilo_delivery_date')?.value;
+  const deliveryJalaliMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_delivery_date_jalali'
+  )?.value;
+  const deliveryJalaliLabelMeta = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_delivery_date_jalali_label'
+  )?.value;
+  const deliveryCodeRaw = wc.meta_data
+    ?.find((m) => m.key === '_zabilo_delivery_code')
+    ?.value?.trim();
+  const deliveryCodeMeta =
+    deliveryCodeRaw && /^\d{4}$/.test(deliveryCodeRaw) ? deliveryCodeRaw : undefined;
   const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
     | PaymentMethodId
     | undefined;
@@ -1320,6 +1579,11 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     createdAtIso: dateObj.toISOString(),
     status: mapWooStatusToAppStatus(wc.status),
     deliveryWindowLabel: windowMeta || 'ارسال هماهنگ‌شده',
+    ...(slotIdMeta ? { deliverySlotId: slotIdMeta } : {}),
+    ...(deliveryDateMeta ? { deliveryDate: deliveryDateMeta } : {}),
+    ...(deliveryJalaliMeta ? { deliveryDateJalali: deliveryJalaliMeta } : {}),
+    ...(deliveryJalaliLabelMeta ? { deliveryDateLabel: deliveryJalaliLabelMeta } : {}),
+    ...(deliveryCodeMeta ? { deliveryCode: deliveryCodeMeta } : {}),
     paymentMethod: channelMeta || (wc.payment_method === 'cod' ? 'cod' : 'online'),
     paymentMethodTitle: wc.payment_method_title || 'پرداخت آنلاین',
     ...(gatewayProviderMeta ? { gatewayProvider: gatewayProviderMeta } : {}),
@@ -1509,8 +1773,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.0.0';
-export const APP_VERSION_CODE = 20000;
+export const APP_VERSION = '2.1.0';
+export const APP_VERSION_CODE = 20100;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';
