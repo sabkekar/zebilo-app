@@ -224,7 +224,7 @@ export interface ZabiloRemoteConfig {
   updatedAt?: string;
 }
 
-export type PaymentMethodId = 'online' | 'cod' | 'wallet';
+export type PaymentMethodId = 'online' | 'wallet';
 
 export type OrderStatus =
   | 'pending'
@@ -403,6 +403,7 @@ export function sanitizeAvatarValue(raw?: string | null): string {
 export function isValidCoordinatePair(lat?: unknown, lng?: unknown): boolean {
   if (typeof lat !== 'number' || typeof lng !== 'number') return false;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat === 0 && lng === 0) return false;
   return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
 
@@ -607,10 +608,6 @@ export function getTehranClockParts(now = new Date(), dayOffset = 0): TehranCloc
     jalaliYmd: formatJalaliSlash(jalali.year, jalali.month, jalali.day),
     jalaliLabel: formatJalaliDateLabel(jalali.year, jalali.month, jalali.day),
   };
-}
-
-export function generateFourDigitDeliveryCode(): string {
-  return String(Math.floor(1000 + Math.random() * 9000));
 }
 
 export interface ManagedDeliveryEvaluation {
@@ -1357,8 +1354,6 @@ export function getPaymentMethodTitle(method: PaymentMethodId): string {
   switch (method) {
     case 'online':
       return 'پرداخت آنلاین';
-    case 'cod':
-      return 'پرداخت درب منزل';
     case 'wallet':
       return 'کیف پول زبیلو';
   }
@@ -1370,9 +1365,9 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
   const paymentTitle = getPaymentMethodTitle(input.paymentMethod);
 
   return {
-    payment_method: input.paymentMethod === 'cod' ? 'cod' : 'bacs',
+    payment_method: input.paymentMethod === 'wallet' ? 'wallet' : 'bacs',
     payment_method_title: paymentTitle,
-    set_paid: input.paymentMethod !== 'cod',
+    set_paid: true,
     status: 'processing',
     billing: {
       first_name: firstName || 'مشتری',
@@ -1532,9 +1527,9 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     ?.value?.trim();
   const deliveryCodeMeta =
     deliveryCodeRaw && /^\d{4}$/.test(deliveryCodeRaw) ? deliveryCodeRaw : undefined;
-  const channelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value as
-    | PaymentMethodId
-    | undefined;
+  const rawChannelMeta = wc.meta_data?.find((m) => m.key === '_zabilo_payment_channel')?.value;
+  const channelMeta: PaymentMethodId =
+    rawChannelMeta === 'wallet' || wc.payment_method === 'wallet' ? 'wallet' : 'online';
   const gatewayProviderMeta = wc.meta_data?.find(
     (m) => m.key === '_zabilo_gateway_provider'
   )?.value;
@@ -1584,8 +1579,12 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     ...(deliveryJalaliMeta ? { deliveryDateJalali: deliveryJalaliMeta } : {}),
     ...(deliveryJalaliLabelMeta ? { deliveryDateLabel: deliveryJalaliLabelMeta } : {}),
     ...(deliveryCodeMeta ? { deliveryCode: deliveryCodeMeta } : {}),
-    paymentMethod: channelMeta || (wc.payment_method === 'cod' ? 'cod' : 'online'),
-    paymentMethodTitle: wc.payment_method_title || 'پرداخت آنلاین',
+    paymentMethod: channelMeta,
+    paymentMethodTitle:
+      wc.payment_method_title ||
+      (rawChannelMeta === 'cod' || wc.payment_method === 'cod'
+        ? 'پرداخت درب منزل (قدیمی)'
+        : 'پرداخت آنلاین'),
     ...(gatewayProviderMeta ? { gatewayProvider: gatewayProviderMeta } : {}),
     ...(gatewayTransIdMeta ? { gatewayTransId: gatewayTransIdMeta } : {}),
     ...(gatewayTrackingMeta ? { gatewayTrackingNumber: gatewayTrackingMeta } : {}),
@@ -1773,8 +1772,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.1.0';
-export const APP_VERSION_CODE = 20100;
+export const APP_VERSION = '2.3.0';
+export const APP_VERSION_CODE = 20300;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';

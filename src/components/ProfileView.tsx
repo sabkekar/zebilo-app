@@ -138,7 +138,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   supportPhone,
   unreadNotificationsCount = 0,
   walletOpenSignal = 0,
-  installedAppVersion = '2.1.0',
+  installedAppVersion = '2.2.0',
   availableUpdateVersion,
   isCheckingUpdate = false,
   updateCheckFeedback,
@@ -370,7 +370,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             type="button"
             onClick={onOpenNotifications}
             aria-label="اعلان‌ها"
-            className="relative min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-slate-700"
+            className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
           >
             <Bell className="w-5 h-5" />
             {unreadNotificationsCount > 0 && (
@@ -512,21 +512,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               bg: 'bg-amber-50 text-amber-600',
             },
             {
-              label: 'در حال آماده‌سازی',
+              label: 'بسته بندی',
               count: processingCount,
               filter: 'processing' as OrderStatus,
               Icon: Box,
               bg: 'bg-[#EFF7F1] text-[#0F7B33]',
             },
             {
-              label: 'ارسال شده',
+              label: 'در مسیر',
               count: shippingCount,
               filter: 'shipping' as OrderStatus,
               Icon: Truck,
               bg: 'bg-blue-50 text-blue-600',
             },
             {
-              label: 'تکمیل شده',
+              label: 'تحویل شده',
               count: completedCount,
               filter: 'completed' as OrderStatus,
               Icon: CheckCircle2,
@@ -624,7 +624,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             action: () =>
               setInfoModal({
                 title: 'روش‌های پرداخت',
-                body: 'پرداخت آنلاین بانکی، پرداخت در محل (کارتخوان سیار / نقدی) و پرداخت از کیف پول زبیلو برای ثبت سفارش فعال هستند.',
+                body: 'پرداخت آنلاین بانکی و پرداخت از کیف پول زبیلو برای ثبت سفارش فعال هستند.',
               }),
           },
           {

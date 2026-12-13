@@ -5,7 +5,6 @@ import {
   Home,
   LayoutGrid,
   Search,
-  ShoppingBasket,
   User,
   WifiOff,
   X,
@@ -49,7 +48,6 @@ import {
   APP_VERSION,
   calculateCartSummary,
   evaluateAppUpdate,
-  formatToman,
   normalizeIranPhone,
   popNavigationStack,
   pushNavigationStack,
@@ -1588,19 +1586,30 @@ export default function App() {
             data-testid="floating-cart-bubble"
             onClick={() => navigateTo('cart')}
             aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
-            className="md:hidden fixed bottom-[calc(4.85rem+var(--zabilo-safe-bottom))] left-4 z-30 min-h-[46px] rounded-full bg-[#0F7B33] text-white border-2 border-white shadow-lg shadow-emerald-950/20 px-3.5 py-2 flex items-center gap-2 hover:bg-[#0A5F26] active:scale-95 transition"
+            className="md:hidden fixed bottom-[calc(4.85rem+var(--zabilo-safe-bottom))] left-4 z-30 w-14 h-14 rounded-full bg-[#1C7C33] text-white shadow-lg shadow-emerald-950/25 flex items-center justify-center hover:bg-[#0F7B33] active:scale-95 transition"
           >
-            <span className="relative flex items-center justify-center">
-              <ShoppingBasket className="w-5 h-5" />
-              <span className="absolute -top-2 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0F7B33] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
-                {toPersianDigits(cartSummary.totalUnits)}
-              </span>
-            </span>
-            <span className="flex flex-col items-start leading-tight">
-              <span className="text-[11px] font-extrabold">سبد خرید</span>
-              <span className="text-[10px] text-emerald-100 font-bold tabular-nums">
-                {formatToman(cartSummary.subtotal)}
-              </span>
+            <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
+              <path
+                d="M11 15 C11 8.5, 25 8.5, 25 15"
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+              />
+              <rect x="4" y="14" width="28" height="3.2" rx="1.6" fill="#FFFFFF" />
+              <path
+                d="M6.5 17.5 H29.5 L27 28.5 C26.6 30.2 25.2 31.2 23.5 31.2 H12.5 C10.8 31.2 9.4 30.2 9 28.5 L6.5 17.5 Z"
+                fill="#FFFFFF"
+              />
+              <path
+                d="M13 21 V27 M18 21 V27 M23 21 V27"
+                stroke="#1C7C33"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span className="absolute -top-1 -right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#389E48] text-white text-xs font-extrabold flex items-center justify-center tabular-nums shadow-sm">
+              {toPersianDigits(cartSummary.totalUnits)}
             </span>
           </button>
         )}

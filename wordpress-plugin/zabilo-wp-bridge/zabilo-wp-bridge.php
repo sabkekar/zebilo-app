@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.0.0
+ * Version: 2.1.0
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -43,11 +43,13 @@ function zabilo_default_settings() {
     'cold_chain_categories'    => '',
     'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
-    'app_latest_version'       => '2.1.0',
+    'pending_expire_minutes'   => 15,
+    'auto_assign_single_courier' => false,
+    'app_latest_version'       => '2.3.0',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
-    'app_release_notes'        => 'پشتیبانی از تاریخ شمسی تحویل سفارش، کد تحویل ۴ رقمی و بهبود ارسال',
+    'app_release_notes'        => 'پرداخت تمام‌آنلاین، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری و بهبود مدیریت پیک‌ها',
     'app_apk_url'              => '',
     'banners' => array(
       array(
@@ -454,6 +456,47 @@ function zabilo_find_or_create_customer_by_phone($phone, $requested_name = '', $
   return get_userdata($user_id);
 }
 
+function zabilo_extract_valid_coords($lat_raw, $lng_raw) {
+  if ($lat_raw === null || $lng_raw === null || $lat_raw === '' || $lng_raw === '') {
+    return null;
+  }
+  if (!is_numeric($lat_raw) || !is_numeric($lng_raw)) {
+    return null;
+  }
+  $lat = (float) $lat_raw;
+  $lng = (float) $lng_raw;
+  if (!is_finite($lat) || !is_finite($lng)) {
+    return null;
+  }
+  if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
+    return null;
+  }
+  if ($lat == 0.0 && $lng == 0.0) {
+    return null;
+  }
+  return array(
+    'lat' => round($lat, 6),
+    'lng' => round($lng, 6),
+  );
+}
+
+function zabilo_validate_addresses_have_coords(array $raw_list) {
+  foreach ($raw_list as $item) {
+    if (!is_array($item)) {
+      continue;
+    }
+    $line = trim(sanitize_text_field((string) ($item['addressLine'] ?? $item['address_1'] ?? '')));
+    if ($line === '') {
+      continue;
+    }
+    $coords = zabilo_extract_valid_coords($item['lat'] ?? null, $item['lng'] ?? null);
+    if (!is_array($coords)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function zabilo_sanitize_addresses_list($raw) {
   if (!is_array($raw)) {
     return array();
@@ -480,13 +523,10 @@ function zabilo_sanitize_addresses_list($raw) {
       'postalCode'  => sanitize_text_field((string) ($item['postalCode'] ?? '')),
       'isDefault'   => !empty($item['isDefault']),
     );
-    if (isset($item['lat'], $item['lng']) && is_numeric($item['lat']) && is_numeric($item['lng'])) {
-      $lat_num = (float) $item['lat'];
-      $lng_num = (float) $item['lng'];
-      if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
-        $entry['lat'] = round($lat_num, 6);
-        $entry['lng'] = round($lng_num, 6);
-      }
+    $coords = zabilo_extract_valid_coords($item['lat'] ?? null, $item['lng'] ?? null);
+    if (is_array($coords)) {
+      $entry['lat'] = $coords['lat'];
+      $entry['lng'] = $coords['lng'];
     }
     $clean[] = $entry;
     if (count($clean) >= 20) {
@@ -623,7 +663,7 @@ function zabilo_default_faqs_seed() {
     array(
       'id'        => 'faq-2',
       'question'  => 'چگونه می‌توانم از موجودی کیف پول زبیلو استفاده کنم؟',
-      'answer'    => 'در مرحله تسویه حساب می‌توانید استفاده از موجودی کیف پول زبیلو را فعال کنید؛ کل موجودی شما از مبلغ سفارش کسر شده و در صورت باقی ماندن مبلغ، مابقی به‌صورت آنلاین یا نقدی درب منزل قابل پرداخت است.',
+      'answer'    => 'در مرحله تسویه حساب می‌توانید استفاده از موجودی کیف پول زبیلو را فعال کنید؛ کل موجودی شما از مبلغ سفارش کسر شده و در صورت باقی ماندن مبلغ، مابقی به‌صورت آنلاین قابل پرداخت است.',
       'sortOrder' => 2,
     ),
     array(
@@ -748,6 +788,25 @@ if (file_exists(__DIR__ . '/includes/courier.php')) {
   require_once __DIR__ . '/includes/courier.php';
 }
 
+add_filter('cron_schedules', function ($schedules) {
+  if (!is_array($schedules)) {
+    $schedules = array();
+  }
+  if (!isset($schedules['zabilo_five_minutes'])) {
+    $schedules['zabilo_five_minutes'] = array(
+      'interval' => 300,
+      'display'  => 'هر ۵ دقیقه (زبیلو)',
+    );
+  }
+  return $schedules;
+});
+
+function zabilo_schedule_pending_cleanup_cron() {
+  if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_expire_pending_orders')) {
+    wp_schedule_event(time() + 60, 'zabilo_five_minutes', 'zabilo_cron_expire_pending_orders');
+  }
+}
+
 function zabilo_activate_bridge_plugin() {
   zabilo_ensure_wallet_tables(true);
   if (function_exists('zabilo_register_courier_role')) {
@@ -756,9 +815,18 @@ function zabilo_activate_bridge_plugin() {
   if (function_exists('zabilo_ensure_courier_table')) {
     zabilo_ensure_courier_table(true);
   }
+  zabilo_schedule_pending_cleanup_cron();
+}
+
+function zabilo_deactivate_bridge_plugin() {
+  if (function_exists('wp_clear_scheduled_hook')) {
+    wp_clear_scheduled_hook('zabilo_cron_expire_pending_orders');
+  }
 }
 
 register_activation_hook(__FILE__, 'zabilo_activate_bridge_plugin');
+register_deactivation_hook(__FILE__, 'zabilo_deactivate_bridge_plugin');
+add_action('init', 'zabilo_schedule_pending_cleanup_cron', 20);
 add_action('plugins_loaded', 'zabilo_ensure_wallet_tables', 5);
 if (function_exists('zabilo_ensure_courier_table')) {
   add_action('plugins_loaded', 'zabilo_ensure_courier_table', 6);
@@ -887,12 +955,118 @@ function zabilo_ensure_order_delivery_code(WC_Order $order) {
   return $code;
 }
 
+function zabilo_cancel_unpaid_order_and_refund_wallet(WC_Order $order, $reason, $idem_prefix = 'refund_cancel_') {
+  $oid = (int) $order->get_id();
+  $wallet_used = (int) $order->get_meta('_zabilo_wallet_used');
+  $already_refunded = $order->get_meta('_zabilo_wallet_refunded') === '1';
+  $uid = (int) $order->get_customer_id();
+  if ($uid <= 0) {
+    $ord_phone = zabilo_normalize_iran_phone((string) $order->get_billing_phone());
+    if ($ord_phone !== '') {
+      $u = zabilo_find_user_by_phone($ord_phone);
+      if ($u instanceof WP_User) {
+        $uid = (int) $u->ID;
+      }
+    }
+  }
+
+  if ($wallet_used > 0 && !$already_refunded && $uid > 0) {
+    $credit_res = zabilo_credit_user_wallet(
+      $uid,
+      $wallet_used,
+      'بازگشت وجه کیف پول بابت لغو سفارش پرداخت‌نشده #' . $order->get_order_number(),
+      'refund',
+      $oid,
+      $idem_prefix . $oid
+    );
+    if (is_wp_error($credit_res)) {
+      return $credit_res;
+    }
+    $order->update_meta_data('_zabilo_wallet_refunded', '1');
+  }
+
+  $order->update_status('cancelled', $reason);
+  $order->save();
+  return true;
+}
+
+function zabilo_expire_abandoned_pending_orders($force = false) {
+  if (!function_exists('wc_get_orders') || !function_exists('wc_get_order')) {
+    return 0;
+  }
+  if (!$force && get_transient('zabilo_expire_pending_ran')) {
+    return 0;
+  }
+  set_transient('zabilo_expire_pending_ran', 1, 60);
+
+  global $wpdb;
+  $s = zabilo_get_settings();
+  $expire_minutes = max(5, min(120, (int) ($s['pending_expire_minutes'] ?? 15)));
+  $cutoff_ts = time() - ($expire_minutes * 60);
+
+  $pending_orders = wc_get_orders(array(
+    'status'  => array('wc-pending'),
+    'limit'   => 40,
+    'orderby' => 'date',
+    'order'   => 'ASC',
+    'return'  => 'objects',
+  ));
+
+  $cancelled_count = 0;
+  foreach ((array) $pending_orders as $ord) {
+    if (!($ord instanceof WC_Order)) {
+      continue;
+    }
+    $is_zabilo = ($ord->get_meta('_zabilo_source') === 'mobile_app') || ($ord->get_meta('_zabilo_slot_id') !== '');
+    if (!$is_zabilo) {
+      continue;
+    }
+    if ($ord->is_paid() || (string) $ord->get_status() !== 'pending') {
+      continue;
+    }
+    $created = $ord->get_date_created();
+    if (!$created || $created->getTimestamp() > $cutoff_ts) {
+      continue;
+    }
+
+    $oid = (int) $ord->get_id();
+    $lock_name = 'zabilo_ord_cancel_' . $oid;
+    $got_lock = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 1)', $lock_name));
+    if ((string) $got_lock !== '1') {
+      continue;
+    }
+    try {
+      $fresh = wc_get_order($oid);
+      if (!($fresh instanceof WC_Order) || $fresh->is_paid() || (string) $fresh->get_status() !== 'pending') {
+        continue;
+      }
+      $res = zabilo_cancel_unpaid_order_and_refund_wallet(
+        $fresh,
+        'لغو خودکار سفارش پرداخت‌نشده پس از ' . $expire_minutes . ' دقیقه برای آزادسازی ظرفیت بازه تحویل',
+        'refund_cancel_'
+      );
+      if (!is_wp_error($res)) {
+        $cancelled_count++;
+      }
+    } finally {
+      $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+    }
+  }
+
+  return $cancelled_count;
+}
+add_action('zabilo_cron_expire_pending_orders', function () {
+  zabilo_expire_abandoned_pending_orders(true);
+});
+
 function zabilo_count_slot_orders($slot_id, $delivery_date_ymd) {
   $clean_slot = sanitize_key((string) $slot_id);
   $clean_date = sanitize_text_field((string) $delivery_date_ymd);
   if ($clean_slot === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $clean_date) || !function_exists('wc_get_orders')) {
     return 0;
   }
+
+  zabilo_expire_abandoned_pending_orders(false);
 
   $order_ids = wc_get_orders(array(
     'status'     => array('wc-pending', 'wc-processing', 'wc-on-hold', 'wc-out-for-delivery', 'wc-completed'),
@@ -2023,7 +2197,7 @@ add_action('rest_api_init', function () {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.1.0')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.3.0')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -2501,6 +2675,9 @@ add_action('rest_api_init', function () {
       }
 
       if (is_array($addresses_raw)) {
+        if (!zabilo_validate_addresses_have_coords($addresses_raw)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'برای ذخیره هر آدرس، ثبت موقعیت دقیق روی نقشه الزامی است.'), 400);
+        }
         zabilo_save_customer_addresses($wp_user, $addresses_raw);
       }
 
@@ -2546,6 +2723,9 @@ add_action('rest_api_init', function () {
       $raw_list = $req->get_param('addresses');
       if (!is_array($raw_list)) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'لیست آدرس‌ها نامعتبر است.'), 400);
+      }
+      if (!zabilo_validate_addresses_have_coords($raw_list)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'برای ذخیره هر آدرس، ثبت موقعیت دقیق روی نقشه الزامی است.'), 400);
       }
       $saved = zabilo_save_customer_addresses($wp_user, $raw_list);
       return rest_ensure_response(array(
@@ -2672,6 +2852,10 @@ add_action('rest_api_init', function () {
         if (!is_array($address_input) || empty($address_input['addressLine'])) {
           return new WP_REST_Response(array('ok' => false, 'message' => 'آدرس تحویل الزامی است.'), 400);
         }
+        $valid_coords = zabilo_extract_valid_coords($address_input['lat'] ?? null, $address_input['lng'] ?? null);
+        if (!is_array($valid_coords)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'برای ثبت سفارش و مسیریابی پیک، ارسال موقعیت دقیق روی نقشه الزامی است.'), 400);
+        }
 
         $idem_key = sanitize_text_field((string) ($req->get_param('idempotencyKey') ?: ''));
         $idem_transient_key = $idem_key !== '' ? ('zabilo_ord_idem_' . md5($verified_phone . '|' . $idem_key)) : '';
@@ -2783,8 +2967,11 @@ add_action('rest_api_init', function () {
           }
         }
 
-        $payment_method = sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'));
-        if (!in_array($payment_method, array('online', 'cod', 'wallet'), true)) {
+        $payment_method = strtolower(trim(sanitize_text_field((string) ($req->get_param('paymentMethod') ?: 'online'))));
+        if ($payment_method === 'cod') {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'پرداخت درب منزل غیرفعال شده است. لطفاً پرداخت آنلاین یا کیف پول را انتخاب کنید.'), 400);
+        }
+        if (!in_array($payment_method, array('online', 'wallet'), true)) {
           $payment_method = 'online';
         }
         $use_wallet = !empty($req->get_param('useWallet')) || $payment_method === 'wallet';
@@ -2882,7 +3069,6 @@ add_action('rest_api_init', function () {
 
           $payment_titles = array(
             'online' => 'پرداخت آنلاین بانکی',
-            'cod'    => 'پرداخت درب منزل',
             'wallet' => 'کیف پول زبیلو',
           );
           $order->set_payment_method($payment_method);
@@ -2902,17 +3088,11 @@ add_action('rest_api_init', function () {
           $order->update_meta_data('_zabilo_shipping_method', $shipping_method);
           zabilo_ensure_order_delivery_code($order);
 
-          if (isset($address_input['lat'], $address_input['lng']) && is_numeric($address_input['lat']) && is_numeric($address_input['lng'])) {
-            $lat_num = (float) $address_input['lat'];
-            $lng_num = (float) $address_input['lng'];
-            if ($lat_num >= -90 && $lat_num <= 90 && $lng_num >= -180 && $lng_num <= 180) {
-              $lat_str = number_format($lat_num, 6, '.', '');
-              $lng_str = number_format($lng_num, 6, '.', '');
-              $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
-              $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
-              $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
-            }
-          }
+          $lat_str = number_format($valid_coords['lat'], 6, '.', '');
+          $lng_str = number_format($valid_coords['lng'], 6, '.', '');
+          $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
+          $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
+          $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
 
           $order->calculate_totals();
 
@@ -2989,14 +3169,9 @@ add_action('rest_api_init', function () {
               $order->update_meta_data('_zabilo_payment_channel', 'wallet');
               $order->set_date_paid(time());
             } else {
-              $rem_channel = $payment_method === 'cod' ? 'cod' : 'online';
-              $order->set_payment_method($rem_channel);
-              $order->set_payment_method_title(
-                $rem_channel === 'cod'
-                  ? 'پرداخت درب منزل (مابقی پس از کسر کیف پول)'
-                  : 'پرداخت آنلاین (مابقی پس از کسر کیف پول)'
-              );
-              $order->update_meta_data('_zabilo_payment_channel', $rem_channel);
+              $order->set_payment_method('online');
+              $order->set_payment_method_title('پرداخت آنلاین (مابقی پس از کسر کیف پول)');
+              $order->update_meta_data('_zabilo_payment_channel', 'online');
             }
           } else {
             $order->update_meta_data('_zabilo_payment_channel', $payment_method);
@@ -3240,29 +3415,18 @@ add_action('rest_api_init', function () {
           ));
         }
 
-        $wallet_used = (int) $order->get_meta('_zabilo_wallet_used');
-        $already_refunded = $order->get_meta('_zabilo_wallet_refunded') === '1';
+        $cancel_res = zabilo_cancel_unpaid_order_and_refund_wallet(
+          $order,
+          'لغو سفارش در انتظار پرداخت توسط مشتری از اپلیکیشن زبیلو',
+          'refund_cancel_'
+        );
+        if (is_wp_error($cancel_res)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در بازگشت مبلغ به کیف پول.'), 500);
+        }
         $uid = (int) $order->get_customer_id();
         if ($uid <= 0 && $wp_user instanceof WP_User) {
           $uid = (int) $wp_user->ID;
         }
-        if ($wallet_used > 0 && !$already_refunded && $uid > 0) {
-          $credit_res = zabilo_credit_user_wallet(
-            $uid,
-            $wallet_used,
-            'بازگشت وجه کیف پول بابت لغو سفارش پرداخت‌نشده #' . $order->get_order_number(),
-            'refund',
-            $oid,
-            'refund_cancel_' . $oid
-          );
-          if (is_wp_error($credit_res)) {
-            return new WP_REST_Response(array('ok' => false, 'message' => 'خطا در بازگشت مبلغ به کیف پول.'), 500);
-          }
-          $order->update_meta_data('_zabilo_wallet_refunded', '1');
-        }
-
-        $order->update_status('cancelled', 'لغو سفارش در انتظار پرداخت توسط مشتری از اپلیکیشن زبیلو');
-        $order->save();
 
         return rest_ensure_response(array(
           'ok'            => true,
@@ -3611,10 +3775,13 @@ add_action('woocommerce_admin_order_data_after_shipping_address', function ($ord
     echo '<p style="margin:0 0 6px;color:#0f7b33;"><strong>کسرشده از کیف پول زبیلو:</strong> ' . esc_html(number_format($wallet_used)) . ' تومان</p>';
   }
 
+  $existing_mission = function_exists('zabilo_get_mission_by_order') ? zabilo_get_mission_by_order($order->get_id()) : null;
+  $mission_locked = ($order->get_status() === 'completed') || (is_array($existing_mission) && ($existing_mission['status'] ?? '') === 'delivered');
+
   echo '<div style="margin:8px 0;padding:8px 0;border-top:1px dashed #b7dfc0;">';
   wp_nonce_field('zabilo_assign_order_courier', 'zabilo_courier_nonce');
   echo '<label for="zabilo_assigned_courier_id" style="display:block;font-weight:bold;margin-bottom:4px;">پیک مأمور تحویل:</label>';
-  echo '<select id="zabilo_assigned_courier_id" name="zabilo_assigned_courier_id" style="width:100%;max-width:260px;">';
+  echo '<select id="zabilo_assigned_courier_id" name="zabilo_assigned_courier_id" style="width:100%;max-width:260px;"' . ($mission_locked ? ' disabled="disabled"' : '') . '>';
   echo '<option value="0">— بدون پیک —</option>';
   foreach ((array) $couriers as $cr) {
     if (get_user_meta($cr->ID, '_zabilo_courier_disabled', true) === '1' && (int) $cr->ID !== $assigned_cid) {
@@ -3623,7 +3790,11 @@ add_action('woocommerce_admin_order_data_after_shipping_address', function ($ord
     echo '<option value="' . (int) $cr->ID . '" ' . selected($assigned_cid, (int) $cr->ID, false) . '>' . esc_html($cr->display_name . ' (' . $cr->user_login . ')') . '</option>';
   }
   echo '</select>';
-  echo '<p style="margin:4px 0 0;font-size:11px;color:#646970;">با ذخیره سفارش، مأموریت به‌صورت خودکار برای پیک انتخاب‌شده ارسال می‌شود.</p>';
+  if ($mission_locked) {
+    echo '<p style="margin:4px 0 0;font-size:11px;color:#0f7b33;">این سفارش تحویل داده شده است و وضعیت مأموریت پیک آن قفل می‌باشد.</p>';
+  } else {
+    echo '<p style="margin:4px 0 0;font-size:11px;color:#646970;">با ذخیره سفارش، مأموریت به‌صورت خودکار برای پیک انتخاب‌شده ارسال می‌شود.</p>';
+  }
   echo '</div>';
 
   if ($lat !== '' && $lng !== '' && $map_url) {
@@ -4396,7 +4567,9 @@ function zabilo_render_admin_page() {
       'cold_chain_categories'     => sanitize_text_field($_POST['cold_chain_categories'] ?? ''),
       'scheduled_only_categories' => sanitize_text_field($_POST['scheduled_only_categories'] ?? ''),
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.1.0')),
+      'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
+      'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.3.0')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4419,8 +4592,8 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۰.۰):</strong>
-      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، کد تحویل ۴ رقمی، مدیریت پیک‌ها و مأموریت‌ها، درگاه پرداخت آنلاین آقای پرداخت، کیف پول و دعوت از دوستان).
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۱.۰):</strong>
+      کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
     </div>
@@ -4561,6 +4734,19 @@ function zabilo_render_admin_page() {
             <th>ساعت قطع ارسال هم‌روز (۰ تا ۲۳)</th>
             <td><input type="number" dir="ltr" min="0" max="23" name="same_day_cutoff_hour" value="<?php echo esc_attr($s['same_day_cutoff_hour']); ?>" /></td>
           </tr>
+          <tr>
+            <th>لغو خودکار سفارش‌های در انتظار پرداخت (دقیقه)</th>
+            <td>
+              <input type="number" dir="ltr" min="5" max="120" name="pending_expire_minutes" value="<?php echo esc_attr($s['pending_expire_minutes'] ?? 15); ?>" />
+              <p class="description">سفارش‌های آنلاین پرداخت‌نشده (<code>pending</code>) پس از این مدت به‌طور خودکار لغو می‌شوند تا ظرفیت بازه تحویل آزاد و مبلغ کسرشده از کیف پول بازگشت داده شود (پیش‌فرض ۱۵ دقیقه).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>تخصیص خودکار به تنها پیک فعال</th>
+            <td>
+              <label><input type="checkbox" name="auto_assign_single_courier" value="1" <?php checked(!empty($s['auto_assign_single_courier'])); ?> /> هر سفارش پرداخت‌شده و در حال آماده‌سازی (<code>processing</code>) وقتی دقیقاً ۱ پیک فعال تعریف شده باشد، خودکار به او محول شود</label>
+            </td>
+          </tr>
         </table>
 
         <h3>بازه‌های زمانی تحویل، ساعت شروع/پایان (به وقت تهران) و سقف سفارش هر بازه</h3>
@@ -4595,8 +4781,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.1.0'); ?>" placeholder="2.1.0" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.2.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.3.0'); ?>" placeholder="2.3.0" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.3.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>

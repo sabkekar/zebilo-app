@@ -4,7 +4,6 @@ import {
   buildInviteMessage,
   calculateCartSummary,
   computeWalletSplit,
-  generateFourDigitDeliveryCode,
   getPaymentMethodTitle,
   getTehranClockParts,
   isValidCoordinatePair,
@@ -1287,9 +1286,7 @@ export async function createStoreOrder(
   const offlineSplit = computeWalletSplit(cachedBalance, summary.totalPayable, useWalletFlag);
   const offlineEffectiveMethod: PaymentMethodId = offlineSplit.coveredByWalletFull
     ? 'wallet'
-    : payload.paymentMethod === 'cod'
-      ? 'cod'
-      : 'online';
+    : 'online';
   const offlinePaymentTitle =
     offlineSplit.walletUsed > 0 && offlineSplit.remainingPayable > 0
       ? `${getPaymentMethodTitle(offlineEffectiveMethod)} (مابقی پس از کسر کیف پول)`
@@ -1322,7 +1319,6 @@ export async function createStoreOrder(
     deliveryDate: resolvedDeliveryDate,
     deliveryDateJalali: resolvedJalaliYmd,
     deliveryDateLabel: resolvedJalaliLabel,
-    deliveryCode: generateFourDigitDeliveryCode(),
     shippingMethod,
     paymentMethod: offlineEffectiveMethod,
     paymentMethodTitle: offlinePaymentTitle,

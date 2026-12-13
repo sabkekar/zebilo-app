@@ -15,7 +15,6 @@ import {
   formatJalaliDateLabel,
   formatJalaliSlash,
   formatToman,
-  generateFourDigitDeliveryCode,
   getProductDisplaySpecs,
   getTehranClockParts,
   gregorianToJalali,
@@ -156,7 +155,7 @@ test('buildWooOrderPayload produces valid WooCommerce REST API v3 payload', () =
       timeLabel: 'تا ۲ ساعت',
       isExpress: true,
     },
-    paymentMethod: 'cod',
+    paymentMethod: 'online',
     customerNote: 'زنگ بزنید',
     couponCode: 'ZABILO20',
     items: [{ product: milk, quantity: 2 }],
@@ -164,8 +163,8 @@ test('buildWooOrderPayload produces valid WooCommerce REST API v3 payload', () =
     discountAmount: 20000,
   });
 
-  assert.equal(payload.payment_method, 'cod');
-  assert.equal(payload.set_paid, false);
+  assert.equal(payload.payment_method, 'bacs');
+  assert.equal(payload.set_paid, true);
   assert.equal(payload.billing.phone, '09121234567');
   assert.equal(payload.line_items[0].product_id, 501);
   assert.equal(payload.line_items[0].quantity, 2);
@@ -246,6 +245,8 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
       label: 'منزل',
       addressLine: 'خیابان مطهری، پلاک ۱۰',
       city: 'تهران',
+      lat: 35.6892,
+      lng: 51.389,
     },
     deliverySlot: {
       id: 'express',
@@ -260,6 +261,7 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   assert.equal(orderRes.order?.subtotal, 48000);
   assert.ok((orderRes.order?.totalAmount ?? 0) >= 48000);
   assert.equal(orderRes.order?.shippingMethod, 'express');
+  assert.equal(orderRes.order?.deliveryCode, undefined);
 
   const customSummary = calculateCartSummary([{ product: milk, quantity: 2 }], null, 0, {
     freeShippingThreshold: 40000,
@@ -427,6 +429,7 @@ test('sanitizeAvatarValue accepts presets, HTTPS URLs, and safe raster data URIs
 
 test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delivery map coordinates safely', () => {
   assert.equal(isValidCoordinatePair(35.6892, 51.389), true);
+  assert.equal(isValidCoordinatePair(0, 0), false);
   assert.equal(isValidCoordinatePair(95, 51.389), false);
   assert.equal(isValidCoordinatePair(35.6892, 185), false);
   assert.equal(isValidCoordinatePair(undefined, 51.389), false);
@@ -475,12 +478,13 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
   assert.equal(mappedOrder.deliveryMapUrl, 'https://maps.google.com/?q=35.689200,51.389000');
 });
 
-test('WP plugin v2.0.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, Jalali slots & capacity, delivery codes, and courier module', () => {
+test('WP plugin v2.1.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, Jalali slots & capacity, delivery codes, and courier module', () => {
   const phpPluginSource = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.0.0'));
+  assert.ok(phpPluginSource.includes('Version: 2.1.0'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.3\.0'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -635,7 +639,7 @@ test('buildInviteMessage, validateReferralPhone, and canPayWithWallet enforce sa
     shipping_total: '0',
     discount_total: '0',
     payment_method: 'cod',
-    payment_method_title: 'پرداخت درب منزل (مابقی پس از کسر کیف پول)',
+    payment_method_title: 'پرداخت تاریخی ثبت‌شده (مابقی پس از کسر کیف پول)',
     meta_data: [
       { key: '_zabilo_payment_channel', value: 'cod' },
       { key: '_zabilo_wallet_used', value: '25000' },
@@ -645,7 +649,7 @@ test('buildInviteMessage, validateReferralPhone, and canPayWithWallet enforce sa
   assert.equal(partialWalletOrder.walletUsed, 25000);
   assert.equal(partialWalletOrder.totalAmount, 145000);
   assert.equal(partialWalletOrder.subtotal, 170000);
-  assert.equal(partialWalletOrder.paymentMethod, 'cod');
+  assert.equal(partialWalletOrder.paymentMethod, 'online');
 });
 
 test('Android native configuration embeds synchronous SharedPreferences auth storage, speech search, and share bridges', () => {
@@ -792,14 +796,14 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.1.0');
-  assert.equal(compareSemVer('2.1.0', '2.1.0'), 0);
-  assert.equal(compareSemVer('v۲.۲.۰', '2.1.0'), 1);
+  assert.equal(APP_VERSION, '2.3.0');
+  assert.equal(compareSemVer('2.3.0', '2.3.0'), 0);
+  assert.equal(compareSemVer('v۲.۴.۰', '2.3.0'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
-    sanitizeSafeUpdateUrl('https://zebilo.ir/downloads/zebilo-2.1.0.apk'),
-    'https://zebilo.ir/downloads/zebilo-2.1.0.apk'
+    sanitizeSafeUpdateUrl('https://zebilo.ir/downloads/zebilo-2.2.0.apk'),
+    'https://zebilo.ir/downloads/zebilo-2.2.0.apk'
   );
   assert.equal(sanitizeSafeUpdateUrl('http://zebilo.ir/app.apk'), undefined);
   assert.equal(sanitizeSafeUpdateUrl('javascript:alert(1)'), undefined);
@@ -1063,7 +1067,7 @@ test('mapWooStatusToAppStatus distinguishes on_hold from shipping and mapWooOrde
   assert.equal(unsafeUrlOrder.paymentUrl, undefined);
 });
 
-test('Jalali calendar conversion, per-slot startHour/capacity enforcement, and 4-digit delivery codes work accurately', () => {
+test('Jalali calendar conversion, per-slot startHour/capacity enforcement, and server-only delivery codes work accurately', () => {
   const nowruz = gregorianToJalali(2026, 3, 21);
   assert.deepEqual(nowruz, { year: 1405, month: 1, day: 1 });
   assert.equal(formatJalaliSlash(nowruz.year, nowruz.month, nowruz.day), '1405/01/01');
@@ -1079,8 +1083,11 @@ test('Jalali calendar conversion, per-slot startHour/capacity enforcement, and 4
   assert.equal(tehran.hour, 13);
   assert.equal(tehran.minute, 30);
 
-  const code = generateFourDigitDeliveryCode();
-  assert.match(code, /^\d{4}$/);
+  const zabiloApiSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'),
+    'utf-8'
+  );
+  assert.equal(zabiloApiSrc.includes('generateFourDigitDeliveryCode'), false);
 
   const rules: DeliveryRuleConfig = {
     freeShippingThreshold: 500000,
@@ -1218,3 +1225,75 @@ test('WP plugin scheduling, courier role/module, and customer-only delivery code
   );
   assert.equal(formatterMatch[0].includes("'deliveryCode'"), false);
 });
+
+test('COD removal, courier status guards, delivered protection, status sync, abandoned pending cron, sole-courier auto-assign, and server location validation invariants hold', () => {
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  const courierPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
+    'utf-8'
+  );
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const checkoutSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
+    'utf-8'
+  );
+  const profileSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProfileView.tsx'),
+    'utf-8'
+  );
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
+  const pkgJson = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8')
+  ) as { version: string };
+
+  // 1. Version bump & service worker cache bump
+  assert.equal(pkgJson.version, '2.3.0');
+  assert.ok(swSrc.includes('zabilo-pwa-v8'));
+
+  // 2. COD completely removed from client UI and rejected on server/plugin
+  assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
+  assert.equal(profileSrc.includes('پرداخت درب منزل'), false);
+  assert.ok(serverSrc.includes("toLowerCase() === 'cod'"));
+  assert.ok(serverSrc.includes('پرداخت درب منزل غیرفعال شده است'));
+  assert.ok(mainPhp.includes("$payment_method === 'cod'"));
+  assert.ok(mainPhp.includes('پرداخت درب منزل غیرفعال شده است'));
+
+  // 3. Server-side mandatory coordinate validation
+  assert.ok(serverSrc.includes('isValidCoordinatePair(body.address.lat, body.address.lng)'));
+  assert.ok(mainPhp.includes('zabilo_extract_valid_coords'));
+  assert.ok(mainPhp.includes('zabilo_validate_addresses_have_coords'));
+  assert.ok(mainPhp.includes('ثبت موقعیت دقیق روی نقشه الزامی است'));
+
+  // 4. Courier depart & deliver restricted to processing / out-for-delivery
+  assert.ok(courierPhp.includes("$wc_status !== 'processing'"));
+  assert.ok(courierPhp.includes("in_array($wc_status, array('processing', 'out-for-delivery'), true)"));
+
+  // 5. Delivered missions never resurrected on order re-save
+  assert.ok(courierPhp.includes("'already_delivered'"));
+  assert.ok(mainPhp.includes('disabled="disabled"'));
+
+  // 6. Manual WooCommerce order status change syncs courier mission
+  assert.ok(courierPhp.includes('zabilo_sync_mission_on_order_status_change'));
+  assert.ok(courierPhp.includes("add_action('woocommerce_order_status_changed'"));
+
+  // 7. No fake delivery code generation in server.ts or zabiloApi.ts
+  assert.equal(serverSrc.includes('generateFourDigitDeliveryCode'), false);
+
+  // 8. Abandoned pending order auto-cancellation (cron + slot check + local cleanup)
+  assert.ok(mainPhp.includes('pending_expire_minutes'));
+  assert.ok(mainPhp.includes('zabilo_five_minutes'));
+  assert.ok(mainPhp.includes('zabilo_cron_expire_pending_orders'));
+  assert.ok(mainPhp.includes('zabilo_cancel_unpaid_order_and_refund_wallet'));
+  assert.ok(mainPhp.includes('zabilo_expire_abandoned_pending_orders'));
+  assert.ok(serverSrc.includes('expireLocalAbandonedPendingOrders'));
+
+  // 9. Optional auto-assign to sole active courier
+  assert.ok(mainPhp.includes('auto_assign_single_courier'));
+  assert.ok(courierPhp.includes('zabilo_get_active_courier_users'));
+  assert.ok(courierPhp.includes('zabilo_maybe_auto_assign_sole_courier'));
+  assert.ok(courierPhp.includes("add_action('woocommerce_order_status_processing'"));
+});
+

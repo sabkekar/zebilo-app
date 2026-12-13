@@ -96,9 +96,9 @@ export const ZabiloBasketBadgeIcon: React.FC<{
       type="button"
       onClick={onClick}
       aria-label={ariaLabel}
-      className="relative inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-xl text-[#0F7B33] hover:bg-[#EFF7F1] active:scale-95 transition"
+      className="relative inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 text-[#0F7B33] hover:bg-[#EFF7F1] hover:border-[#0F7B33]/40 active:scale-95 transition"
     >
-      <svg viewBox="0 0 36 36" className="w-8 h-8" aria-hidden="true">
+      <svg viewBox="0 0 36 36" className="w-6 h-6" aria-hidden="true">
         <path
           d="M10 15 C10 8, 26 8, 26 15"
           fill="none"
@@ -118,7 +118,7 @@ export const ZabiloBasketBadgeIcon: React.FC<{
         />
       </svg>
       {count > 0 && (
-        <span className="absolute -top-0.5 -right-0.5 min-w-[20px] h-[20px] px-1 rounded-full bg-[#0F7B33] text-white border-2 border-white text-[11px] font-bold flex items-center justify-center tabular-nums shadow-sm">
+        <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0F7B33] text-white text-[9px] font-black flex items-center justify-center tabular-nums shadow-xs">
           {toPersianDigits(count)}
         </span>
       )}

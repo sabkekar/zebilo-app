@@ -106,6 +106,24 @@ function zabilo_is_active_courier_user($user) {
   return true;
 }
 
+function zabilo_get_active_courier_users() {
+  if (!function_exists('get_users') || !defined('ZABILO_COURIER_ROLE')) {
+    return array();
+  }
+  $users = get_users(array(
+    'role'    => ZABILO_COURIER_ROLE,
+    'orderby' => 'ID',
+    'order'   => 'ASC',
+  ));
+  $active = array();
+  foreach ((array) $users as $u) {
+    if (zabilo_is_active_courier_user($u)) {
+      $active[] = $u;
+    }
+  }
+  return $active;
+}
+
 function zabilo_get_courier_token_version($user_id) {
   $ver = (int) get_user_meta(absint($user_id), '_zabilo_courier_token_ver', true);
   return $ver > 0 ? $ver : 1;
@@ -214,6 +232,16 @@ function zabilo_assign_order_to_courier($order_id, $courier_user_id, $assigned_b
     return new WP_Error('invalid_order', 'سفارش مورد نظر یافت نشد.');
   }
 
+  $order_status = (string) $order->get_status();
+  if (in_array($order_status, array('cancelled', 'refunded', 'failed', 'trash'), true)) {
+    return new WP_Error('invalid_order_status', 'امکان تخصیص پیک برای سفارش لغوشده یا نامعتبر وجود ندارد.');
+  }
+
+  $existing = zabilo_get_mission_by_order($oid);
+  if (($existing && ($existing['status'] ?? '') === 'delivered') || $order_status === 'completed') {
+    return new WP_Error('already_delivered', 'این سفارش قبلاً تحویل داده شده است و وضعیت مأموریت آن قابل تغییر نیست.');
+  }
+
   $courier = $cid > 0 ? get_userdata($cid) : null;
   if (!zabilo_is_active_courier_user($courier)) {
     return new WP_Error('invalid_courier', 'پیک انتخاب‌شده معتبر یا فعال نیست.');
@@ -230,23 +258,34 @@ function zabilo_assign_order_to_courier($order_id, $courier_user_id, $assigned_b
 
   $table = zabilo_courier_missions_table();
   $now_mysql = current_time('mysql', true);
-  $existing = zabilo_get_mission_by_order($oid);
 
   if ($existing) {
-    $next_status = in_array($existing['status'], array('assigned', 'on_the_way'), true)
-      ? $existing['status']
-      : 'assigned';
-    $updated = $wpdb->query($wpdb->prepare(
-      "UPDATE {$table} SET courier_user_id = %d, assigned_by = %d, delivery_date = %s, delivery_date_jalali = %s, slot_id = %s, status = %s, updated_at = %s WHERE order_id = %d",
-      $cid,
-      absint($assigned_by),
-      $delivery_date,
-      $delivery_jalali,
-      $slot_id,
-      $next_status,
-      $now_mysql,
-      $oid
-    ));
+    $is_active_mission = in_array($existing['status'], array('assigned', 'on_the_way'), true);
+    if ($is_active_mission) {
+      $updated = $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET courier_user_id = %d, assigned_by = %d, delivery_date = %s, delivery_date_jalali = %s, slot_id = %s, status = %s, updated_at = %s WHERE order_id = %d",
+        $cid,
+        absint($assigned_by),
+        $delivery_date,
+        $delivery_jalali,
+        $slot_id,
+        $existing['status'],
+        $now_mysql,
+        $oid
+      ));
+    } else {
+      // Re-assigning a previously cancelled mission resets delivery timestamps safely
+      $updated = $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET courier_user_id = %d, assigned_by = %d, delivery_date = %s, delivery_date_jalali = %s, slot_id = %s, status = 'assigned', started_at = NULL, delivered_at = NULL, collected_amount = 0, payment_collected_method = '', updated_at = %s WHERE order_id = %d",
+        $cid,
+        absint($assigned_by),
+        $delivery_date,
+        $delivery_jalali,
+        $slot_id,
+        $now_mysql,
+        $oid
+      ));
+    }
     if ($updated === false) {
       return new WP_Error('mission_update_failed', 'خطا در به‌روزرسانی مأموریت پیک.');
     }
@@ -529,25 +568,32 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش یافت نشد.'), 404);
       }
 
-      if (in_array((string) $order->get_status(), array('cancelled', 'refunded', 'failed', 'trash', 'completed'), true) || ($mission['status'] ?? '') === 'cancelled' || ($mission['status'] ?? '') === 'delivered') {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'وضعیت این سفارش اجازه شروع ارسال را نمی‌دهد.'), 409);
-      }
+      $wc_status = (string) $order->get_status();
+      $m_status = (string) ($mission['status'] ?? '');
 
-      $now_mysql = current_time('mysql', true);
-      if (($mission['status'] ?? '') !== 'on_the_way') {
-        $wpdb->query($wpdb->prepare(
-          "UPDATE {$table} SET status = 'on_the_way', started_at = COALESCE(started_at, %s), updated_at = %s WHERE id = %d AND courier_user_id = %d",
-          $now_mysql,
-          $now_mysql,
-          (int) $mission['id'],
-          (int) $courier->ID
+      if ($wc_status === 'out-for-delivery' && $m_status === 'on_the_way') {
+        return rest_ensure_response(array(
+          'ok'      => true,
+          'message' => 'وضعیت سفارش در حال حاضر «در حال ارسال» است.',
+          'order'   => zabilo_format_mission_for_courier($mission, $order),
         ));
       }
 
-      if ($order->get_status() !== 'out-for-delivery') {
-        $order->update_status('out-for-delivery', 'پیک «' . $courier->display_name . '» حرکت برای تحویل سفارش را آغاز کرد.');
-        $order->save();
+      if ($wc_status !== 'processing' || $m_status !== 'assigned') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'شروع ارسال فقط برای سفارش‌های در حال آماده‌سازی مجاز است.'), 409);
       }
+
+      $now_mysql = current_time('mysql', true);
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET status = 'on_the_way', started_at = COALESCE(started_at, %s), updated_at = %s WHERE id = %d AND courier_user_id = %d",
+        $now_mysql,
+        $now_mysql,
+        (int) $mission['id'],
+        (int) $courier->ID
+      ));
+
+      $order->update_status('out-for-delivery', 'پیک «' . $courier->display_name . '» حرکت برای تحویل سفارش را آغاز کرد.');
+      $order->save();
 
       $updated_mission = zabilo_get_mission_by_order($oid);
       return rest_ensure_response(array(
@@ -558,7 +604,7 @@ add_action('rest_api_init', function () {
     },
   ));
 
-  // 4) Courier Deliver Action ("تحویل دادم") with 4-digit code & collected amount verification
+  // 4) Courier Deliver Action ("تحویل دادم") with 4-digit code verification
   register_rest_route('zabilo/v1', '/courier/orders/(?P<id>\d+)/deliver', array(
     'methods'             => 'POST',
     'permission_callback' => 'zabilo_rest_require_courier_token',
@@ -589,17 +635,20 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش یافت نشد.'), 404);
       }
 
-      if (($mission['status'] ?? '') === 'cancelled' || in_array((string) $order->get_status(), array('cancelled', 'refunded', 'failed', 'trash'), true)) {
-        return new WP_REST_Response(array('ok' => false, 'message' => 'این سفارش لغو شده است و قابل تحویل نیست.'), 409);
-      }
+      $wc_status = (string) $order->get_status();
+      $m_status = (string) ($mission['status'] ?? '');
 
-      if (($mission['status'] ?? '') === 'delivered' && $order->get_status() === 'completed') {
+      if ($m_status === 'delivered' && $wc_status === 'completed') {
         return rest_ensure_response(array(
           'ok'               => true,
           'alreadyDelivered' => true,
           'message'          => 'این سفارش قبلاً تحویل داده شده است.',
           'order'            => zabilo_format_mission_for_courier($mission, $order),
         ));
+      }
+
+      if (!in_array($wc_status, array('processing', 'out-for-delivery'), true) || !in_array($m_status, array('assigned', 'on_the_way'), true)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'تحویل سفارش فقط برای سفارش‌های در حال آماده‌سازی یا در حال ارسال مجاز است.'), 409);
       }
 
       $fail_key = 'zabilo_dcode_fail_' . $oid . '_' . (int) $courier->ID;
@@ -707,6 +756,13 @@ function zabilo_save_order_courier_assignment($order_id) {
   if (!isset($_POST['zabilo_assigned_courier_id'])) {
     return;
   }
+
+  $existing = zabilo_get_mission_by_order($order_id);
+  $order = function_exists('wc_get_order') ? wc_get_order($order_id) : null;
+  if (($existing && ($existing['status'] ?? '') === 'delivered') || ($order instanceof WC_Order && $order->get_status() === 'completed')) {
+    return;
+  }
+
   $cid = absint($_POST['zabilo_assigned_courier_id']);
   if ($cid > 0) {
     zabilo_assign_order_to_courier($order_id, $cid, get_current_user_id());
@@ -715,6 +771,93 @@ function zabilo_save_order_courier_assignment($order_id) {
   }
 }
 add_action('woocommerce_process_shop_order_meta', 'zabilo_save_order_courier_assignment', 45, 1);
+
+function zabilo_sync_mission_on_order_status_change($order_id, $old_status, $new_status, $order = null) {
+  $oid = absint($order_id);
+  if ($oid <= 0) {
+    return;
+  }
+  $mission = zabilo_get_mission_by_order($oid);
+  if (!is_array($mission)) {
+    return;
+  }
+  $current_mission_status = (string) ($mission['status'] ?? '');
+  if ($current_mission_status === 'delivered') {
+    return;
+  }
+
+  $clean_status = preg_replace('/^wc-/', '', sanitize_key((string) $new_status));
+  global $wpdb;
+  $table = zabilo_courier_missions_table();
+  $now_mysql = current_time('mysql', true);
+
+  if ($clean_status === 'out-for-delivery') {
+    if ($current_mission_status !== 'on_the_way') {
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET status = 'on_the_way', started_at = COALESCE(started_at, %s), updated_at = %s WHERE order_id = %d AND status <> 'delivered'",
+        $now_mysql,
+        $now_mysql,
+        $oid
+      ));
+    }
+  } elseif ($clean_status === 'completed') {
+    $wpdb->query($wpdb->prepare(
+      "UPDATE {$table} SET status = 'delivered', started_at = COALESCE(started_at, %s), delivered_at = COALESCE(delivered_at, %s), updated_at = %s WHERE order_id = %d",
+      $now_mysql,
+      $now_mysql,
+      $now_mysql,
+      $oid
+    ));
+  } elseif ($clean_status === 'processing') {
+    if ($current_mission_status === 'on_the_way') {
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET status = 'assigned', updated_at = %s WHERE order_id = %d AND status = 'on_the_way'",
+        $now_mysql,
+        $oid
+      ));
+    }
+  } elseif (in_array($clean_status, array('cancelled', 'refunded', 'failed', 'trash'), true)) {
+    if ($current_mission_status !== 'cancelled') {
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$table} SET status = 'cancelled', updated_at = %s WHERE order_id = %d AND status <> 'delivered'",
+        $now_mysql,
+        $oid
+      ));
+    }
+  }
+}
+add_action('woocommerce_order_status_changed', 'zabilo_sync_mission_on_order_status_change', 20, 4);
+
+function zabilo_maybe_auto_assign_sole_courier($order_or_id) {
+  if (!function_exists('zabilo_get_settings')) {
+    return false;
+  }
+  $s = zabilo_get_settings();
+  if (empty($s['auto_assign_single_courier'])) {
+    return false;
+  }
+  $order = $order_or_id instanceof WC_Order ? $order_or_id : (function_exists('wc_get_order') ? wc_get_order($order_or_id) : null);
+  if (!($order instanceof WC_Order)) {
+    return false;
+  }
+  if ((string) $order->get_status() !== 'processing') {
+    return false;
+  }
+  $oid = (int) $order->get_id();
+  if ($oid <= 0 || $order->get_meta('_zabilo_assigned_courier_id')) {
+    return false;
+  }
+  if (zabilo_get_mission_by_order($oid)) {
+    return false;
+  }
+  $active_couriers = zabilo_get_active_courier_users();
+  if (count($active_couriers) !== 1) {
+    return false;
+  }
+  $res = zabilo_assign_order_to_courier($oid, (int) $active_couriers[0]->ID, 0);
+  return !is_wp_error($res);
+}
+add_action('woocommerce_order_status_processing', 'zabilo_maybe_auto_assign_sole_courier', 15, 1);
 
 function zabilo_render_couriers_admin_page() {
   if (!current_user_can('manage_options')) {
@@ -797,15 +940,30 @@ function zabilo_render_couriers_admin_page() {
     }
   }
 
+  if (isset($_POST['zabilo_save_auto_assign_btn']) && check_admin_referer('zabilo_manage_couriers') && defined('ZABILO_BRIDGE_OPTION')) {
+    $saved_opt = get_option(ZABILO_BRIDGE_OPTION, array());
+    if (!is_array($saved_opt)) {
+      $saved_opt = array();
+    }
+    $saved_opt['auto_assign_single_courier'] = !empty($_POST['auto_assign_single_courier']);
+    update_option(ZABILO_BRIDGE_OPTION, $saved_opt);
+    $notice = !empty($saved_opt['auto_assign_single_courier'])
+      ? 'تخصیص خودکار سفارش‌های در حال آماده‌سازی به تنها پیک فعال روشن شد.'
+      : 'تخصیص خودکار به تنها پیک فعال غیرفعال شد.';
+  }
+
   $couriers = get_users(array(
     'role'    => ZABILO_COURIER_ROLE,
     'orderby' => 'ID',
     'order'   => 'DESC',
   ));
+  $active_courier_count = count(zabilo_get_active_courier_users());
+  $zabilo_cfg = function_exists('zabilo_get_settings') ? zabilo_get_settings() : array();
+  $auto_assign_enabled = !empty($zabilo_cfg['auto_assign_single_courier']);
 
   $assignable_orders = function_exists('wc_get_orders')
     ? wc_get_orders(array(
-        'status'  => array('wc-processing', 'wc-on-hold', 'wc-out-for-delivery'),
+        'status'  => array('wc-processing', 'wc-out-for-delivery'),
         'limit'   => 60,
         'orderby' => 'date',
         'order'   => 'DESC',
@@ -835,6 +993,18 @@ function zabilo_render_couriers_admin_page() {
     <?php if ($err): ?>
       <div class="notice notice-error is-dismissible"><p><?php echo esc_html($err); ?></p></div>
     <?php endif; ?>
+
+    <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <form method="post" style="margin:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <?php wp_nonce_field('zabilo_manage_couriers'); ?>
+        <label style="font-weight:bold;">
+          <input type="checkbox" name="auto_assign_single_courier" value="1" <?php checked($auto_assign_enabled); ?> />
+          تخصیص خودکار سفارش‌های در حال آماده‌سازی (processing) وقتی دقیقاً ۱ پیک فعال وجود دارد
+        </label>
+        <button type="submit" name="zabilo_save_auto_assign_btn" class="button">ذخیره</button>
+      </form>
+      <span style="font-size:12px;color:#0f7b33;">پیک‌های فعال فعلی: <strong><?php echo (int) $active_courier_count; ?></strong></span>
+    </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;margin-top:14px;">
       <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;">

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowRight,
-  Banknote,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -223,11 +222,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   useEffect(() => {
     if (paymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
-      setPaymentMethod(onlineGatewayDisabled ? 'cod' : 'online');
-    } else if (paymentMethod === 'online' && onlineGatewayDisabled) {
-      setPaymentMethod('cod');
+      setPaymentMethod('online');
     }
-  }, [onlineGatewayDisabled, paymentMethod, walletSplit.coveredByWalletFull]);
+  }, [paymentMethod, walletSplit.coveredByWalletFull]);
 
   const isInIframe =
     typeof window !== 'undefined' &&
@@ -438,14 +435,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setSubmitError('لطفاً بازه زمانی تحویل را انتخاب کنید.');
       return;
     }
+    if (!walletSplit.coveredByWalletFull && onlineGatewayDisabled) {
+      setSubmitError(
+        'درگاه پرداخت آنلاین در حال حاضر غیرفعال است و تنها پرداخت کامل از کیف پول امکان‌پذیر است.'
+      );
+      return;
+    }
     setIsSubmitting(true);
     setSubmitError('');
 
     const submittedMethod: PaymentMethodId = walletSplit.coveredByWalletFull
       ? 'wallet'
-      : paymentMethod === 'cod'
-        ? 'cod'
-        : 'online';
+      : 'online';
 
     try {
       const data = await createStoreOrder({
@@ -1518,7 +1519,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         </p>
                       ) : (
                         <p className="text-[11px] text-slate-500 pt-0.5">
-                          برای کسر خودکار از مبلغ سبد خرید فعال کنید (مابقی نقدی یا آنلاین)
+                          برای کسر خودکار از مبلغ سبد خرید فعال کنید (مابقی پرداخت آنلاین)
                         </p>
                       )}
                     </div>
@@ -1537,7 +1538,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 <div className="rounded-2xl bg-[#EBF7EE] border border-[#CBE5D2] p-3 text-xs font-bold text-[#114222] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
                   <span>کل سفارش با موجودی کیف پول تسویه می‌شود</span>
                   <span className="tabular-nums text-[11px] text-[#0F7B33] shrink-0">
-                    مبلغ نقدی/آنلاین: ۰ تومان
+                    مبلغ پرداخت آنلاین: ۰ تومان
                   </span>
                 </div>
               ) : (
@@ -1548,22 +1549,6 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     </p>
                   )}
                   {[
-                    {
-                      id: 'cod' as PaymentMethodId,
-                      title:
-                        walletSplit.walletUsed > 0
-                          ? 'پرداخت نقدی / درب منزل (مابقی مبلغ)'
-                          : 'پرداخت درب منزل',
-                      sub:
-                        walletSplit.walletUsed > 0
-                          ? `مبلغ ${formatToman(
-                              walletSplit.remainingPayable
-                            )} را زمان تحویل نقدی یا با کارتخوان بپردازید`
-                          : 'در زمان تحویل وجه یا کارتخوان پرداخت کنید',
-                      icon: Banknote,
-                      disabled: false,
-                      badge: '',
-                    },
                     {
                       id: 'online' as PaymentMethodId,
                       title:

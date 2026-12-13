@@ -37,9 +37,9 @@ const FILTER_TABS: Array<{ id: OrderStatus | 'all'; label: string }> = [
   { id: 'all', label: 'همه سفارش‌ها' },
   { id: 'pending', label: 'در انتظار پرداخت' },
   { id: 'on_hold', label: 'در انتظار بررسی' },
-  { id: 'processing', label: 'در حال پردازش' },
-  { id: 'shipping', label: 'در حال ارسال' },
-  { id: 'completed', label: 'تکمیل شده' },
+  { id: 'processing', label: 'بسته بندی' },
+  { id: 'shipping', label: 'در مسیر' },
+  { id: 'completed', label: 'تحویل شده' },
   { id: 'cancelled', label: 'لغو شده' },
 ];
 
@@ -59,19 +59,19 @@ function getStatusBadge(status: OrderStatus) {
       };
     case 'completed':
       return {
-        label: 'تکمیل شده',
+        label: 'تحویل شده',
         cls: 'bg-[#E9F5EC] text-[#0F7B33]',
         Icon: CheckCircle2,
       };
     case 'shipping':
       return {
-        label: 'در حال ارسال',
+        label: 'در مسیر',
         cls: 'bg-[#EBF4FF] text-[#1D63B8]',
         Icon: Truck,
       };
     case 'processing':
       return {
-        label: 'در حال پردازش',
+        label: 'بسته بندی',
         cls: 'bg-[#FEF6E6] text-[#B7791F]',
         Icon: Hourglass,
       };
@@ -175,12 +175,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           سفارش‌های من
         </h1>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onRefreshOrders}
             aria-label="بروزرسانی وضعیت سفارش‌ها"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-slate-600 hover:bg-white"
+            className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-600 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -188,7 +188,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
             aria-label="جستجو در سفارش‌ها"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-slate-700 hover:bg-white"
+            className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
           >
             <Search className="w-5 h-5" />
           </button>
@@ -437,6 +437,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </div>
               <button
                 type="button"
+                aria-label="بستن جزئیات سفارش"
                 onClick={() => setSelectedOrder(null)}
                 className="text-slate-400 hover:text-slate-700"
               >

@@ -12,7 +12,6 @@ import {
   buildWooOrderPayload,
   calculateCartSummary,
   computeWalletSplit,
-  generateFourDigitDeliveryCode,
   getPaymentMethodTitle,
   getTehranClockParts,
   isValidCoordinatePair,
@@ -1217,7 +1216,33 @@ async function startServer() {
     });
   });
 
+  const expireLocalAbandonedPendingOrders = () => {
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    let changed = false;
+    localOrders = localOrders.map((ord) => {
+      if (ord.status !== 'pending' || ord.wpSynced) return ord;
+      const createdTs = Date.parse(ord.createdAtIso || '');
+      if (!Number.isFinite(createdTs) || createdTs > cutoff) return ord;
+      changed = true;
+      if (ord.walletUsed && ord.walletUsed > 0 && ord.customerPhone) {
+        adjustLocalWallet(
+          ord.customerPhone,
+          'credit',
+          ord.walletUsed,
+          `بازگشت وجه کیف پول بابت لغو خودکار سفارش پرداخت‌نشده #${ord.orderNumber}`,
+          'refund',
+          ord.wpOrderId
+        );
+      }
+      return { ...ord, status: 'cancelled' as const };
+    });
+    if (changed) {
+      writeJsonSafe(ORDERS_FILE, localOrders);
+    }
+  };
+
   app.get('/api/store/orders', async (req, res) => {
+    expireLocalAbandonedPendingOrders();
     const session = readVerifiedSession(req);
     const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
 
@@ -1276,7 +1301,7 @@ async function startServer() {
       address?: DeliveryAddress;
       deliverySlot?: DeliverySlot;
       shippingMethod?: ShippingMethodId;
-      paymentMethod?: PaymentMethodId;
+      paymentMethod?: PaymentMethodId | string;
       useWallet?: boolean;
       customerNote?: string;
       couponCode?: string;
@@ -1289,6 +1314,20 @@ async function startServer() {
     }
     if (!body.address || !body.address.addressLine) {
       res.status(400).json({ ok: false, message: 'لطفاً آدرس ارسال را انتخاب کنید.' });
+      return;
+    }
+    if (!isValidCoordinatePair(body.address.lat, body.address.lng)) {
+      res.status(400).json({
+        ok: false,
+        message: 'برای ثبت سفارش و مسیریابی پیک، ارسال موقعیت دقیق روی نقشه الزامی است.',
+      });
+      return;
+    }
+    if (String(body.paymentMethod || '').trim().toLowerCase() === 'cod') {
+      res.status(400).json({
+        ok: false,
+        message: 'پرداخت درب منزل غیرفعال شده است. لطفاً پرداخت آنلاین یا کیف پول را انتخاب کنید.',
+      });
       return;
     }
     if (!body.deliverySlot) {
@@ -1501,6 +1540,7 @@ async function startServer() {
           }
         }
         if (typeof configuredSlot.maxOrders === 'number' && configuredSlot.maxOrders > 0) {
+          expireLocalAbandonedPendingOrders();
           const bookedInSlot = localOrders.filter(
             (o) =>
               o.status !== 'cancelled' &&
@@ -1530,7 +1570,8 @@ async function startServer() {
         }
       );
 
-      const requestedPaymentMethod: PaymentMethodId = body.paymentMethod || 'online';
+      const requestedPaymentMethod: PaymentMethodId =
+        body.paymentMethod === 'wallet' ? 'wallet' : 'online';
       const useWallet = Boolean(body.useWallet) || requestedPaymentMethod === 'wallet';
       const customerName = body.customerName?.trim() || session?.name || 'کاربر زبیلو';
       const customerPhone = normalizeIranPhone(session?.phone || body.customerPhone || '');
@@ -1549,9 +1590,7 @@ async function startServer() {
 
       const effectivePaymentMethod: PaymentMethodId = walletSplit.coveredByWalletFull
         ? 'wallet'
-        : requestedPaymentMethod === 'cod'
-          ? 'cod'
-          : 'online';
+        : 'online';
       const effectivePaymentTitle =
         walletSplit.walletUsed > 0 && walletSplit.remainingPayable > 0
           ? `${getPaymentMethodTitle(effectivePaymentMethod)} (مابقی پس از کسر کیف پول)`
@@ -1656,7 +1695,6 @@ async function startServer() {
         deliveryDate: targetDeliveryDate,
         deliveryDateJalali: targetDeliveryJalali,
         deliveryDateLabel: targetDeliveryJalaliLabel,
-        deliveryCode: generateFourDigitDeliveryCode(),
         shippingMethod,
         paymentMethod: effectivePaymentMethod,
         paymentMethodTitle: effectivePaymentTitle,
