@@ -355,7 +355,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
           </button>
 
-          {categories.slice(0, 8).map((cat) => {
+          {categories.map((cat) => {
             const isActive = activeCategory === cat.id;
             return (
               <button

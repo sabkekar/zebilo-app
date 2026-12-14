@@ -1363,12 +1363,13 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
   const [firstName, ...rest] = input.customerName.trim().split(/\s+/);
   const lastName = rest.join(' ') || 'کاربر زبیلو';
   const paymentTitle = getPaymentMethodTitle(input.paymentMethod);
+  const isPaidOrder = input.paymentMethod === 'wallet';
 
   return {
-    payment_method: input.paymentMethod === 'wallet' ? 'wallet' : 'bacs',
+    payment_method: input.paymentMethod === 'wallet' ? 'wallet' : 'online',
     payment_method_title: paymentTitle,
-    set_paid: true,
-    status: 'processing',
+    set_paid: isPaidOrder,
+    status: isPaidOrder ? 'processing' : 'pending',
     billing: {
       first_name: firstName || 'مشتری',
       last_name: lastName,
@@ -1772,8 +1773,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.3.0';
-export const APP_VERSION_CODE = 20300;
+export const APP_VERSION = '2.4.0';
+export const APP_VERSION_CODE = 20400;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';

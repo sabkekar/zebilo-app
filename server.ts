@@ -1130,7 +1130,7 @@ async function startServer() {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         }),
-        fetch(`${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=30`, {
+        fetch(`${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=100`, {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         }),
@@ -1168,7 +1168,7 @@ async function startServer() {
           wpConfig
         ),
         fetchFromWoo<WooCategoryRaw[]>(
-          '/products/categories?per_page=30&hide_empty=false',
+          '/products/categories?per_page=100&hide_empty=false',
           wpConfig
         ),
       ]);

@@ -1107,7 +1107,7 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
       fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=50`, {
         headers: { Accept: 'application/json' },
       }),
-      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=30`, {
+      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`, {
         headers: { Accept: 'application/json' },
       }),
     ]);

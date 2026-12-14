@@ -764,9 +764,16 @@ function zabilo_save_order_courier_assignment($order_id) {
   }
 
   $cid = absint($_POST['zabilo_assigned_courier_id']);
+  $has_prev_field = isset($_POST['zabilo_prev_courier_user_id']);
+  $prev_cid = $has_prev_field
+    ? absint($_POST['zabilo_prev_courier_user_id'])
+    : absint($existing['courier_user_id'] ?? 0);
+
   if ($cid > 0) {
-    zabilo_assign_order_to_courier($order_id, $cid, get_current_user_id());
-  } else {
+    if ($cid !== $prev_cid || !$existing || ($existing['status'] ?? '') === 'cancelled') {
+      zabilo_assign_order_to_courier($order_id, $cid, get_current_user_id());
+    }
+  } elseif ($has_prev_field && $prev_cid > 0) {
     zabilo_unassign_order_courier($order_id);
   }
 }
