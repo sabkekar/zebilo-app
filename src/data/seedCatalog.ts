@@ -582,11 +582,11 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   otpEnabled: false,
   pluginDetected: false,
   appUpdate: {
-    latestVersion: '2.4.0',
+    latestVersion: '2.8.0',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',
-    releaseNotes: 'بهبود لغو خودکار سفارش‌های معلق، مدیریت آدرس‌های قبلی، نمایش کامل دسته‌بندی‌ها و همگام‌سازی پیک',
+    releaseNotes: 'نمایش کامل تمامی محصولات دسته‌بندی‌ها و جستجوی دقیق کالاها',
     apkUrl: '',
   },
 };

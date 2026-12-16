@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.2.0
+ * Version: 2.2.2
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -45,7 +45,7 @@ function zabilo_default_settings() {
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
     'auto_assign_single_courier' => false,
-    'app_latest_version'       => '2.4.0',
+    'app_latest_version'       => '2.8.0',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
@@ -2263,7 +2263,7 @@ add_action('rest_api_init', function () {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.4.0')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.8.0')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -2351,15 +2351,59 @@ add_action('rest_api_init', function () {
   register_rest_route('zabilo/v1', '/catalog', array(
     'methods'             => 'GET',
     'permission_callback' => '__return_true',
-    'callback'            => function () {
+    'callback'            => function (WP_REST_Request $req) {
       if (!function_exists('wc_get_products')) {
         return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
       }
 
-      $wc_products = wc_get_products(array(
-        'status' => 'publish',
-        'limit'  => 100,
-      ));
+      $category_param = trim(sanitize_text_field((string) $req->get_param('category')));
+      $search_param = trim(sanitize_text_field((string) $req->get_param('search')));
+      $per_page_param = absint($req->get_param('per_page'));
+      $page_param = max(1, absint($req->get_param('page')));
+
+      $query_args = array(
+        'status'  => 'publish',
+        'limit'   => $per_page_param > 0 ? min(1000, $per_page_param) : -1,
+        'orderby' => 'date',
+        'order'   => 'DESC',
+      );
+      if ($per_page_param > 0) {
+        $query_args['page'] = $page_param;
+      }
+
+      $resolved_cat_term = null;
+      if ($category_param !== '') {
+        if (ctype_digit($category_param)) {
+          $t = get_term((int) $category_param, 'product_cat');
+          if ($t && !is_wp_error($t)) {
+            $resolved_cat_term = $t;
+          }
+        }
+        if (!$resolved_cat_term) {
+          $t = get_term_by('slug', $category_param, 'product_cat');
+          if (!$t || is_wp_error($t)) {
+            $decoded_slug = rawurldecode($category_param);
+            $t = get_term_by('slug', sanitize_title($decoded_slug), 'product_cat');
+          }
+          if (!$t || is_wp_error($t)) {
+            $t = get_term_by('name', rawurldecode($category_param), 'product_cat');
+          }
+          if ($t && !is_wp_error($t)) {
+            $resolved_cat_term = $t;
+          }
+        }
+        if ($resolved_cat_term) {
+          $query_args['category'] = array($resolved_cat_term->slug);
+        }
+      }
+
+      if ($search_param !== '') {
+        $query_args['s'] = $search_param;
+      }
+
+      $wc_products = ($category_param !== '' && !$resolved_cat_term)
+        ? array()
+        : wc_get_products($query_args);
       $weight_unit = (string) get_option('woocommerce_weight_unit', 'kg');
       $products = array();
       foreach ($wc_products as $p) {
@@ -2460,7 +2504,7 @@ add_action('rest_api_init', function () {
       $terms = get_terms(array(
         'taxonomy'   => 'product_cat',
         'hide_empty' => false,
-        'number'     => 100,
+        'number'     => 0,
       ));
       $categories = array();
       if (is_array($terms)) {
@@ -2478,9 +2522,11 @@ add_action('rest_api_init', function () {
       }
 
       return rest_ensure_response(array(
-        'ok'         => true,
-        'products'   => $products,
-        'categories' => $categories,
+        'ok'                 => true,
+        'filteredByCategory' => ($category_param !== ''),
+        'filteredBySearch'   => ($search_param !== ''),
+        'products'           => $products,
+        'categories'         => $categories,
       ));
     },
   ));
@@ -2977,6 +3023,9 @@ add_action('rest_api_init', function () {
           $product = $pid > 0 ? wc_get_product($pid) : null;
           if (!$product || $product->get_status() !== 'publish') {
             continue;
+          }
+          if (!$product->is_in_stock()) {
+            return new WP_REST_Response(array('ok' => false, 'message' => 'محصول «' . $product->get_name() . '» در حال حاضر ناموجود است.'), 409);
           }
           if (!empty($scheduled_only_cats) && !$has_scheduled_only_items) {
             $term_ids = $product->get_category_ids();
@@ -4638,7 +4687,7 @@ function zabilo_render_admin_page() {
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.4.0')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.8.0')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4661,7 +4710,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۰):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۲):</strong>
       کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -4850,8 +4899,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.4.0'); ?>" placeholder="2.4.0" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.4.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.8.0'); ?>" placeholder="2.8.0" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.8.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>

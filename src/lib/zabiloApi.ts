@@ -14,6 +14,7 @@ import {
   mapWooStoreProductToAppProduct,
   mergePushNotifications,
   normalizeIranPhone,
+  safeDecodeSlug,
   toPersianDigits,
   validateReferralPhone,
   type AppCategory,
@@ -1104,7 +1105,7 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
 
     // Fallback to WooCommerce public Store API (/wc/store/v1) with zero credentials
     const [storeProdRes, storeCatRes] = await Promise.all([
-      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=50`, {
+      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=100`, {
         headers: { Accept: 'application/json' },
       }),
       fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`, {
@@ -1148,6 +1149,172 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
       warning: 'ارتباط با فروشگاه زبیلو برقرار نشد. اینترنت خود را بررسی کنید.',
     };
   }
+}
+
+export async function fetchStoreProductsByFilter(params: {
+  categoryId?: string;
+  slug?: string;
+  wpCategoryId?: number;
+  categoryName?: string;
+  search?: string;
+}): Promise<{ ok: boolean; products: AppProduct[] }> {
+  const categoryId = String(params.categoryId || '').trim();
+  const slug = String(params.slug || '').trim();
+  const wpCategoryId =
+    typeof params.wpCategoryId === 'number' &&
+    Number.isFinite(params.wpCategoryId) &&
+    params.wpCategoryId > 0
+      ? Math.round(params.wpCategoryId)
+      : 0;
+  const categoryName = String(params.categoryName || '').trim();
+  const search = String(params.search || '').trim();
+
+  if (await hasBackendServer()) {
+    try {
+      const qs = new URLSearchParams();
+      if (categoryId) qs.set('categoryId', categoryId);
+      if (slug) qs.set('slug', slug);
+      if (wpCategoryId > 0) qs.set('wpCategoryId', String(wpCategoryId));
+      if (categoryName) qs.set('categoryName', categoryName);
+      if (search) qs.set('search', search);
+      const res = await fetch(`/api/store/products?${qs.toString()}`);
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; products?: AppProduct[] };
+        if (Array.isArray(data.products)) {
+          return { ok: data.ok !== false, products: data.products };
+        }
+      }
+    } catch {
+      // Fall through to direct WooCommerce requests
+    }
+  }
+
+  const hasCategoryFilter = Boolean(categoryId || slug || wpCategoryId > 0 || categoryName);
+  const hasSearchFilter = search.length > 0;
+  const bridgeCategoryToken =
+    wpCategoryId > 0 ? String(wpCategoryId) : slug || categoryId || categoryName;
+
+  try {
+    const bridgeParams = new URLSearchParams();
+    if (hasCategoryFilter && bridgeCategoryToken) {
+      bridgeParams.set('category', bridgeCategoryToken);
+    }
+    if (hasSearchFilter) {
+      bridgeParams.set('search', search);
+    }
+    const bridgeQs = bridgeParams.toString();
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 9000);
+    const bridgeRes = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/catalog${bridgeQs ? `?${bridgeQs}` : ''}`,
+      {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }
+    );
+    globalThis.clearTimeout(timeoutId);
+
+    if (bridgeRes.ok) {
+      const data = (await bridgeRes.json()) as {
+        ok?: boolean;
+        products?: WooProductRaw[];
+        filteredByCategory?: boolean;
+        filteredBySearch?: boolean;
+      };
+      const categoryHonored = !hasCategoryFilter || data.filteredByCategory === true;
+      const searchHonored = !hasSearchFilter || data.filteredBySearch === true;
+      if (data.ok && Array.isArray(data.products) && categoryHonored && searchHonored) {
+        return {
+          ok: true,
+          products: data.products.map(mapWooProductToAppProduct),
+        };
+      }
+    }
+  } catch {
+    // Fall through to WooCommerce public Store API
+  }
+
+  let resolvedWpCategoryId = wpCategoryId;
+  if (resolvedWpCategoryId <= 0 && hasCategoryFilter) {
+    for (const candidate of [categoryId, slug]) {
+      if (/^\d+$/.test(candidate)) {
+        resolvedWpCategoryId = Number(candidate);
+        break;
+      }
+    }
+  }
+
+  if (resolvedWpCategoryId <= 0 && hasCategoryFilter) {
+    try {
+      const catRes = await fetch(
+        `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (catRes.ok) {
+        const rawCats = (await catRes.json()) as WooCategoryRaw[];
+        if (Array.isArray(rawCats)) {
+          const targetTokens = new Set<string>();
+          for (const cand of [categoryId, slug]) {
+            if (!cand) continue;
+            targetTokens.add(cand.toLowerCase());
+            const dec = safeDecodeSlug(cand);
+            if (dec) targetTokens.add(dec);
+          }
+          const cleanTargetName = categoryName.toLowerCase();
+          const foundCat = rawCats.find((c) => {
+            const rawSlug = String(c.slug || '').trim().toLowerCase();
+            const decSlug = safeDecodeSlug(c.slug);
+            const cName = String(c.name || '').trim().toLowerCase();
+            return (
+              (rawSlug && targetTokens.has(rawSlug)) ||
+              (decSlug && targetTokens.has(decSlug)) ||
+              (cleanTargetName && cName === cleanTargetName)
+            );
+          });
+          if (foundCat && foundCat.id > 0) {
+            resolvedWpCategoryId = foundCat.id;
+          }
+        }
+      }
+    } catch {
+      // Ignore lookup error
+    }
+  }
+
+  if (!hasCategoryFilter || resolvedWpCategoryId > 0 || hasSearchFilter) {
+    try {
+      const collected: WooStoreProductRaw[] = [];
+      for (let page = 1; page <= 3; page++) {
+        const qs = new URLSearchParams({
+          per_page: '100',
+          page: String(page),
+        });
+        if (resolvedWpCategoryId > 0) {
+          qs.set('category', String(resolvedWpCategoryId));
+        }
+        if (hasSearchFilter) {
+          qs.set('search', search);
+        }
+        const storeRes = await fetch(
+          `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?${qs.toString()}`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (!storeRes.ok) break;
+        const pageItems = (await storeRes.json()) as WooStoreProductRaw[];
+        if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+        collected.push(...pageItems);
+        if (pageItems.length < 100) break;
+      }
+      return {
+        ok: true,
+        products: collected.map(mapWooStoreProductToAppProduct),
+      };
+    } catch {
+      // Network error
+    }
+  }
+
+  return { ok: false, products: [] };
 }
 
 export async function getStoreOrders(): Promise<AppOrder[]> {
@@ -1248,6 +1415,13 @@ export async function createStoreOrder(
 
   if (!payload.items || payload.items.length === 0) {
     return { ok: false, message: 'سبد خرید خالی است.' };
+  }
+  const outOfStockEntry = payload.items.find((entry) => !entry.product?.inStock);
+  if (outOfStockEntry) {
+    return {
+      ok: false,
+      message: `محصول «${outOfStockEntry.product.name}» در حال حاضر ناموجود است.`,
+    };
   }
 
   let coupon: CouponInfo | null = null;

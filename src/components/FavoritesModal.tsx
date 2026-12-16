@@ -94,9 +94,13 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
                       {product.subtitle && (
                         <p className="text-xs text-slate-500 truncate">{product.subtitle}</p>
                       )}
-                      <p className="text-xs font-extrabold text-[#0F7B33] tabular-nums">
-                        {formatToman(product.price)}
-                      </p>
+                      {product.inStock ? (
+                        <p className="text-xs font-extrabold text-[#0F7B33] tabular-nums">
+                          {formatToman(product.price)}
+                        </p>
+                      ) : (
+                        <p className="text-xs font-extrabold text-rose-600">ناموجود</p>
+                      )}
                     </div>
                   </button>
 
@@ -115,18 +119,19 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
                         type="button"
                         disabled={!product.inStock}
                         onClick={() => onUpdateCartQty(product, 1)}
-                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] disabled:opacity-50"
+                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <ShoppingBasket className="w-3.5 h-3.5" />
-                        <span>افزودن</span>
+                        <span>{product.inStock ? 'افزودن' : 'ناموجود'}</span>
                       </button>
                     ) : (
                       <div className="h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] flex items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={!product.inStock}
                           onClick={() => onUpdateCartQty(product, 1)}
                           aria-label={`افزایش ${product.name}`}
-                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Plus className="w-3 h-3" />
                         </button>

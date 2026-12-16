@@ -21,6 +21,7 @@ import {
   Star,
   Truck,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   formatToman,
@@ -41,6 +42,7 @@ interface ProductDetailViewProps {
   onSetCartQty: (product: AppProduct, qty: number) => void;
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
+  onOpenCategory?: (categoryId: string, categoryName?: string) => void;
 }
 
 export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
@@ -54,6 +56,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onSetCartQty,
   onToggleFavorite,
   onOpenCart,
+  onOpenCategory,
 }) => {
   const [pendingQty, setPendingQty] = useState(Math.max(1, cartQty || 1));
   const [descOpen, setDescOpen] = useState(true);
@@ -106,7 +109,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const shareUrl = product.wpProductId
     ? `https://zebilo.ir/?p=${product.wpProductId}`
     : 'https://zebilo.ir';
-  const shareSummary = `${product.name} — ${formatToman(product.price)} در فروشگاه زبیلو\n${shareUrl}`;
+  const priceDisplayText = product.inStock ? formatToman(product.price) : 'ناموجود';
+  const shareSummary = `${product.name} — ${priceDisplayText} در فروشگاه زبیلو\n${shareUrl}`;
 
   const copyShareDetails = async () => {
     let copied = false;
@@ -158,7 +162,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       try {
         const ok = nativeBridge.shareText(
           product.name,
-          `${product.name} — ${formatToman(product.price)} در زبیلو`,
+          `${product.name} — ${priceDisplayText} در زبیلو`,
           shareUrl
         );
         if (ok) return;
@@ -171,7 +175,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       try {
         await navigator.share({
           title: product.name,
-          text: `${product.name} — ${formatToman(product.price)} در زبیلو`,
+          text: `${product.name} — ${priceDisplayText} در زبیلو`,
           url: shareUrl,
         });
         return;
@@ -335,6 +339,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           <div className="bg-white rounded-3xl border border-slate-200/80 p-5 space-y-4">
             <div className="flex items-start justify-between gap-4">
               <div>
+                {product.categoryName?.trim() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCategory?.(product.categoryId, product.categoryName)
+                    }
+                    aria-label={`دسته‌بندی ${product.categoryName}`}
+                    className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0F7B33] hover:text-[#0A5F26] mb-1.5 transition group"
+                  >
+                    <span>{product.categoryName}</span>
+                    <ChevronLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
+                  </button>
+                )}
                 <h2 className="text-xl font-extrabold text-slate-900">
                   {product.name}
                 </h2>
@@ -342,7 +359,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   <p className="text-sm text-slate-500 mt-0.5">{product.subtitle}</p>
                 )}
               </div>
-              {product.discountPercent && (
+              {product.inStock && product.discountPercent && (
                 <span className="px-3 py-1 rounded-xl bg-[#FFE8E6] text-[#D9382E] text-xs font-bold tabular-nums shrink-0">
                   {toPersianDigits(product.discountPercent)}٪ تخفیف
                 </span>
@@ -351,13 +368,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-xl font-black text-[#0F7B33] tabular-nums">
-                  {formatToman(product.price)}
-                </p>
-                {product.originalPrice && (
-                  <p className="text-xs text-slate-400 line-through tabular-nums">
-                    {formatToman(product.originalPrice)}
-                  </p>
+                {product.inStock ? (
+                  <>
+                    <p className="text-xl font-black text-[#0F7B33] tabular-nums">
+                      {formatToman(product.price)}
+                    </p>
+                    {product.originalPrice && (
+                      <p className="text-xs text-slate-400 line-through tabular-nums">
+                        {formatToman(product.originalPrice)}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-xl font-black text-rose-600">ناموجود</p>
                 )}
               </div>
 
@@ -383,13 +406,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <div className="h-12 px-2 rounded-2xl bg-[#F4F9F5] border border-[#D4EAD9] flex items-center gap-3 shrink-0">
                 <button
                   type="button"
+                  disabled={!product.inStock}
                   onClick={() => {
+                    if (!product.inStock) return;
                     const next = pendingQty + 1;
                     setPendingQty(next);
                     if (cartQty > 0) onUpdateCartQty(product, 1);
                   }}
                   aria-label="افزایش تعداد"
-                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs"
+                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -398,15 +423,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={!product.inStock && cartQty === 0}
                   onClick={() => {
                     if (cartQty > 0) {
                       onUpdateCartQty(product, -1);
-                    } else {
+                    } else if (product.inStock) {
                       setPendingQty((q) => Math.max(1, q - 1));
                     }
                   }}
                   aria-label="کاهش تعداد"
-                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs"
+                  className="w-9 h-9 rounded-xl bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
@@ -414,18 +440,38 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onSetCartQty(product, cartQty > 0 ? cartQty : pendingQty)}
-                className="flex-1 h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
+                disabled={!product.inStock}
+                onClick={() => {
+                  if (!product.inStock) return;
+                  onSetCartQty(product, cartQty > 0 ? cartQty : pendingQty);
+                }}
+                className={`flex-1 h-12 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 transition ${
+                  product.inStock
+                    ? 'bg-[#0F7B33] text-white hover:bg-[#0A5F26]'
+                    : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                }`}
               >
                 <ShoppingBasket className="w-5 h-5" />
                 <span>
-                  {cartQty > 0 ? 'موجود در زنبیل شما' : 'افزودن به زبیلو'}
+                  {!product.inStock
+                    ? 'ناموجود در انبار'
+                    : cartQty > 0
+                      ? 'موجود در زنبیل شما'
+                      : 'افزودن به زبیلو'}
                 </span>
               </button>
             </div>
 
-            <div className="flex items-center justify-end gap-1.5 text-xs font-bold text-[#0F7B33]">
-              <CheckCircle2 className="w-4 h-4" />
+            <div
+              className={`flex items-center justify-end gap-1.5 text-xs font-bold ${
+                product.inStock ? 'text-[#0F7B33]' : 'text-rose-600'
+              }`}
+            >
+              {product.inStock ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <XCircle className="w-4 h-4" />
+              )}
               <span>{product.inStock ? 'موجود در انبار' : 'ناموجود'}</span>
             </div>
           </div>
@@ -557,8 +603,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
             <div className="rounded-2xl bg-[#F6FAF7] border border-[#E3EDE6] p-3.5 space-y-1">
               <p className="text-sm font-extrabold text-slate-900">{product.name}</p>
-              <p className="text-xs font-bold text-[#0F7B33] tabular-nums">
-                {formatToman(product.price)}
+              <p
+                className={`text-xs font-bold tabular-nums ${
+                  product.inStock ? 'text-[#0F7B33]' : 'text-rose-600'
+                }`}
+              >
+                {priceDisplayText}
               </p>
               <p dir="ltr" className="text-[11px] text-slate-500 truncate text-right">
                 {shareUrl}
@@ -587,7 +637,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <span>واتساپ</span>
               </a>
               <a
-                href={`https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`${product.name} — ${formatToman(product.price)}`)}`}
+                href={`https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`${product.name} — ${priceDisplayText}`)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rounded-2xl bg-sky-50 text-sky-700 py-3 px-2 flex flex-col items-center gap-1.5 text-xs font-bold hover:bg-sky-100 transition"

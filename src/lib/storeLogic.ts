@@ -44,6 +44,8 @@ export interface AppProduct {
   subtitle: string;
   categoryId: string;
   categoryName: string;
+  categoryIds?: string[];
+  categoryNames?: string[];
   price: number;
   originalPrice?: number;
   discountPercent?: number;
@@ -1109,7 +1111,9 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
     ? Math.round(((regular - price) / regular) * 100)
     : undefined;
 
-  const primaryCat = wc.categories?.[0];
+  const allCats = Array.isArray(wc.categories) ? wc.categories : [];
+  const primaryCat = pickPrimaryCategory(allCats);
+  const { categoryIds, categoryNames } = extractProductCategoryFields(allCats);
   const attributeSpecs = buildDynamicAttributeSpecs(
     wc.attributes,
     wc.weight,
@@ -1138,6 +1142,8 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
     subtitle: subtitleValue,
     categoryId: primaryCat?.slug || String(primaryCat?.id || 'dairy'),
     categoryName: primaryCat?.name || 'فروشگاه',
+    categoryIds,
+    categoryNames,
     price,
     originalPrice: hasDiscount ? regular : undefined,
     discountPercent,
@@ -1206,7 +1212,9 @@ export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProdu
     ? Math.round(((regular - price) / regular) * 100)
     : undefined;
 
-  const primaryCat = wc.categories?.[0];
+  const allCats = Array.isArray(wc.categories) ? wc.categories : [];
+  const primaryCat = pickPrimaryCategory(allCats);
+  const { categoryIds, categoryNames } = extractProductCategoryFields(allCats);
   const attributeSpecs = buildDynamicAttributeSpecs(wc.attributes);
   const findAttrValue = (keyword: string) =>
     attributeSpecs.find((a) => a.name.includes(keyword))?.value || '';
@@ -1231,6 +1239,8 @@ export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProdu
     subtitle: subtitleValue,
     categoryId: primaryCat?.slug || String(primaryCat?.id || 'store'),
     categoryName: primaryCat?.name || 'فروشگاه',
+    categoryIds,
+    categoryNames,
     price,
     originalPrice: hasDiscount ? regular : undefined,
     discountPercent,
@@ -1307,6 +1317,130 @@ export function inferCategoryVisualKey(
   return fallbackOrder[idx % fallbackOrder.length];
 }
 
+export function safeDecodeSlug(raw: string | undefined | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    return decodeURIComponent(trimmed).trim().toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+function isGenericProductCategory(cat: { slug?: string; name?: string }): boolean {
+  const decoded = safeDecodeSlug(cat.slug);
+  const name = String(cat.name || '').trim();
+  return (
+    decoded === 'all-products' ||
+    decoded === 'uncategorized' ||
+    decoded === 'دسته-بندی-نشده' ||
+    name === 'همه محصولات' ||
+    name === 'دسته‌بندی نشده' ||
+    name === 'دسته بندی نشده'
+  );
+}
+
+function pickPrimaryCategory<T extends { id: number; name: string; slug?: string }>(
+  cats: T[] | undefined
+): T | undefined {
+  if (!Array.isArray(cats) || cats.length === 0) return undefined;
+  return cats.find((c) => !isGenericProductCategory(c)) || cats[0];
+}
+
+function extractProductCategoryFields(
+  cats: Array<{ id: number; name: string; slug?: string }> | undefined
+): { categoryIds: string[]; categoryNames: string[] } {
+  const idSet = new Set<string>();
+  const nameSet = new Set<string>();
+  for (const c of cats || []) {
+    if (!c) continue;
+    const rawSlug = String(c.slug || '').trim();
+    const decoded = safeDecodeSlug(rawSlug);
+    if (rawSlug) idSet.add(rawSlug);
+    if (decoded) idSet.add(decoded);
+    if (Number.isFinite(c.id) && c.id > 0) idSet.add(String(c.id));
+    const cleanName = String(c.name || '').trim();
+    if (cleanName) nameSet.add(cleanName);
+  }
+  return {
+    categoryIds: Array.from(idSet),
+    categoryNames: Array.from(nameSet),
+  };
+}
+
+export function productMatchesCategory(
+  product: AppProduct,
+  categoryOrId:
+    | { id?: string; slug?: string; wpCategoryId?: number; name?: string }
+    | string
+    | undefined
+): boolean {
+  if (!categoryOrId) return true;
+  const target =
+    typeof categoryOrId === 'string' ? { id: categoryOrId } : categoryOrId;
+  const targetTokens = new Set<string>();
+  for (const raw of [
+    target.id,
+    target.slug,
+    target.wpCategoryId !== undefined ? String(target.wpCategoryId) : '',
+  ]) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    targetTokens.add(clean.toLowerCase());
+    const decoded = safeDecodeSlug(clean);
+    if (decoded) targetTokens.add(decoded);
+  }
+  const targetName = String(target.name || '').trim().toLowerCase();
+
+  const prodTokens = [
+    product.categoryId,
+    ...(Array.isArray(product.categoryIds) ? product.categoryIds : []),
+  ];
+  for (const pt of prodTokens) {
+    const clean = String(pt || '').trim();
+    if (!clean) continue;
+    if (targetTokens.has(clean.toLowerCase())) return true;
+    const decoded = safeDecodeSlug(clean);
+    if (decoded && targetTokens.has(decoded)) return true;
+  }
+
+  if (targetName) {
+    const prodNames = [
+      product.categoryName,
+      ...(Array.isArray(product.categoryNames) ? product.categoryNames : []),
+    ];
+    for (const pn of prodNames) {
+      if (String(pn || '').trim().toLowerCase() === targetName) return true;
+    }
+  }
+  return false;
+}
+
+export function mergeCatalogProducts(
+  existing: AppProduct[],
+  incoming: AppProduct[]
+): AppProduct[] {
+  if (!Array.isArray(incoming) || incoming.length === 0) return existing;
+  const incomingMap = new Map<number, AppProduct>();
+  for (const p of incoming) {
+    if (p && Number.isFinite(p.id)) {
+      incomingMap.set(p.id, p);
+    }
+  }
+  const seen = new Set<number>();
+  const merged = existing.map((prev) => {
+    seen.add(prev.id);
+    return incomingMap.get(prev.id) || prev;
+  });
+  for (const p of incoming) {
+    if (p && Number.isFinite(p.id) && !seen.has(p.id)) {
+      seen.add(p.id);
+      merged.push(p);
+    }
+  }
+  return merged;
+}
+
 export function isValidWooCategory(wc: WooCategoryRaw): boolean {
   let decodedSlug = (wc.slug || '').toLowerCase();
   try {
@@ -1348,6 +1482,49 @@ export interface WooOrderCreateInput {
   items: CartItem[];
   shippingFee: number;
   discountAmount: number;
+}
+
+export function applyCartQuantityDelta(
+  items: CartItem[],
+  product: AppProduct,
+  delta: number
+): CartItem[] {
+  const idx = items.findIndex((x) => x.product.id === product.id);
+  if (idx === -1) {
+    if (delta <= 0 || !product.inStock) return items;
+    return [...items, { product, quantity: delta }];
+  }
+  if (delta > 0 && !product.inStock) {
+    return items;
+  }
+  const nextQty = items[idx].quantity + delta;
+  if (nextQty <= 0) {
+    return items.filter((x) => x.product.id !== product.id);
+  }
+  const copy = [...items];
+  copy[idx] = { ...copy[idx], quantity: nextQty };
+  return copy;
+}
+
+export function applyCartQuantitySet(
+  items: CartItem[],
+  product: AppProduct,
+  qty: number
+): CartItem[] {
+  if (qty <= 0) {
+    return items.filter((x) => x.product.id !== product.id);
+  }
+  const idx = items.findIndex((x) => x.product.id === product.id);
+  if (idx === -1) {
+    if (!product.inStock) return items;
+    return [...items, { product, quantity: qty }];
+  }
+  if (!product.inStock && qty > items[idx].quantity) {
+    return items;
+  }
+  const copy = [...items];
+  copy[idx] = { ...copy[idx], quantity: qty };
+  return copy;
 }
 
 export function getPaymentMethodTitle(method: PaymentMethodId): string {
@@ -1773,8 +1950,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.4.0';
-export const APP_VERSION_CODE = 20400;
+export const APP_VERSION = '2.8.0';
+export const APP_VERSION_CODE = 20800;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';

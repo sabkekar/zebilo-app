@@ -419,6 +419,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const handleSubmitOrder = async () => {
     if (items.length === 0) return;
+    const outOfStockItem = items.find((entry) => !entry.product.inStock);
+    if (outOfStockItem) {
+      setSubmitError(
+        `محصول «${outOfStockItem.product.name}» در حال حاضر ناموجود است. لطفاً ابتدا آن را از سبد خرید حذف کنید.`
+      );
+      return;
+    }
     if (!activeAddress) {
       setSubmitError('لطفاً ابتدا یک آدرس تحویل اضافه و انتخاب کنید.');
       setNewAddressOpen(true);
@@ -990,11 +997,17 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       </h3>
                       <p className="text-xs text-slate-500 tabular-nums">
                         {toPersianDigits(quantity)} عدد ·{' '}
-                        <span className="text-[#0F7B33] font-semibold">موجود</span>
+                        {product.inStock ? (
+                          <span className="text-[#0F7B33] font-semibold">موجود</span>
+                        ) : (
+                          <span className="text-rose-600 font-semibold">ناموجود</span>
+                        )}
                       </p>
-                      <p className="text-xs text-slate-400 tabular-nums">
-                        (هر عدد {formatToman(product.price)})
-                      </p>
+                      {product.inStock && (
+                        <p className="text-xs text-slate-400 tabular-nums">
+                          (هر عدد {formatToman(product.price)})
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1003,9 +1016,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       <div className="h-9 px-1 rounded-xl bg-[#F4F9F5] border border-[#D4EAD9] flex items-center gap-2">
                         <button
                           type="button"
+                          disabled={!product.inStock}
                           onClick={() => onUpdateQty(product.id, 1)}
                           aria-label={`افزایش ${product.name}`}
-                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                          className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -1032,9 +1046,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       </button>
                     </div>
 
-                    <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
-                      {formatToman(product.price * quantity)}
-                    </p>
+                    {product.inStock ? (
+                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                        {formatToman(product.price * quantity)}
+                      </p>
+                    ) : (
+                      <p className="text-sm font-extrabold text-rose-600">ناموجود</p>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1153,11 +1171,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 </div>
               </div>
 
+              {items.some((entry) => !entry.product.inStock) && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
+                  برخی کالاهای سبد خرید شما ناموجود شده‌اند. لطفاً پیش از ادامه، آن‌ها را حذف کنید.
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
                   type="button"
+                  disabled={items.some((entry) => !entry.product.inStock)}
                   onClick={() => setStep('checkout')}
-                  className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26]"
+                  className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                 >
                   <span>ادامه و ثبت سفارش</span>
                   <ChevronLeft className="w-4 h-4" />

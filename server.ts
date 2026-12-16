@@ -21,6 +21,7 @@ import {
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   normalizeIranPhone,
+  safeDecodeSlug,
   sanitizeSafeUpdateUrl,
   toPersianDigits,
   validateReferralPhone,
@@ -1126,7 +1127,7 @@ async function startServer() {
     // 2. Public WooCommerce Store API fallback (/wc/store/v1 - zero admin keys required)
     try {
       const [storeProdRes, storeCatRes] = await Promise.all([
-        fetch(`${siteUrl}/wp-json/wc/store/v1/products?per_page=50`, {
+        fetch(`${siteUrl}/wp-json/wc/store/v1/products?per_page=100`, {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         }),
@@ -1164,7 +1165,7 @@ async function startServer() {
     if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret) {
       const [prodRes, catRes] = await Promise.all([
         fetchFromWoo<WooProductRaw[]>(
-          '/products?per_page=50&status=publish',
+          '/products?per_page=100&status=publish',
           wpConfig
         ),
         fetchFromWoo<WooCategoryRaw[]>(
@@ -1214,6 +1215,176 @@ async function startServer() {
       products: [],
       categories: [],
     });
+  });
+
+  app.get('/api/store/products', async (req, res) => {
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const categoryId = String(req.query.categoryId || '').trim();
+    const slug = String(req.query.slug || '').trim();
+    const wpCategoryIdRaw = Number(req.query.wpCategoryId || 0);
+    const wpCategoryId = Number.isFinite(wpCategoryIdRaw) && wpCategoryIdRaw > 0 ? Math.round(wpCategoryIdRaw) : 0;
+    const categoryName = String(req.query.categoryName || '').trim();
+    const search = String(req.query.search || '').trim();
+
+    const hasCategoryFilter = Boolean(categoryId || slug || wpCategoryId > 0 || categoryName);
+    const hasSearchFilter = search.length > 0;
+    const bridgeCategoryToken =
+      wpCategoryId > 0 ? String(wpCategoryId) : slug || categoryId || categoryName;
+
+    // 1. Try bridge plugin endpoint when it confirms server-side category/search filtering
+    try {
+      const bridgeParams = new URLSearchParams();
+      if (hasCategoryFilter && bridgeCategoryToken) {
+        bridgeParams.set('category', bridgeCategoryToken);
+      }
+      if (hasSearchFilter) {
+        bridgeParams.set('search', search);
+      }
+      const bridgeQs = bridgeParams.toString();
+      const bridgeRes = await fetch(
+        `${siteUrl}/wp-json/zabilo/v1/catalog${bridgeQs ? `?${bridgeQs}` : ''}`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (bridgeRes.ok) {
+        const data = (await bridgeRes.json()) as {
+          ok?: boolean;
+          products?: WooProductRaw[];
+          filteredByCategory?: boolean;
+          filteredBySearch?: boolean;
+        };
+        const categoryHonored = !hasCategoryFilter || data.filteredByCategory === true;
+        const searchHonored = !hasSearchFilter || data.filteredBySearch === true;
+        if (data.ok && Array.isArray(data.products) && categoryHonored && searchHonored) {
+          res.json({
+            ok: true,
+            products: data.products.map(mapWooProductToAppProduct),
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to WooCommerce Store API
+    }
+
+    // 2. Public WooCommerce Store API (/wc/store/v1/products)
+    let resolvedWpCategoryId = wpCategoryId;
+    if (resolvedWpCategoryId <= 0 && hasCategoryFilter) {
+      for (const candidate of [categoryId, slug]) {
+        if (/^\d+$/.test(candidate)) {
+          resolvedWpCategoryId = Number(candidate);
+          break;
+        }
+      }
+    }
+
+    if (resolvedWpCategoryId <= 0 && hasCategoryFilter) {
+      try {
+        const catRes = await fetch(
+          `${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=100`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (catRes.ok) {
+          const rawCats = (await catRes.json()) as WooCategoryRaw[];
+          if (Array.isArray(rawCats)) {
+            const targetTokens = new Set<string>();
+            for (const cand of [categoryId, slug]) {
+              if (!cand) continue;
+              targetTokens.add(cand.toLowerCase());
+              const dec = safeDecodeSlug(cand);
+              if (dec) targetTokens.add(dec);
+            }
+            const cleanTargetName = categoryName.toLowerCase();
+            const foundCat = rawCats.find((c) => {
+              const rawSlug = String(c.slug || '').trim().toLowerCase();
+              const decSlug = safeDecodeSlug(c.slug);
+              const cName = String(c.name || '').trim().toLowerCase();
+              return (
+                (rawSlug && targetTokens.has(rawSlug)) ||
+                (decSlug && targetTokens.has(decSlug)) ||
+                (cleanTargetName && cName === cleanTargetName)
+              );
+            });
+            if (foundCat && foundCat.id > 0) {
+              resolvedWpCategoryId = foundCat.id;
+            }
+          }
+        }
+      } catch {
+        // Ignore category lookup error
+      }
+    }
+
+    if (!hasCategoryFilter || resolvedWpCategoryId > 0 || hasSearchFilter) {
+      try {
+        const collected: WooStoreProductRaw[] = [];
+        for (let page = 1; page <= 3; page++) {
+          const params = new URLSearchParams({
+            per_page: '100',
+            page: String(page),
+          });
+          if (resolvedWpCategoryId > 0) {
+            params.set('category', String(resolvedWpCategoryId));
+          }
+          if (hasSearchFilter) {
+            params.set('search', search);
+          }
+          const storeRes = await fetch(
+            `${siteUrl}/wp-json/wc/store/v1/products?${params.toString()}`,
+            {
+              headers: { Accept: 'application/json' },
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          if (!storeRes.ok) break;
+          const pageItems = (await storeRes.json()) as WooStoreProductRaw[];
+          if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+          collected.push(...pageItems);
+          if (pageItems.length < 100) break;
+        }
+        if (collected.length > 0 || resolvedWpCategoryId > 0 || hasSearchFilter) {
+          res.json({
+            ok: true,
+            products: collected.map(mapWooStoreProductToAppProduct),
+          });
+          return;
+        }
+      } catch {
+        // Fall through to server-side WC REST fallback
+      }
+    }
+
+    // 3. Server-side WooCommerce REST fallback if configured
+    if (wpConfig.siteUrl && wpConfig.consumerKey && wpConfig.consumerSecret) {
+      const wcParams = new URLSearchParams({
+        per_page: '100',
+        status: 'publish',
+      });
+      if (resolvedWpCategoryId > 0) {
+        wcParams.set('category', String(resolvedWpCategoryId));
+      }
+      if (hasSearchFilter) {
+        wcParams.set('search', search);
+      }
+      const prodRes = await fetchFromWoo<WooProductRaw[]>(
+        `/products?${wcParams.toString()}`,
+        wpConfig
+      );
+      if (prodRes.ok && Array.isArray(prodRes.data)) {
+        res.json({
+          ok: true,
+          products: prodRes.data.map(mapWooProductToAppProduct),
+        });
+        return;
+      }
+    }
+
+    res.json({ ok: false, products: [] });
   });
 
   const expireLocalAbandonedPendingOrders = () => {

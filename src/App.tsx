@@ -46,8 +46,11 @@ import {
 } from './lib/pushNotifications';
 import {
   APP_VERSION,
+  applyCartQuantityDelta,
+  applyCartQuantitySet,
   calculateCartSummary,
   evaluateAppUpdate,
+  mergeCatalogProducts,
   normalizeIranPhone,
   popNavigationStack,
   pushNavigationStack,
@@ -73,6 +76,7 @@ import {
 import {
   cancelPendingOrder,
   fetchPushNotifications,
+  fetchStoreProductsByFilter,
   getAqayepardakhtPaymentStatus,
   getCachedPushNotifications,
   getCustomerAddresses,
@@ -165,6 +169,8 @@ export default function App() {
     'wordpress' | 'unconfigured' | 'error'
   >('unconfigured');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isLoadingFilterProducts, setIsLoadingFilterProducts] = useState(false);
+  const loadedFilterKeysRef = useRef<Set<string>>(new Set());
 
   const [orders, setOrders] = useState<AppOrder[]>([]);
   const [addresses, setAddresses] = useState<DeliveryAddress[]>(() => {
@@ -313,6 +319,9 @@ export default function App() {
 
   const loadCatalogAndOrders = useCallback(async (forceSync = false) => {
     setIsSyncing(true);
+    if (forceSync) {
+      loadedFilterKeysRef.current.clear();
+    }
     try {
       const [catData, loadedOrders, loadedRemoteConfig] = await Promise.all([
         getStoreCatalog(forceSync),
@@ -320,7 +329,10 @@ export default function App() {
         getRemoteConfig(),
       ]);
 
-      setProducts(Array.isArray(catData.products) ? catData.products : []);
+      const syncedProds = Array.isArray(catData.products) ? catData.products : [];
+      setProducts((prev) =>
+        forceSync || prev.length === 0 ? syncedProds : mergeCatalogProducts(prev, syncedProds)
+      );
       setCategories(Array.isArray(catData.categories) ? catData.categories : []);
       setCatalogSource(catData.source);
 
@@ -481,9 +493,11 @@ export default function App() {
           c.slug === dest.categoryId ||
           (c.wpCategoryId !== undefined && String(c.wpCategoryId) === dest.categoryId)
       );
+      const targetCatId = matchedCat?.id || dest.categoryId;
       setSearchInitQuery('');
-      setSearchInitCategory(matchedCat?.id || dest.categoryId);
+      setSearchInitCategory(targetCatId);
       pushRoute('search');
+      void ensureProductsForFilter({ categoryId: targetCatId });
       return;
     }
 
@@ -698,31 +712,11 @@ export default function App() {
   );
 
   const handleUpdateCartQty = (product: AppProduct, delta: number) => {
-    setCartItems((prev) => {
-      const idx = prev.findIndex((x) => x.product.id === product.id);
-      if (idx === -1) {
-        if (delta <= 0) return prev;
-        return [...prev, { product, quantity: delta }];
-      }
-      const nextQty = prev[idx].quantity + delta;
-      if (nextQty <= 0) {
-        return prev.filter((x) => x.product.id !== product.id);
-      }
-      const copy = [...prev];
-      copy[idx] = { ...copy[idx], quantity: nextQty };
-      return copy;
-    });
+    setCartItems((prev) => applyCartQuantityDelta(prev, product, delta));
   };
 
   const handleSetCartQty = (product: AppProduct, qty: number) => {
-    setCartItems((prev) => {
-      if (qty <= 0) return prev.filter((x) => x.product.id !== product.id);
-      const idx = prev.findIndex((x) => x.product.id === product.id);
-      if (idx === -1) return [...prev, { product, quantity: qty }];
-      const copy = [...prev];
-      copy[idx] = { ...copy[idx], quantity: qty };
-      return copy;
-    });
+    setCartItems((prev) => applyCartQuantitySet(prev, product, qty));
   };
 
   const handleToggleFavorite = (productId: number) => {
@@ -899,10 +893,68 @@ export default function App() {
     };
   }, [handleBackStep, isAuthenticated]);
 
+  const ensureProductsForFilter = useCallback(
+    async (params: { categoryId?: string; search?: string }) => {
+      const cleanCatId = (params.categoryId || '').trim();
+      const cleanSearch = (params.search || '').trim();
+      if (!cleanCatId && cleanSearch.length < 2) return;
+
+      const matchedCat = cleanCatId
+        ? categoriesRef.current.find(
+            (c) =>
+              c.id === cleanCatId ||
+              c.slug === cleanCatId ||
+              (c.wpCategoryId !== undefined && String(c.wpCategoryId) === cleanCatId) ||
+              c.name === cleanCatId
+          )
+        : undefined;
+
+      const catCacheKey = matchedCat
+        ? String(matchedCat.wpCategoryId || matchedCat.id || matchedCat.slug || cleanCatId)
+        : cleanCatId;
+      const cacheKey = `cat:${catCacheKey}|q:${cleanSearch.toLowerCase()}`;
+      if (loadedFilterKeysRef.current.has(cacheKey)) return;
+
+      setIsLoadingFilterProducts(true);
+      try {
+        const res = await fetchStoreProductsByFilter({
+          categoryId: matchedCat?.id || cleanCatId || undefined,
+          slug: matchedCat?.slug,
+          wpCategoryId: matchedCat?.wpCategoryId,
+          categoryName: matchedCat?.name,
+          search: cleanSearch || undefined,
+        });
+        if (res.ok) {
+          loadedFilterKeysRef.current.add(cacheKey);
+          if (res.products.length > 0) {
+            setProducts((prev) => mergeCatalogProducts(prev, res.products));
+          }
+        }
+      } finally {
+        setIsLoadingFilterProducts(false);
+      }
+    },
+    []
+  );
+
   const handleOpenSearch = (query = '', categoryId?: string) => {
     setSearchInitQuery(query);
     setSearchInitCategory(categoryId);
     navigateTo('search');
+    if (categoryId || query.trim().length >= 2) {
+      void ensureProductsForFilter({ categoryId, search: query });
+    }
+  };
+
+  const handleOpenCategory = (categoryId: string, categoryName?: string) => {
+    const matchedCat = categories.find(
+      (c) =>
+        c.id === categoryId ||
+        c.slug === categoryId ||
+        (c.wpCategoryId !== undefined && String(c.wpCategoryId) === categoryId) ||
+        (categoryName ? c.name === categoryName : false)
+    );
+    handleOpenSearch('', matchedCat?.id || categoryId);
   };
 
   const handleOpenProduct = (product: AppProduct) => {
@@ -1295,6 +1347,7 @@ export default function App() {
             onSyncCatalog={() => void loadCatalogAndOrders(true)}
             onOpenSearch={handleOpenSearch}
             onSelectCategory={(catId) => handleOpenSearch('', catId)}
+            onSelectCategoryFilter={(catId) => void ensureProductsForFilter({ categoryId: catId })}
             onOpenProduct={handleOpenProduct}
             onUpdateCartQty={handleUpdateCartQty}
             onToggleFavorite={handleToggleFavorite}
@@ -1335,6 +1388,8 @@ export default function App() {
             cartQuantities={cartQuantities}
             favoriteIds={favoriteIds}
             cartUnits={cartSummary.totalUnits}
+            isLoadingMore={isLoadingFilterProducts}
+            onEnsureProductsForFilter={(params) => void ensureProductsForFilter(params)}
             onBack={() => {
               handleBackStep('ui');
             }}
@@ -1359,6 +1414,7 @@ export default function App() {
             onSetCartQty={handleSetCartQty}
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
+            onOpenCategory={handleOpenCategory}
           />
         )}
 

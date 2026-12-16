@@ -15,6 +15,7 @@ import {
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
+  productMatchesCategory,
   toPersianDigits,
   type AppCategory,
   type AppProduct,
@@ -31,6 +32,8 @@ interface SearchViewProps {
   cartQuantities: Record<number, number>;
   favoriteIds: Set<number>;
   cartUnits: number;
+  isLoadingMore?: boolean;
+  onEnsureProductsForFilter?: (params: { categoryId?: string; search?: string }) => void;
   onBack: () => void;
   onOpenProduct: (product: AppProduct) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
@@ -49,6 +52,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
   cartQuantities,
   favoriteIds,
   cartUnits,
+  isLoadingMore = false,
+  onEnsureProductsForFilter,
   onBack,
   onOpenProduct,
   onUpdateCartQty,
@@ -85,6 +90,23 @@ export const SearchView: React.FC<SearchViewProps> = ({
     return () => window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
   }, [showRequestModal]);
 
+  React.useEffect(() => {
+    if (!onEnsureProductsForFilter) return;
+    if (selectedCategory) {
+      onEnsureProductsForFilter({ categoryId: selectedCategory });
+    }
+  }, [onEnsureProductsForFilter, selectedCategory]);
+
+  React.useEffect(() => {
+    if (!onEnsureProductsForFilter) return;
+    const cleanQ = query.trim();
+    if (cleanQ.length < 2) return;
+    const timer = window.setTimeout(() => {
+      onEnsureProductsForFilter({ categoryId: selectedCategory, search: cleanQ });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [onEnsureProductsForFilter, query, selectedCategory]);
+
   const suggestedQueries = useMemo(() => {
     const terms: string[] = [];
     for (const c of categories) {
@@ -107,8 +129,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const selectedCatObj = selectedCategory
+      ? categories.find(
+          (c) =>
+            c.id === selectedCategory ||
+            c.slug === selectedCategory ||
+            (c.wpCategoryId !== undefined && String(c.wpCategoryId) === selectedCategory)
+        )
+      : undefined;
     const list = products.filter((p) => {
-      if (selectedCategory && p.categoryId !== selectedCategory) return false;
+      if (selectedCategory) {
+        if (!productMatchesCategory(p, selectedCatObj || selectedCategory)) return false;
+      }
       if (onlyDiscounted && !p.discountPercent) return false;
       if (!q) return true;
       return (
@@ -144,7 +176,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         break;
     }
     return sorted;
-  }, [products, query, selectedCategory, onlyDiscounted, sortMode]);
+  }, [products, categories, query, selectedCategory, onlyDiscounted, sortMode]);
 
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -287,7 +319,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F7B33] hover:underline"
               >
                 <span>
-                  دسته: {categories.find((c) => c.id === selectedCategory)?.name}
+                  دسته:{' '}
+                  {categories.find(
+                    (c) =>
+                      c.id === selectedCategory ||
+                      c.slug === selectedCategory ||
+                      (c.wpCategoryId !== undefined && String(c.wpCategoryId) === selectedCategory)
+                  )?.name ||
+                    products.find((p) => productMatchesCategory(p, selectedCategory))?.categoryName ||
+                    selectedCategory}
                 </span>
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -361,6 +401,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
       {/* Product Results List */}
       {filteredProducts.length === 0 ? (
+        isLoadingMore ? (
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-2">
+            <p className="text-sm font-bold text-[#0F7B33]">
+              در حال دریافت محصولات این دسته‌بندی...
+            </p>
+            <p className="text-xs text-slate-500">لطفاً چند لحظه صبر کنید.</p>
+          </div>
+        ) : (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
           <p className="text-sm font-bold text-slate-800">
             محصولی مطابق جستجوی شما یافت نشد.
@@ -380,6 +428,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             نمایش همه محصولات
           </button>
         </div>
+        )
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {filteredProducts.map((product) => {
@@ -435,10 +484,12 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 text-[11px]">
-                    <span className="font-semibold text-[#0F7B33]">
-                      {product.inStock ? 'موجود' : 'ناموجود'}
-                    </span>
-                    <span className="text-slate-300">·</span>
+                    {product.inStock && (
+                      <>
+                        <span className="font-semibold text-[#0F7B33]">موجود</span>
+                        <span className="text-slate-300">·</span>
+                      </>
+                    )}
                     <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums">
                       <Star
                         className={`w-3 h-3 ${
@@ -449,7 +500,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       />
                       {toPersianDigits(product.rating)}
                     </span>
-                    {product.discountPercent && (
+                    {product.inStock && product.discountPercent && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[#EBF7EE] text-[#0F7B33] font-bold tabular-nums">
                         {toPersianDigits(product.discountPercent)}٪ تخفیف
                       </span>
@@ -458,32 +509,44 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <div>
-                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
-                        {formatToman(product.price)}
-                      </p>
-                      {product.originalPrice && (
-                        <p className="text-[11px] text-slate-400 line-through tabular-nums">
-                          {formatToman(product.originalPrice)}
-                        </p>
+                      {product.inStock ? (
+                        <>
+                          <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                            {formatToman(product.price)}
+                          </p>
+                          {product.originalPrice && (
+                            <p className="text-[11px] text-slate-400 line-through tabular-nums">
+                              {formatToman(product.originalPrice)}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-sm font-extrabold text-rose-600">ناموجود</p>
                       )}
                     </div>
 
                     {qty === 0 ? (
                       <button
                         type="button"
-                        onClick={() => onUpdateCartQty(product, 1)}
-                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] transition shrink-0"
+                        disabled={!product.inStock}
+                        onClick={() => {
+                          if (product.inStock) onUpdateCartQty(product, 1);
+                        }}
+                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition shrink-0"
                       >
                         <ShoppingBasket className="w-3.5 h-3.5" />
-                        <span>افزودن به زبیلو</span>
+                        <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
                       </button>
                     ) : (
                       <div className="h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => onUpdateCartQty(product, 1)}
+                          disabled={!product.inStock}
+                          onClick={() => {
+                            if (product.inStock) onUpdateCartQty(product, 1);
+                          }}
                           aria-label={`افزایش ${product.name}`}
-                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>

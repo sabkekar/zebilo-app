@@ -15,6 +15,7 @@ import {
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
+  productMatchesCategory,
   resolveBannerAction,
   toPersianDigits,
   type AppCategory,
@@ -41,6 +42,7 @@ interface HomeViewProps {
   onSyncCatalog: () => void;
   onOpenSearch: (initialQuery?: string, categoryId?: string) => void;
   onSelectCategory: (categoryId: string) => void;
+  onSelectCategoryFilter?: (categoryId: string) => void;
   onOpenProduct: (product: AppProduct) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
   onToggleFavorite: (productId: number) => void;
@@ -73,6 +75,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSyncCatalog,
   onOpenSearch,
   onSelectCategory,
+  onSelectCategoryFilter,
   onOpenProduct,
   onUpdateCartQty,
   onToggleFavorite,
@@ -101,10 +104,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const firstName = userName.split(' ')[0] || 'کاربر';
 
+  const activeCategoryObj =
+    activeCategory === 'all'
+      ? undefined
+      : categories.find((c) => c.id === activeCategory);
+
   const visibleProducts =
     activeCategory === 'all'
       ? products
-      : products.filter((p) => p.categoryId === activeCategory);
+      : products.filter((p) =>
+          productMatchesCategory(p, activeCategoryObj || activeCategory)
+        );
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
   const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
@@ -361,7 +371,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <button
                 key={cat.id}
                 type="button"
-                onClick={() => setActiveCategory(isActive ? 'all' : cat.id)}
+                onClick={() => {
+                  const nextCat = isActive ? 'all' : cat.id;
+                  setActiveCategory(nextCat);
+                  if (nextCat !== 'all') {
+                    onSelectCategoryFilter?.(nextCat);
+                  }
+                }}
                 className="flex flex-col items-center gap-1.5 shrink-0 w-[82px]"
               >
                 <div
@@ -556,7 +572,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               >
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    {product.discountPercent ? (
+                    {product.inStock && product.discountPercent ? (
                       <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[11px] font-bold tabular-nums">
                         {toPersianDigits(product.discountPercent)}٪
                       </span>
@@ -608,20 +624,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <div className="mt-3 space-y-2.5">
                   <div className="flex items-end justify-between gap-1">
                     <div>
-                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
-                        {formatToman(product.price)}
-                      </p>
-                      {product.originalPrice && (
-                        <p className="text-[11px] text-slate-400 line-through tabular-nums">
-                          {formatToman(product.originalPrice)}
+                      {product.inStock ? (
+                        <>
+                          <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                            {formatToman(product.price)}
+                          </p>
+                          {product.originalPrice && (
+                            <p className="text-[11px] text-slate-400 line-through tabular-nums">
+                              {formatToman(product.originalPrice)}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-sm font-extrabold text-rose-600">
+                          ناموجود
                         </p>
                       )}
                     </div>
 
                     <div className="text-left">
-                      <span className="block text-[11px] font-semibold text-[#0F7B33]">
-                        {product.inStock ? 'موجود' : 'ناموجود'}
-                      </span>
+                      {product.inStock && (
+                        <span className="block text-[11px] font-semibold text-[#0F7B33]">
+                          موجود
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
                         {toPersianDigits(product.rating)}
                         <Star
@@ -640,18 +666,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="button"
                       disabled={!product.inStock}
                       onClick={() => onUpdateCartQty(product, 1)}
-                      className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:opacity-50 transition"
+                      className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition"
                     >
                       <ShoppingBasket className="w-3.5 h-3.5" />
-                      <span>افزودن به زبیلو</span>
+                      <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
                     </button>
                   ) : (
                     <div className="w-full h-8 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1 flex items-center justify-between">
                       <button
                         type="button"
+                        disabled={!product.inStock}
                         onClick={() => onUpdateCartQty(product, 1)}
                         aria-label={`افزایش تعداد ${product.name}`}
-                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white transition"
+                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>

@@ -171,40 +171,60 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                   <h3 className="text-xs font-bold text-slate-900 line-clamp-1">
                     {product.name}
                   </h3>
-                  <p className="text-xs font-bold text-[#0F7B33] tabular-nums">
-                    {formatToman(product.price)}
-                  </p>
+                  {product.inStock ? (
+                    <p className="text-xs font-bold text-[#0F7B33] tabular-nums">
+                      {formatToman(product.price)}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-extrabold text-rose-600">ناموجود</p>
+                  )}
                 </div>
 
-                <div className="mt-2.5 flex items-center justify-between bg-[#F4F9F5] rounded-xl p-1">
+                {!product.inStock && qty === 0 ? (
                   <button
                     type="button"
-                    onClick={() => onUpdateCartQty(product, 1)}
-                    aria-label={`افزودن ${product.name}`}
-                    className="w-8 h-8 rounded-lg bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center hover:bg-[#0F7B33] hover:text-white transition"
+                    disabled
+                    className="mt-2.5 w-full h-10 rounded-xl bg-slate-200 text-slate-500 text-xs font-bold cursor-not-allowed"
                   >
-                    <Plus className="w-4 h-4" />
+                    ناموجود
                   </button>
-                  <span className="text-xs font-extrabold text-slate-900 tabular-nums">
-                    {toPersianDigits(qty)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      qty > 0
-                        ? onUpdateCartQty(product, -1)
-                        : onUpdateCartQty(product, 1)
-                    }
-                    aria-label={qty > 0 ? `کاهش ${product.name}` : `افزودن ${product.name}`}
-                    className="w-8 h-8 rounded-lg bg-white text-slate-600 flex items-center justify-center hover:text-[#0F7B33]"
-                  >
-                    {qty > 0 ? (
-                      <Minus className="w-4 h-4" />
-                    ) : (
-                      <ShoppingBasket className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
+                ) : (
+                  <div className="mt-2.5 flex items-center justify-between bg-[#F4F9F5] rounded-xl p-1">
+                    <button
+                      type="button"
+                      disabled={!product.inStock}
+                      onClick={() => {
+                        if (product.inStock) onUpdateCartQty(product, 1);
+                      }}
+                      aria-label={`افزودن ${product.name}`}
+                      className="w-8 h-8 rounded-lg bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center hover:bg-[#0F7B33] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                      {toPersianDigits(qty)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!product.inStock && qty === 0}
+                      onClick={() => {
+                        if (qty > 0) {
+                          onUpdateCartQty(product, -1);
+                        } else if (product.inStock) {
+                          onUpdateCartQty(product, 1);
+                        }
+                      }}
+                      aria-label={qty > 0 ? `کاهش ${product.name}` : `افزودن ${product.name}`}
+                      className="w-8 h-8 rounded-lg bg-white text-slate-600 flex items-center justify-center hover:text-[#0F7B33] disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {qty > 0 ? (
+                        <Minus className="w-4 h-4" />
+                      ) : (
+                        <ShoppingBasket className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -251,9 +271,15 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                     <h3 className="text-sm font-bold text-slate-900 truncate">
                       {product.name}
                     </h3>
-                    <p className="text-xs font-semibold text-[#0F7B33] tabular-nums mt-0.5">
-                      {formatToman(product.price)}
-                    </p>
+                    <div className="mt-0.5">
+                      {product.inStock ? (
+                        <p className="text-xs font-semibold text-[#0F7B33] tabular-nums">
+                          {formatToman(product.price)}
+                        </p>
+                      ) : (
+                        <p className="text-xs font-extrabold text-rose-600">ناموجود</p>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -269,9 +295,12 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                   ) : qty === 0 ? (
                     <button
                       type="button"
-                      onClick={() => onUpdateCartQty(product, 1)}
+                      disabled={!product.inStock}
+                      onClick={() => {
+                        if (product.inStock) onUpdateCartQty(product, 1);
+                      }}
                       aria-label={`افزودن سریع ${product.name}`}
-                      className="w-10 h-10 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] text-[#0F7B33] flex items-center justify-center hover:bg-[#0F7B33] hover:text-white transition"
+                      className="w-10 h-10 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] text-[#0F7B33] flex items-center justify-center hover:bg-[#0F7B33] hover:text-white disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed transition"
                     >
                       <Plus className="w-5 h-5" />
                     </button>
@@ -279,8 +308,11 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                     <div className="h-10 px-1.5 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onUpdateCartQty(product, 1)}
-                        className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                        disabled={!product.inStock}
+                        onClick={() => {
+                          if (product.inStock) onUpdateCartQty(product, 1);
+                        }}
+                        className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -371,9 +403,13 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                   >
                     <div>
                       <p className="text-sm font-bold text-slate-900">{item.name}</p>
-                      <p className="text-xs text-[#0F7B33] tabular-nums">
-                        {formatToman(item.price)}
-                      </p>
+                      {item.inStock ? (
+                        <p className="text-xs text-[#0F7B33] tabular-nums">
+                          {formatToman(item.price)}
+                        </p>
+                      ) : (
+                        <p className="text-xs font-bold text-rose-600">ناموجود</p>
+                      )}
                     </div>
                     <button
                       type="button"

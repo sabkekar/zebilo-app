@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  applyCartQuantityDelta,
+  applyCartQuantitySet,
   AVATAR_PRESET_IDS,
   buildCourierMapUrl,
   buildInviteMessage,
@@ -26,10 +28,13 @@ import {
   mapWooProductToAppProduct,
   mapWooStatusToAppStatus,
   mapWooStoreProductToAppProduct,
+  mergeCatalogProducts,
   normalizeIranPhone,
   popNavigationStack,
+  productMatchesCategory,
   pushNavigationStack,
   resolveBannerAction,
+  safeDecodeSlug,
   sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
   shouldTriggerHorizontalSwipeBack,
@@ -508,8 +513,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.0'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.4\.0'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.2'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.8\.0'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -821,9 +826,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.4.0');
-  assert.equal(compareSemVer('2.4.0', '2.4.0'), 0);
-  assert.equal(compareSemVer('v۲.۵.۰', '2.4.0'), 1);
+  assert.equal(APP_VERSION, '2.8.0');
+  assert.equal(compareSemVer('2.8.0', '2.8.0'), 0);
+  assert.equal(compareSemVer('v۲.۹.۰', '2.8.0'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1275,8 +1280,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.4.0');
-  assert.ok(swSrc.includes('zabilo-pwa-v9'));
+  assert.equal(pkgJson.version, '2.8.0');
+  assert.ok(swSrc.includes('zabilo-pwa-v13'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1333,7 +1338,171 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
     'utf-8'
   );
   assert.equal(homeViewSrc.includes('categories.slice(0, 8)'), false);
-  assert.ok(mainPhp.includes("'number'     => 100"));
+  assert.ok(mainPhp.includes("'number'     => 0"));
 });
+
+test('Out-of-stock products are blocked from cart additions and protected in ProductDetailView, SearchView, QuickBuyView, HomeView, FavoritesModal, CartCheckoutView, and WP plugin', async () => {
+  const outOfStockMilk: AppProduct = { ...milk, id: 901, inStock: false, stockQuantity: 0 };
+  const manageStockOffInStock: AppProduct = { ...milk, id: 902, inStock: true, stockQuantity: 0 };
+
+  // Cannot add or set quantity > 0 for out-of-stock item
+  assert.deepEqual(applyCartQuantityDelta([], outOfStockMilk, 1), []);
+  assert.deepEqual(applyCartQuantitySet([], outOfStockMilk, 2), []);
+
+  // In-stock item with stockQuantity 0 (manage_stock=false in Woo) CAN still be added
+  assert.equal(applyCartQuantityDelta([], manageStockOffInStock, 1).length, 1);
+
+  // Existing out-of-stock item in cart cannot be incremented, but can be decremented or removed
+  const existingCart = [{ product: outOfStockMilk, quantity: 2 }];
+  assert.equal(applyCartQuantityDelta(existingCart, outOfStockMilk, 1)[0]?.quantity, 2);
+  assert.equal(applyCartQuantitySet(existingCart, outOfStockMilk, 5)[0]?.quantity, 2);
+  assert.equal(applyCartQuantityDelta(existingCart, outOfStockMilk, -1)[0]?.quantity, 1);
+  assert.deepEqual(applyCartQuantitySet(existingCart, outOfStockMilk, 0), []);
+
+  const { createStoreOrder } = await import('./zabiloApi');
+  const orderAttempt = await createStoreOrder({
+    customerName: 'علی رضایی',
+    customerPhone: '09123456789',
+    address: {
+      id: 'addr-oos',
+      label: 'خانه',
+      addressLine: 'خیابان مطهری، پلاک ۵',
+      city: 'تهران',
+      lat: 35.6892,
+      lng: 51.389,
+    },
+    deliverySlot: {
+      id: 'tomorrow-am',
+      dayLabel: 'فردا',
+      timeLabel: '۱۰:۰۰ - ۱۲:۰۰',
+    },
+    paymentMethod: 'online',
+    items: [{ product: outOfStockMilk, quantity: 1 }],
+  });
+  assert.equal(orderAttempt.ok, false);
+  assert.ok(orderAttempt.message?.includes('ناموجود'));
+
+  for (const rel of [
+    'src/components/ProductDetailView.tsx',
+    'src/components/SearchView.tsx',
+    'src/components/QuickBuyView.tsx',
+    'src/components/HomeView.tsx',
+    'src/components/FavoritesModal.tsx',
+    'src/components/CartCheckoutView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+    assert.ok(
+      src.includes('disabled={!product.inStock}'),
+      `Expected disabled={!product.inStock} in ${rel}`
+    );
+    assert.ok(
+      src.includes('text-rose-600') && src.includes('ناموجود'),
+      `Expected red ناموجود label in ${rel}`
+    );
+  }
+
+  const productDetailSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'),
+    'utf-8'
+  );
+  assert.ok(productDetailSrc.includes('ناموجود در انبار'));
+  assert.ok(productDetailSrc.includes("product.inStock ? formatToman(product.price) : 'ناموجود'"));
+  assert.ok(productDetailSrc.includes('onOpenCategory'));
+  assert.ok(productDetailSrc.includes('product.categoryName'));
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(appSrc.includes('onOpenCategory={handleOpenCategory}'));
+
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes('!$product->is_in_stock()'));
+});
+
+test('Multi-category matching, percent-encoded Persian slugs, generic all-products skipping, catalog merge, and server/WP category endpoints work cleanly', () => {
+  // 1. Percent-encoded Persian slug decoding
+  assert.equal(safeDecodeSlug('%d8%b4%db%8c%d8%b1'), 'شیر');
+
+  // 2. Generic "all-products" / "همه محصولات" is skipped when choosing primary category, while retaining all categories
+  const storeProd = mapWooStoreProductToAppProduct({
+    id: 1481,
+    name: 'شیر کم چرب ۱ لیتری رامک',
+    is_in_stock: false,
+    prices: { price: '0', regular_price: '0', sale_price: '0', currency_minor_unit: 0 },
+    categories: [
+      { id: 91, name: 'همه محصولات', slug: 'all-products' },
+      { id: 25, name: 'شیر', slug: '%d8%b4%db%8c%d8%b1' },
+    ],
+  });
+  assert.equal(storeProd.categoryName, 'شیر');
+  assert.equal(storeProd.categoryId, '%d8%b4%db%8c%d8%b1');
+  assert.ok(storeProd.categoryIds?.includes('91'));
+  assert.ok(storeProd.categoryIds?.includes('25'));
+  assert.ok(storeProd.categoryIds?.includes('شیر'));
+  assert.ok(storeProd.categoryNames?.includes('همه محصولات'));
+  assert.ok(storeProd.categoryNames?.includes('شیر'));
+
+  const wooProd = mapWooProductToAppProduct({
+    id: 1435,
+    name: 'شیر پرچرب ۳٪ کاله',
+    regular_price: '45000',
+    stock_status: 'instock',
+    categories: [
+      { id: 91, name: 'همه محصولات', slug: 'all-products' },
+      { id: 25, name: 'شیر', slug: '%d8%b4%db%8c%d8%b1' },
+      { id: 19, name: 'لبنیات', slug: 'dairy' },
+    ],
+  });
+  assert.equal(wooProd.categoryName, 'شیر');
+
+  // 3. productMatchesCategory matches by slug, decoded Persian slug, numeric wpCategoryId, secondary category, and name
+  const milkCat = mapWooCategoryToAppCategory({
+    id: 25,
+    name: 'شیر',
+    slug: '%d8%b4%db%8c%d8%b1',
+    count: 9,
+  });
+  assert.equal(productMatchesCategory(storeProd, milkCat), true);
+  assert.equal(productMatchesCategory(storeProd, 'شیر'), true);
+  assert.equal(productMatchesCategory(storeProd, '%D8%B4%DB%8C%D8%B1'), true);
+  assert.equal(productMatchesCategory(storeProd, '25'), true);
+  assert.equal(productMatchesCategory(wooProd, { id: 'dairy', name: 'لبنیات' }), true);
+  assert.equal(productMatchesCategory(wooProd, { id: 'snacks', name: 'تنقلات' }), false);
+
+  // 4. mergeCatalogProducts preserves existing items, updates overlaps, and appends unseen products without duplicates
+  const updatedFirst: AppProduct = { ...milk, price: 29000 };
+  const merged = mergeCatalogProducts([milk, rice], [updatedFirst, storeProd, storeProd]);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0]?.price, 29000);
+  assert.equal(merged[2]?.id, 1481);
+
+  // 5. Server, client API, SearchView, HomeView, and WP plugin invariants
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const searchViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SearchView.tsx'),
+    'utf-8'
+  );
+  const homeViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/HomeView.tsx'),
+    'utf-8'
+  );
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(serverSrc.includes("app.get('/api/store/products'"));
+  assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
+  assert.ok(searchViewSrc.includes('productMatchesCategory'));
+  assert.ok(homeViewSrc.includes('productMatchesCategory'));
+  assert.ok(mainPhp.includes('* Version: 2.2.2'));
+  assert.ok(mainPhp.includes("'filteredByCategory'"));
+  assert.ok(mainPhp.includes("'filteredBySearch'"));
+  assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
+});
+
+
 
 
