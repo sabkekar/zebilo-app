@@ -277,9 +277,25 @@ if (fs.existsSync(iconAssetsDir)) {
   fs.mkdirSync(drawableDir, { recursive: true });
   fs.writeFileSync(
     path.join(drawableDir, 'zabilo_launch_bg.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n    <item android:drawable="@color/zabilo_splash_bg" />\n    <item\n        android:width="180dp"\n        android:height="180dp"\n        android:drawable="@mipmap/ic_launcher_foreground"\n        android:gravity="center" />\n</layer-list>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n    <item android:drawable="@color/zabilo_splash_bg" />\n</layer-list>\n`,
     'utf-8'
   );
+  fs.writeFileSync(
+    path.join(drawableDir, 'zabilo_transparent_icon.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <size android:width="1dp" android:height="1dp" />\n    <solid android:color="@android:color/transparent" />\n</shape>\n`,
+    'utf-8'
+  );
+
+  // Remove any default static splash.png bitmaps created by Capacitor template so no static image flashes before ZabiloAnimatedSplash
+  for (const resEntry of fs.readdirSync(resDir, { withFileTypes: true })) {
+    if (!resEntry.isDirectory() || !resEntry.name.startsWith('drawable')) continue;
+    for (const candidate of ['splash.png', 'splash.webp', 'splash.jpg']) {
+      const candidatePath = path.join(resDir, resEntry.name, candidate);
+      if (fs.existsSync(candidatePath)) {
+        fs.unlinkSync(candidatePath);
+      }
+    }
+  }
 
   const stylesXmlPath = path.join(valuesDir, 'styles.xml');
   if (fs.existsSync(stylesXmlPath)) {
@@ -292,10 +308,10 @@ if (fs.existsSync(iconAssetsDir)) {
   fs.mkdirSync(valuesV31Dir, { recursive: true });
   fs.writeFileSync(
     path.join(valuesV31Dir, 'styles.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:background">@drawable/zabilo_launch_bg</item>\n        <item name="android:windowSplashScreenBackground">#189708</item>\n        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>\n        <item name="android:windowSplashScreenIconBackgroundColor">#189708</item>\n        <item name="android:statusBarColor">#189708</item>\n        <item name="android:navigationBarColor">#189708</item>\n    </style>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:background">@drawable/zabilo_launch_bg</item>\n        <item name="android:windowSplashScreenBackground">#189708</item>\n        <item name="android:windowSplashScreenAnimatedIcon">@drawable/zabilo_transparent_icon</item>\n        <item name="android:windowSplashScreenIconBackgroundColor">#189708</item>\n        <item name="android:statusBarColor">#189708</item>\n        <item name="android:navigationBarColor">#189708</item>\n    </style>\n</resources>\n`,
     'utf-8'
   );
-  console.log('Installed custom Zabilo Android launcher, adaptive icons, and green splash theme.');
+  console.log('Installed custom Zabilo Android launcher, adaptive icons, and seamless green launch theme (without static pre-splash logo).');
 }
 
 // 3. Write MainActivity.java with Java 21 SMS OTP autofill bridge, location runtime permission helper, and light status bar

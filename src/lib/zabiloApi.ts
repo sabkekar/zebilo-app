@@ -597,6 +597,7 @@ export async function verifyOtpCode(
   name?: string
 ): Promise<{
   ok: boolean;
+  isNewUser?: boolean;
   message?: string;
   customer?: Partial<CustomerProfile>;
 }> {
@@ -621,6 +622,7 @@ export async function verifyOtpCode(
       });
       const data = (await res.json()) as {
         ok?: boolean;
+        isNewUser?: boolean;
         message?: string;
         customer?: Partial<CustomerProfile>;
       };
@@ -629,6 +631,7 @@ export async function verifyOtpCode(
       }
       return {
         ok: Boolean(res.ok && data.ok),
+        isNewUser: typeof data.isNewUser === 'boolean' ? data.isNewUser : undefined,
         message: data.message,
         customer: data.customer,
       };
@@ -660,6 +663,7 @@ export async function verifyOtpCode(
 
     const data = (await res.json()) as {
       ok?: boolean;
+      isNewUser?: boolean;
       message?: string;
       token?: string;
       customer?: Partial<CustomerProfile>;
@@ -687,6 +691,7 @@ export async function verifyOtpCode(
     }
     return {
       ok: Boolean(res.ok && data.ok),
+      isNewUser: typeof data.isNewUser === 'boolean' ? data.isNewUser : undefined,
       message: data.message,
       customer: data.customer,
     };

@@ -1950,8 +1950,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.1';
-export const APP_VERSION_CODE = 20901;
+export const APP_VERSION = '2.9.2';
+export const APP_VERSION_CODE = 20902;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';

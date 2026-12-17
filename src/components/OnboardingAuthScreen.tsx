@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  CheckCircle2,
   Delete,
   Headphones,
   Pencil,
@@ -17,7 +18,12 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from '../lib/storeLogic';
-import { sendOtpCode, verifyOtpCode, type CustomerProfile } from '../lib/zabiloApi';
+import {
+  sendOtpCode,
+  updateUserProfile,
+  verifyOtpCode,
+  type CustomerProfile,
+} from '../lib/zabiloApi';
 
 interface OnboardingAuthScreenProps {
   onAuthenticated: (user: CustomerProfile) => void;
@@ -26,10 +32,8 @@ interface OnboardingAuthScreenProps {
 export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   onAuthenticated,
 }) => {
-  const [phase, setPhase] = useState<'auth' | 'otp'>('auth');
-  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [phase, setPhase] = useState<'auth' | 'otp' | 'complete-profile'>('auth');
   const [phoneInput, setPhoneInput] = useState('');
-  const [fullName, setFullName] = useState('');
   const [phoneError, setPhoneError] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpError, setOtpError] = useState('');
@@ -37,7 +41,12 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(120);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [verifiedCustomer, setVerifiedCustomer] = useState<CustomerProfile | null>(null);
+  const [fullName, setFullName] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
   const verifyingLockRef = useRef(false);
 
   useEffect(() => {
@@ -79,10 +88,6 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
   const handleSubmitPhone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (authTab === 'register' && fullName.trim().length < 2) {
-      setPhoneError('لطفاً نام و نام خانوادگی خود را وارد کنید.');
-      return;
-    }
     if (!isValidIranPhone(phoneInput)) {
       setPhoneError('لطفاً شماره موبایل معتبر ۱۰ رقمی بدون صفر اول (مانند 9123456789) وارد کنید.');
       return;
@@ -117,26 +122,42 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
       setOtpError('');
       setIsVerifyingOtp(true);
       try {
-        const res = await verifyOtpCode(
-          phoneInput,
-          code,
-          authTab === 'register' ? fullName.trim() : undefined
-        );
+        const res = await verifyOtpCode(phoneInput, code);
         if (!res.ok) {
           setOtpError(res.message || 'کد تایید واردشده صحیح یا معتبر نیست.');
           return;
         }
-        const resolvedName =
-          res.customer?.name?.trim() || fullName.trim() || 'کاربر زبیلو';
-        onAuthenticated({
-          name: resolvedName,
+
+        const resolvedName = (res.customer?.name || '').trim();
+        const customerPayload: CustomerProfile = {
+          name: resolvedName || 'کاربر زبیلو',
           phone: res.customer?.phone || normalizeIranPhone(phoneInput),
           email: res.customer?.email || '',
           avatar: res.customer?.avatar || '',
+          walletBalance:
+            typeof res.customer?.walletBalance === 'number'
+              ? res.customer.walletBalance
+              : undefined,
           addresses: Array.isArray(res.customer?.addresses)
             ? res.customer.addresses
             : undefined,
-        });
+        };
+
+        const needsNameCompletion =
+          res.isNewUser === true ||
+          resolvedName === '' ||
+          resolvedName === 'کاربر زبیلو';
+
+        if (needsNameCompletion) {
+          setVerifiedCustomer(customerPayload);
+          setFullName('');
+          setProfileError('');
+          setPhase('complete-profile');
+          window.setTimeout(() => nameInputRef.current?.focus(), 80);
+          return;
+        }
+
+        onAuthenticated(customerPayload);
       } catch {
         setOtpError('ارتباط با زبیلو برقرار نشد. لطفاً اتصال اینترنت گوشی خود را بررسی کنید.');
       } finally {
@@ -144,8 +165,62 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
         setIsVerifyingOtp(false);
       }
     },
-    [authTab, fullName, onAuthenticated, otpDigits, phoneInput]
+    [onAuthenticated, otpDigits, phoneInput]
   );
+
+  const handleCompleteProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = fullName.replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 2) {
+      setProfileError('لطفاً نام و نام خانوادگی خود را به‌صورت کامل وارد کنید.');
+      return;
+    }
+    if (cleanName.length > 80) {
+      setProfileError('نام و نام خانوادگی نباید بیش از ۸۰ کاراکتر باشد.');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setProfileError(
+        'دستگاه شما به اینترنت متصل نیست. لطفاً اینترنت خود را روشن کنید و دوباره تلاش کنید.'
+      );
+      return;
+    }
+    if (!verifiedCustomer) return;
+
+    setIsSavingProfile(true);
+    setProfileError('');
+    try {
+      const saveRes = await updateUserProfile({
+        name: cleanName,
+        email: verifiedCustomer.email || '',
+        avatar: verifiedCustomer.avatar || '',
+      });
+      if (!saveRes.ok) {
+        setProfileError(
+          saveRes.message || 'ذخیره اطلاعات ثبت‌نام ناموفق بود. لطفاً دوباره تلاش کنید.'
+        );
+        return;
+      }
+
+      onAuthenticated({
+        name: saveRes.customer?.name?.trim() || cleanName,
+        phone: saveRes.customer?.phone || verifiedCustomer.phone,
+        email: saveRes.customer?.email ?? verifiedCustomer.email ?? '',
+        avatar: saveRes.customer?.avatar ?? verifiedCustomer.avatar ?? '',
+        walletBalance:
+          typeof saveRes.customer?.walletBalance === 'number'
+            ? saveRes.customer.walletBalance
+            : verifiedCustomer.walletBalance,
+        addresses: Array.isArray(saveRes.customer?.addresses)
+          ? saveRes.customer.addresses
+          : verifiedCustomer.addresses,
+      });
+    } catch {
+      setProfileError('ارتباط با زبیلو برقرار نشد. لطفاً دوباره تلاش کنید.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
 
   const applyAutofilledOtp = useCallback(
     (rawCode: string) => {
@@ -304,6 +379,11 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               <Pencil className="w-3.5 h-3.5" />
               <span>ویرایش شماره</span>
             </button>
+          ) : phase === 'complete-profile' ? (
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F7B33] min-h-[44px]">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>شماره تایید شد</span>
+            </div>
           ) : (
             <button
               type="button"
@@ -319,12 +399,12 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
         {helpOpen && phase === 'auth' && (
           <div className="mx-5 mb-3 rounded-2xl bg-[#EFF7F1] p-3 text-xs text-[#18522B] leading-6">
-            شماره موبایل خود را بدون صفر اول (مانند 9123456789) وارد کنید. کد تایید ۶ رقمی برای شما پیامک می‌شود.
+            شماره موبایل خود را بدون صفر اول (مانند 9123456789) وارد کنید. کد تایید ۶ رقمی برایتان پیامک می‌شود؛ اگر عضو جدید باشید در مرحله بعد نام و نام خانوادگی را وارد می‌کنید.
           </div>
         )}
 
         <div className="px-6 pb-8 pt-2">
-          <div className="mb-5 text-center">
+          <div className="mb-6 text-center">
             <div className="text-2xl font-black tracking-tight text-[#0F7B33]">زبیلو</div>
             <p className="text-[11px] font-semibold text-slate-400 mt-0.5">
               خرید آسان، تازه و سریع
@@ -333,74 +413,16 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
 
           {phase === 'auth' ? (
             <>
-              {/* Tabs */}
-              <div className="grid grid-cols-2 border-b border-slate-200 mb-6">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('login');
-                    setPhoneError('');
-                  }}
-                  className={`py-3 text-sm font-bold border-b-2 transition ${
-                    authTab === 'login'
-                      ? 'border-[#0F7B33] text-[#0F7B33]'
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  ورود
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('register');
-                    setPhoneError('');
-                  }}
-                  className={`py-3 text-sm font-bold border-b-2 transition ${
-                    authTab === 'register'
-                      ? 'border-[#0F7B33] text-[#0F7B33]'
-                      : 'border-transparent text-slate-500 hover:text-slate-700'
-                  }`}
-                >
-                  ثبت‌نام
-                </button>
-              </div>
-
-              <div className="text-center mb-5">
+              <div className="text-center mb-6">
                 <h1 className="text-lg font-extrabold text-slate-900">
-                  {authTab === 'login'
-                    ? 'ورود با شماره موبایل'
-                    : 'ساخت حساب کاربری زبیلو'}
+                  ورود یا ثبت‌نام
                 </h1>
-                <p className="text-xs text-slate-500 mt-1">
-                  کد تایید از طریق پیامک برای شما ارسال خواهد شد.
+                <p className="text-xs text-slate-500 mt-1.5 leading-5">
+                  شماره موبایل خود را وارد کنید؛ کد تایید از طریق پیامک برای شما ارسال خواهد شد.
                 </p>
               </div>
 
               <form onSubmit={handleSubmitPhone} className="space-y-4">
-                {authTab === 'register' && (
-                  <div>
-                    <label htmlFor="zabilo-name" className="sr-only">
-                      نام و نام خانوادگی
-                    </label>
-                    <div className="flex items-center rounded-2xl border border-slate-200 bg-white px-2.5 py-2 focus-within:border-[#0F7B33] focus-within:ring-2 focus-within:ring-[#0F7B33]/15">
-                      <span className="w-10 h-10 rounded-xl bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center shrink-0">
-                        <User className="w-4 h-4" />
-                      </span>
-                      <input
-                        id="zabilo-name"
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => {
-                          setFullName(e.target.value);
-                          setPhoneError('');
-                        }}
-                        placeholder="نام و نام خانوادگی"
-                        className="flex-1 min-w-0 px-3 py-2 text-right text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                )}
-
                 <div>
                   <label htmlFor="zabilo-phone" className="sr-only">
                     شماره موبایل
@@ -445,7 +467,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                   disabled={isSendingOtp}
                   className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 active:scale-[0.99] transition"
                 >
-                  {isSendingOtp ? 'در حال ارسال پیامک...' : 'دریافت کد تایید پیامکی'}
+                  {isSendingOtp ? 'در حال ارسال پیامک...' : 'ادامه و دریافت کد تایید'}
                 </button>
               </form>
 
@@ -454,7 +476,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 <span>احراز هویت امن از طریق سامانه پیامکی</span>
               </div>
             </>
-          ) : (
+          ) : phase === 'otp' ? (
             <>
               <div className="text-center mb-5">
                 <h1 className="text-lg font-extrabold text-slate-900">
@@ -542,7 +564,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                 onClick={() => void handleVerifyOtp()}
                 className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 transition mb-4"
               >
-                {isVerifyingOtp ? 'در حال بررسی کد...' : 'تایید و ورود به زبیلو'}
+                {isVerifyingOtp ? 'در حال بررسی کد...' : 'تایید و ادامه'}
               </button>
 
               {/* Touch Keypad */}
@@ -580,6 +602,64 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
                   <Delete className="w-5 h-5" />
                 </button>
               </div>
+            </>
+          ) : (
+            <>
+              <div className="text-center mb-6">
+                <h1 className="text-lg font-extrabold text-slate-900">
+                  تکمیل ثبت‌نام
+                </h1>
+                <p className="text-xs text-slate-500 mt-1.5 leading-5">
+                  شماره{' '}
+                  <span dir="ltr" className="font-bold text-slate-700 tabular-nums">
+                    {formatIranPhoneDisplay(phoneInput)}
+                  </span>{' '}
+                  هنوز عضو زبیلو نیست. لطفاً نام و نام خانوادگی خود را وارد کنید.
+                </p>
+              </div>
+
+              <form onSubmit={handleCompleteProfile} className="space-y-4">
+                <div>
+                  <label htmlFor="zabilo-complete-name" className="sr-only">
+                    نام و نام خانوادگی
+                  </label>
+                  <div className="flex items-center rounded-2xl border border-slate-200 bg-white px-2.5 py-2 focus-within:border-[#0F7B33] focus-within:ring-2 focus-within:ring-[#0F7B33]/15">
+                    <span className="w-10 h-10 rounded-xl bg-[#E9F5EC] text-[#0F7B33] flex items-center justify-center shrink-0">
+                      <User className="w-4 h-4" />
+                    </span>
+                    <input
+                      ref={nameInputRef}
+                      id="zabilo-complete-name"
+                      type="text"
+                      maxLength={80}
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        setProfileError('');
+                      }}
+                      placeholder="نام و نام خانوادگی"
+                      className="flex-1 min-w-0 px-3 py-2 text-right text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                    />
+                  </div>
+                  {profileError && (
+                    <p
+                      role="alert"
+                      className="text-xs text-red-600 mt-2 text-center leading-5"
+                    >
+                      {profileError}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 active:scale-[0.99] transition"
+                >
+                  {isSavingProfile ? 'در حال ثبت اطلاعات...' : 'تکمیل ثبت‌نام و ورود به زبیلو'}
+                </button>
+              </form>
             </>
           )}
         </div>

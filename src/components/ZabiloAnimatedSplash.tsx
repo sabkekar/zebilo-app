@@ -16,7 +16,7 @@ export const ZabiloAnimatedSplash: React.FC<ZabiloAnimatedSplashProps> = ({
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const minMs = reducedMotion ? 180 : 1450;
+    const minMs = reducedMotion ? 150 : 1200;
     const timer = window.setTimeout(() => {
       setMinDurationDone(true);
     }, minMs);

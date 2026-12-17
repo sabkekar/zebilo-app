@@ -513,8 +513,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.3'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.1'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.4'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.2'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -721,6 +721,7 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('zabilo-payment-return'));
   assert.ok(androidScript.includes('#189708'));
   assert.ok(androidScript.includes('zabilo_launch_bg'));
+  assert.ok(androidScript.includes('zabilo_transparent_icon'));
   assert.ok(androidScript.includes('windowSplashScreenBackground'));
 
   const workflowSource = fs.readFileSync(
@@ -826,9 +827,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.1');
-  assert.equal(compareSemVer('2.9.1', '2.9.1'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.1'), 1);
+  assert.equal(APP_VERSION, '2.9.2');
+  assert.equal(compareSemVer('2.9.2', '2.9.2'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.2'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1280,8 +1281,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.1');
-  assert.ok(swSrc.includes('zabilo-pwa-v15'));
+  assert.equal(pkgJson.version, '2.9.2');
+  assert.ok(swSrc.includes('zabilo-pwa-v16'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1497,7 +1498,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
   assert.ok(homeViewSrc.includes('productMatchesCategory'));
-  assert.ok(mainPhp.includes('* Version: 2.2.3'));
+  assert.ok(mainPhp.includes('* Version: 2.2.4'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
   assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
@@ -1613,6 +1614,43 @@ test('CategoryVisual renders category images full-bleed without inner padding ga
   assert.equal(visualsSrc.includes("const imgCls = size === 'sm' ? 'w-11 h-11' : 'w-12 h-12'"), false);
 });
 
+test('App launches cleanly without static pre-splash icon, unifies login/signup with post-OTP name step, and frames ProductDetailView circle on white background', () => {
+  const androidScript = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
+    'utf-8'
+  );
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/OnboardingAuthScreen.tsx'),
+    'utf-8'
+  );
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  const productDetailSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'),
+    'utf-8'
+  );
 
+  // 1. Static pre-splash raster logo removed from Android launch screen
+  assert.equal(
+    androidScript.includes('android:drawable="@mipmap/ic_launcher_foreground"\\n        android:gravity="center"'),
+    false
+  );
+  assert.ok(androidScript.includes('zabilo_transparent_icon.xml'));
+  assert.ok(androidScript.includes('<item name="android:windowSplashScreenAnimatedIcon">@drawable/zabilo_transparent_icon</item>'));
 
+  // 2. Unified login & registration flow (no separate tabs; post-OTP name completion only when isNewUser/missing name)
+  assert.equal(authSrc.includes('authTab'), false);
+  assert.ok(authSrc.includes("'complete-profile'"));
+  assert.ok(authSrc.includes('ورود یا ثبت‌نام'));
+  assert.ok(authSrc.includes('تکمیل ثبت‌نام'));
+  assert.ok(authSrc.includes('updateUserProfile'));
+  assert.ok(mainPhp.includes("'isNewUser'"));
+  assert.ok(serverSrc.includes('isNewUser'));
 
+  // 3. White circle background with soft mint border on single product gallery
+  assert.ok(productDetailSrc.includes('rounded-full bg-white border-[6px] border-[#E7F5EB]'));
+  assert.equal(productDetailSrc.includes('rounded-full bg-[#F2F9F4]'), false);
+});

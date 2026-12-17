@@ -326,7 +326,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               touchStartX.current = null;
             }}
           >
-            <div className="w-full max-w-[280px] mx-auto aspect-square rounded-full bg-[#F2F9F4] flex items-center justify-center p-6 overflow-hidden">
+            <div className="w-full max-w-[280px] mx-auto aspect-square rounded-full bg-white border-[6px] border-[#E7F5EB] ring-1 ring-[#D7ECE0] flex items-center justify-center p-6 overflow-hidden">
               <ProductVisual
                 image={activeImage}
                 visualKey={product.visualKey}

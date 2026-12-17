@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.2.3
+ * Version: 2.2.4
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -45,7 +45,7 @@ function zabilo_default_settings() {
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
     'auto_assign_single_courier' => false,
-    'app_latest_version'       => '2.9.1',
+    'app_latest_version'       => '2.9.2',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
@@ -2337,7 +2337,7 @@ function zabilo_build_product_review_summary(array $reviews, $product = null) {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.1')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.2')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -2773,6 +2773,8 @@ add_action('rest_api_init', function () {
       delete_transient($att_key);
 
       $requested_name = sanitize_text_field((string) ($req->get_param('name') ?: ''));
+      $existing_before = zabilo_find_user_by_phone($phone);
+      $is_new_account = !($existing_before instanceof WP_User);
       $wp_user = zabilo_find_or_create_customer_by_phone($phone, $requested_name, true);
       zabilo_mark_referral_registered($phone);
       $profile = $wp_user instanceof WP_User
@@ -2784,13 +2786,15 @@ add_action('rest_api_init', function () {
             'avatar'        => '',
             'walletBalance' => 0,
           );
+      $needs_profile_name = ($profile['name'] === '' || $profile['name'] === 'کاربر زبیلو');
 
       $token = zabilo_issue_customer_token($phone);
 
       return rest_ensure_response(array(
-        'ok'       => true,
-        'token'    => $token,
-        'customer' => $profile,
+        'ok'        => true,
+        'isNewUser' => ($is_new_account || $needs_profile_name),
+        'token'     => $token,
+        'customer'  => $profile,
       ));
     },
   ));
@@ -2823,13 +2827,17 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری یافت نشد.'), 404);
       }
 
-      $name = trim(sanitize_text_field((string) ($req->get_param('name') ?: '')));
+      $name = trim(preg_replace('/\s+/', ' ', sanitize_text_field((string) ($req->get_param('name') ?: ''))));
       $email = trim(sanitize_email((string) ($req->get_param('email') ?: '')));
       $avatar_raw = $req->get_param('avatar');
       $addresses_raw = $req->get_param('addresses');
 
       $update_args = array('ID' => $wp_user->ID);
       if ($name !== '') {
+        $name_len = function_exists('mb_strlen') ? mb_strlen($name, 'UTF-8') : strlen($name);
+        if ($name_len < 2 || $name_len > 80) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'نام و نام خانوادگی باید بین ۲ تا ۸۰ کاراکتر باشد.'), 400);
+        }
         list($first_name, $last_name) = zabilo_split_full_name($name);
         $update_args['first_name'] = $first_name;
         $update_args['last_name'] = $last_name;
@@ -4925,7 +4933,7 @@ function zabilo_render_admin_page() {
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.1')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.2')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4948,7 +4956,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۳):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۴):</strong>
       کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -5137,8 +5145,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.1'); ?>" placeholder="2.9.1" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.1</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.2'); ?>" placeholder="2.9.2" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.2</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>

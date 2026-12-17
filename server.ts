@@ -835,7 +835,21 @@ async function startServer() {
       email?: string;
       avatar?: string;
     };
-    const nextName = typeof body.name === 'string' ? body.name.trim() : session.name;
+    const nextName =
+      typeof body.name === 'string'
+        ? body.name.replace(/\s+/g, ' ').trim()
+        : session.name;
+    if (
+      typeof body.name === 'string' &&
+      nextName.length > 0 &&
+      (nextName.length < 2 || nextName.length > 80)
+    ) {
+      res.status(400).json({
+        ok: false,
+        message: 'نام و نام خانوادگی باید بین ۲ تا ۸۰ کاراکتر باشد.',
+      });
+      return;
+    }
     const nextEmail = typeof body.email === 'string' ? body.email.trim() : (session.email || '');
     const nextAvatar = typeof body.avatar === 'string' ? body.avatar.trim() : resolveSessionAvatar(session);
 
@@ -2872,6 +2886,7 @@ async function startServer() {
       }
       const data = (await remote.json()) as {
         ok?: boolean;
+        isNewUser?: boolean;
         message?: string;
         token?: string;
         customer?: {
@@ -2885,6 +2900,11 @@ async function startServer() {
       };
       if (remote.ok && data.ok) {
         const resolvedPhone = data.customer?.phone || phone;
+        const resolvedName = (data.customer?.name || name || 'کاربر زبیلو').trim();
+        const isNewUser =
+          typeof data.isNewUser === 'boolean'
+            ? data.isNewUser
+            : resolvedName === '' || resolvedName === 'کاربر زبیلو';
         markLocalReferralRegistered(resolvedPhone);
         if (Array.isArray(data.customer?.addresses) && resolvedPhone) {
           setLocalAddressesForPhone(resolvedPhone, data.customer.addresses);
@@ -2895,7 +2915,7 @@ async function startServer() {
             : getLocalWalletForPhone(resolvedPhone).balance;
         writeSessionCookie(req, res, {
           phone: resolvedPhone,
-          name: data.customer?.name || name || 'کاربر زبیلو',
+          name: resolvedName,
           email: data.customer?.email || '',
           avatar: data.customer?.avatar || '',
           walletBalance,
@@ -2904,6 +2924,7 @@ async function startServer() {
         });
         res.json({
           ok: true,
+          isNewUser,
           customer: {
             ...data.customer,
             walletBalance,
