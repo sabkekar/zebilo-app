@@ -330,14 +330,13 @@ export const CategoryVisual: React.FC<{
   }, [image]);
 
   if (image && !imgFailed) {
-    const imgCls = size === 'sm' ? 'w-11 h-11' : 'w-12 h-12';
     return (
       <img
         src={image}
         alt={name || visualKey}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
-        className={`${imgCls} rounded-xl object-cover`}
+        className="w-full h-full object-cover block"
         loading="lazy"
       />
     );

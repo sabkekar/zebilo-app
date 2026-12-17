@@ -1950,8 +1950,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.8.0';
-export const APP_VERSION_CODE = 20800;
+export const APP_VERSION = '2.9.1';
+export const APP_VERSION_CODE = 20901;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';
@@ -2110,6 +2110,152 @@ export function shouldTriggerHorizontalSwipeBack(params: {
     return false;
   }
   return absX >= absY * 1.45;
+}
+
+export interface ProductReview {
+  id: number | string;
+  productId: number;
+  reviewerName: string;
+  rating: number;
+  comment: string;
+  verified?: boolean;
+  createdAtIso: string;
+  createdAtLabel: string;
+}
+
+export type StarRatingBucket = 1 | 2 | 3 | 4 | 5;
+
+export interface ProductReviewSummary {
+  averageRating: number;
+  reviewCount: number;
+  breakdown: Record<StarRatingBucket, number>;
+}
+
+export interface WooStoreReviewRaw {
+  id: number;
+  product_id?: number;
+  reviewer?: string;
+  review?: string;
+  rating?: number;
+  verified?: boolean;
+  date_created?: string;
+  date_created_gmt?: string;
+}
+
+export function formatPersianDateLabel(rawIso: string | undefined): string {
+  const dateObj = rawIso ? new Date(rawIso) : new Date();
+  if (Number.isNaN(dateObj.getTime())) return 'امروز';
+  try {
+    return new Intl.DateTimeFormat('fa-IR', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    }).format(dateObj);
+  } catch {
+    return 'امروز';
+  }
+}
+
+export function mapWooStoreReviewToProductReview(
+  raw: WooStoreReviewRaw,
+  fallbackProductId = 0
+): ProductReview {
+  const parsedRating = Math.round(Number(raw.rating ?? 5));
+  const safeRating = Math.min(5, Math.max(1, Number.isFinite(parsedRating) ? parsedRating : 5));
+  const rawIso = raw.date_created_gmt
+    ? (raw.date_created_gmt.endsWith('Z') ? raw.date_created_gmt : `${raw.date_created_gmt}Z`)
+    : raw.date_created || new Date().toISOString();
+  const parsedDate = new Date(rawIso);
+  const createdAtIso = Number.isNaN(parsedDate.getTime())
+    ? new Date().toISOString()
+    : parsedDate.toISOString();
+
+  return {
+    id: raw.id,
+    productId: Number(raw.product_id || fallbackProductId || 0),
+    reviewerName: stripHtml(raw.reviewer) || 'کاربر زبیلو',
+    rating: safeRating,
+    comment: stripHtml(raw.review),
+    verified: Boolean(raw.verified),
+    createdAtIso,
+    createdAtLabel: formatPersianDateLabel(createdAtIso),
+  };
+}
+
+export function computeProductReviewSummary(
+  reviews: ProductReview[],
+  fallbackRating = 0,
+  fallbackCount = 0
+): ProductReviewSummary {
+  const breakdown: Record<StarRatingBucket, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  if (!Array.isArray(reviews) || reviews.length === 0) {
+    const safeAvg =
+      Number.isFinite(fallbackRating) && fallbackRating > 0
+        ? Math.round(fallbackRating * 10) / 10
+        : 0;
+    const safeCnt =
+      Number.isFinite(fallbackCount) && fallbackCount > 0 ? Math.round(fallbackCount) : 0;
+    return {
+      averageRating: safeAvg,
+      reviewCount: safeCnt,
+      breakdown,
+    };
+  }
+
+  let totalScore = 0;
+  let validCount = 0;
+  for (const r of reviews) {
+    const star = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 0))) as StarRatingBucket;
+    if (star >= 1 && star <= 5) {
+      breakdown[star] += 1;
+      totalScore += star;
+      validCount += 1;
+    }
+  }
+
+  const averageRating =
+    validCount > 0 ? Math.round((totalScore / validCount) * 10) / 10 : 0;
+
+  return {
+    averageRating,
+    reviewCount: validCount,
+    breakdown,
+  };
+}
+
+export function validateProductReviewInput(params: {
+  rating: number;
+  comment: string;
+}): { ok: true; rating: number; comment: string } | { ok: false; message: string } {
+  const rating = Math.round(Number(params.rating));
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+    return { ok: false, message: 'لطفاً امتیاز خود را بین ۱ تا ۵ ستاره انتخاب کنید.' };
+  }
+  const comment = String(params.comment || '').replace(/\s+/g, ' ').trim();
+  if (comment.length < 3) {
+    return { ok: false, message: 'لطفاً متن نظر خود را با حداقل ۳ حرف بنویسید.' };
+  }
+  if (comment.length > 1000) {
+    return { ok: false, message: 'متن نظر نباید بیشتر از ۱۰۰۰ حرف باشد.' };
+  }
+  return { ok: true, rating, comment };
+}
+
+export function mergeProductReviews(
+  existing: ProductReview[],
+  incoming: ProductReview[]
+): ProductReview[] {
+  const byId = new Map<string, ProductReview>();
+  for (const r of [...incoming, ...existing]) {
+    if (!r || r.id === undefined || r.id === null) continue;
+    const key = String(r.id);
+    if (!byId.has(key)) {
+      byId.set(key, r);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.createdAtIso || '') - Date.parse(a.createdAtIso || '')
+  );
 }
 
 

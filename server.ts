@@ -11,7 +11,9 @@ import {
   buildInviteMessage,
   buildWooOrderPayload,
   calculateCartSummary,
+  computeProductReviewSummary,
   computeWalletSplit,
+  formatPersianDateLabel,
   getPaymentMethodTitle,
   getTehranClockParts,
   isValidCoordinatePair,
@@ -20,10 +22,13 @@ import {
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
+  mapWooStoreReviewToProductReview,
+  mergeProductReviews,
   normalizeIranPhone,
   safeDecodeSlug,
   sanitizeSafeUpdateUrl,
   toPersianDigits,
+  validateProductReviewInput,
   validateReferralPhone,
   type AppCategory,
   type AppOrder,
@@ -35,6 +40,8 @@ import {
   type DeliverySlot,
   type FaqItem,
   type PaymentMethodId,
+  type ProductReview,
+  type ProductReviewSummary,
   type ReferralConfig,
   type ReferralEntry,
   type ShippingMethodId,
@@ -45,6 +52,7 @@ import {
   type WooOrderRaw,
   type WooProductRaw,
   type WooStoreProductRaw,
+  type WooStoreReviewRaw,
   type WordPressConfigStatus,
   type ZabiloRemoteConfig,
 } from './src/lib/storeLogic.ts';
@@ -96,6 +104,7 @@ const FAQS_FILE = path.join(DATA_DIR, 'faqs.json');
 const TICKETS_FILE = path.join(DATA_DIR, 'tickets.json');
 const WALLETS_FILE = path.join(DATA_DIR, 'wallets.json');
 const REFERRALS_FILE = path.join(DATA_DIR, 'referrals.json');
+const REVIEWS_FILE = path.join(DATA_DIR, 'product-reviews.json');
 const SECRET_FILE = path.join(DATA_DIR, 'session-secret.key');
 const SESSION_COOKIE_NAME = 'zabilo_session';
 
@@ -198,6 +207,9 @@ let localReferrals: LocalReferralRecord[] = readJsonSafe<LocalReferralRecord[]>(
   REFERRALS_FILE,
   []
 );
+let localReviewsByProduct: Record<string, ProductReview[]> = readJsonSafe<
+  Record<string, ProductReview[]>
+>(REVIEWS_FILE, {});
 
 function buildWpAuthHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
@@ -2440,6 +2452,172 @@ async function startServer() {
       ok: true,
       ticket: entry,
       message: 'تیکت شما با موفقیت ثبت شد و به زودی توسط پشتیبانی پاسخ داده می‌شود.',
+    });
+  });
+
+  app.get('/api/store/products/:id/reviews', async (req, res) => {
+    const productId = Math.max(0, Math.round(Number(req.params.id || 0)));
+    if (!Number.isFinite(productId) || productId <= 0) {
+      res.status(400).json({ ok: false, reviews: [], message: 'شناسه محصول معتبر نیست.' });
+      return;
+    }
+
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const localList = Array.isArray(localReviewsByProduct[String(productId)])
+      ? localReviewsByProduct[String(productId)]
+      : [];
+
+    let remoteReviews: ProductReview[] = [];
+    let remoteSummary: ProductReviewSummary | undefined;
+
+    try {
+      const bridgeRes = await fetch(
+        `${siteUrl}/wp-json/zabilo/v1/products/${productId}/reviews`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      if (bridgeRes.ok) {
+        const data = (await bridgeRes.json()) as {
+          ok?: boolean;
+          reviews?: ProductReview[];
+          summary?: ProductReviewSummary;
+        };
+        if (data.ok && Array.isArray(data.reviews)) {
+          remoteReviews = data.reviews;
+          remoteSummary = data.summary;
+        }
+      } else if (bridgeRes.status === 404) {
+        const storeRes = await fetch(
+          `${siteUrl}/wp-json/wc/store/v1/products/reviews?product_id=${productId}&per_page=50`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(7000),
+          }
+        );
+        if (storeRes.ok) {
+          const rawList = (await storeRes.json()) as WooStoreReviewRaw[];
+          if (Array.isArray(rawList)) {
+            remoteReviews = rawList.map((raw) =>
+              mapWooStoreReviewToProductReview(raw, productId)
+            );
+          }
+        }
+      }
+    } catch {
+      // Fall back to locally persisted reviews below
+    }
+
+    const merged = mergeProductReviews(remoteReviews, localList);
+    const summary =
+      remoteSummary && localList.length === 0
+        ? remoteSummary
+        : computeProductReviewSummary(merged);
+
+    res.json({
+      ok: true,
+      reviews: merged,
+      summary,
+    });
+  });
+
+  app.post('/api/store/products/:id/reviews', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({
+        ok: false,
+        message: 'برای ثبت نظر و امتیاز، لطفاً ابتدا وارد حساب کاربری خود شوید.',
+      });
+      return;
+    }
+
+    const productId = Math.max(0, Math.round(Number(req.params.id || 0)));
+    if (!Number.isFinite(productId) || productId <= 0) {
+      res.status(400).json({ ok: false, message: 'شناسه محصول معتبر نیست.' });
+      return;
+    }
+
+    const body = req.body as { rating?: number; comment?: string };
+    const check = validateProductReviewInput({
+      rating: Number(body?.rating ?? 0),
+      comment: String(body?.comment ?? ''),
+    });
+    if (!check.ok) {
+      res.status(400).json({ ok: false, message: check.message });
+      return;
+    }
+
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(
+          `${siteUrl}/wp-json/zabilo/v1/products/${productId}/reviews`,
+          {
+            method: 'POST',
+            headers: buildWpAuthHeaders(session.wpToken, {
+              'Content-Type': 'application/json',
+            }),
+            body: JSON.stringify({ rating: check.rating, comment: check.comment }),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (remote.status !== 404) {
+          const data = (await remote.json().catch(() => ({}))) as {
+            ok?: boolean;
+            review?: ProductReview;
+            summary?: ProductReviewSummary;
+            message?: string;
+          };
+          if (!remote.ok || !data.ok || !data.review) {
+            res.status(remote.status >= 400 ? remote.status : 400).json({
+              ok: false,
+              message: data.message || 'ثبت دیدگاه در فروشگاه ناموفق بود.',
+            });
+            return;
+          }
+          res.status(201).json({
+            ok: true,
+            review: data.review,
+            summary: data.summary,
+            message: data.message || 'نظر و امتیاز شما با موفقیت ثبت شد.',
+          });
+          return;
+        }
+      } catch {
+        // Fallback to local review persistence if WP plugin route is unavailable
+      }
+    }
+
+    const createdAtIso = new Date().toISOString();
+    const entry: ProductReview = {
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      productId,
+      reviewerName: session.name?.trim() || 'کاربر زبیلو',
+      rating: check.rating,
+      comment: check.comment,
+      verified: false,
+      createdAtIso,
+      createdAtLabel: formatPersianDateLabel(createdAtIso),
+    };
+    const key = String(productId);
+    const prevList = Array.isArray(localReviewsByProduct[key]) ? localReviewsByProduct[key] : [];
+    const nextList = mergeProductReviews(prevList, [entry]);
+    localReviewsByProduct = {
+      ...localReviewsByProduct,
+      [key]: nextList.slice(0, 100),
+    };
+    writeJsonSafe(REVIEWS_FILE, localReviewsByProduct);
+
+    res.status(201).json({
+      ok: true,
+      review: entry,
+      summary: computeProductReviewSummary(nextList),
+      message: 'نظر و امتیاز شما با موفقیت ثبت شد.',
     });
   });
 

@@ -513,8 +513,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.2'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.8\.0'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.3'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.1'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -826,9 +826,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.8.0');
-  assert.equal(compareSemVer('2.8.0', '2.8.0'), 0);
-  assert.equal(compareSemVer('v۲.۹.۰', '2.8.0'), 1);
+  assert.equal(APP_VERSION, '2.9.1');
+  assert.equal(compareSemVer('2.9.1', '2.9.1'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.1'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1280,8 +1280,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.8.0');
-  assert.ok(swSrc.includes('zabilo-pwa-v13'));
+  assert.equal(pkgJson.version, '2.9.1');
+  assert.ok(swSrc.includes('zabilo-pwa-v15'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1497,10 +1497,120 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
   assert.ok(homeViewSrc.includes('productMatchesCategory'));
-  assert.ok(mainPhp.includes('* Version: 2.2.2'));
+  assert.ok(mainPhp.includes('* Version: 2.2.3'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
   assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
+});
+
+test('Product reviews helpers validate, map, summarize, merge, and wire cleanly across ProductDetailView, server, and WP plugin', async () => {
+  const {
+    mapWooStoreReviewToProductReview,
+    computeProductReviewSummary,
+    validateProductReviewInput,
+    mergeProductReviews,
+  } = await import('./storeLogic');
+
+  // 1. Input validation rejects out-of-range ratings and short comments
+  assert.equal(validateProductReviewInput({ rating: 0, comment: 'خیلی خوب' }).ok, false);
+  assert.equal(validateProductReviewInput({ rating: 6, comment: 'خیلی خوب' }).ok, false);
+  assert.equal(validateProductReviewInput({ rating: 5, comment: 'بد' }).ok, false);
+  const validInput = validateProductReviewInput({
+    rating: 4,
+    comment: '  بسته‌بندی تمیز و   کیفیت عالی داشت  ',
+  });
+  assert.equal(validInput.ok, true);
+  if (validInput.ok) {
+    assert.equal(validInput.rating, 4);
+    assert.equal(validInput.comment, 'بسته‌بندی تمیز و کیفیت عالی داشت');
+  }
+
+  // 2. WooCommerce Store review mapping strips HTML safely and formats Persian date
+  const r1 = mapWooStoreReviewToProductReview(
+    {
+      id: 101,
+      product_id: 1481,
+      reviewer: '<b>سارا محمدی</b>',
+      review: '<p>شیر کاملاً تازه بود</p>',
+      rating: 5,
+      verified: true,
+      date_created_gmt: '2026-12-10T10:30:00',
+    },
+    1481
+  );
+  assert.equal(r1.reviewerName, 'سارا محمدی');
+  assert.equal(r1.comment, 'شیر کاملاً تازه بود');
+  assert.equal(r1.rating, 5);
+  assert.equal(r1.verified, true);
+  assert.ok(r1.createdAtLabel.length > 0);
+
+  const r2 = mapWooStoreReviewToProductReview(
+    {
+      id: 102,
+      product_id: 1481,
+      reviewer: 'امیر',
+      review: 'خوب بود ولی ارسال کمی دیر شد',
+      rating: 3,
+      verified: false,
+      date_created_gmt: '2026-12-12T08:00:00',
+    },
+    1481
+  );
+
+  // 3. Merge deduplicates and orders newest first, summary calculates average & star breakdown
+  const merged = mergeProductReviews([r1], [r1, r2]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0]?.id, 102);
+  const summary = computeProductReviewSummary(merged);
+  assert.equal(summary.averageRating, 4);
+  assert.equal(summary.reviewCount, 2);
+  assert.equal(summary.breakdown[5], 1);
+  assert.equal(summary.breakdown[3], 1);
+  assert.equal(summary.breakdown[1], 0);
+
+  // Empty list falls back to product aggregate rating/count
+  const emptySummary = computeProductReviewSummary([], 4.6, 12);
+  assert.equal(emptySummary.averageRating, 4.6);
+  assert.equal(emptySummary.reviewCount, 12);
+
+  // 4. Component, server, client API, and WordPress plugin invariants
+  const productDetailSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'),
+    'utf-8'
+  );
+  const reviewsCompSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProductReviewsSection.tsx'),
+    'utf-8'
+  );
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(productDetailSrc.includes('ProductReviewsSection'));
+  assert.ok(productDetailSrc.includes('getProductReviews'));
+  assert.ok(productDetailSrc.includes('submitProductReview'));
+  assert.ok(reviewsCompSrc.includes('id="product-reviews-section"'));
+  assert.ok(reviewsCompSrc.includes('ثبت نظر و امتیاز'));
+  assert.equal(reviewsCompSrc.includes('dangerouslySetInnerHTML'), false);
+  assert.ok(serverSrc.includes("app.get('/api/store/products/:id/reviews'"));
+  assert.ok(serverSrc.includes("app.post('/api/store/products/:id/reviews'"));
+  assert.ok(apiSrc.includes('export async function getProductReviews'));
+  assert.ok(apiSrc.includes('export async function submitProductReview'));
+  assert.ok(mainPhp.includes("'/products/(?P<id>\\d+)/reviews'"));
+  assert.ok(mainPhp.includes("'permission_callback' => 'zabilo_rest_require_customer_token'"));
+  assert.ok(mainPhp.includes('WC_Comments::clear_transients'));
+});
+
+test('CategoryVisual renders category images full-bleed without inner padding gaps', () => {
+  const visualsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ZabiloVisuals.tsx'),
+    'utf-8'
+  );
+  assert.ok(visualsSrc.includes('className="w-full h-full object-cover block"'));
+  assert.equal(visualsSrc.includes("const imgCls = size === 'sm' ? 'w-11 h-11' : 'w-12 h-12'"), false);
 });
 
 

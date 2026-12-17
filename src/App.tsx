@@ -1415,6 +1415,14 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
             onOpenCategory={handleOpenCategory}
+            onProductRatingUpdated={(productId, rating, reviewCount) => {
+              setSelectedProduct((prev) =>
+                prev && prev.id === productId ? { ...prev, rating, reviewCount } : prev
+              );
+              setProducts((prev) =>
+                prev.map((p) => (p.id === productId ? { ...p, rating, reviewCount } : p))
+              );
+            }}
           />
         )}
 

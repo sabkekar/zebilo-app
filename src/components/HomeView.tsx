@@ -383,7 +383,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <div
                   className={`w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition ${
                     isActive
-                      ? 'bg-[#E9F5EC] border-[#0F7B33]'
+                      ? 'bg-[#E9F5EC] border-[#0F7B33] ring-2 ring-[#0F7B33]/25'
                       : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
                   }`}
                 >

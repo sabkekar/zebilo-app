@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.2.2
+ * Version: 2.2.3
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -45,7 +45,7 @@ function zabilo_default_settings() {
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
     'auto_assign_single_courier' => false,
-    'app_latest_version'       => '2.8.0',
+    'app_latest_version'       => '2.9.1',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
@@ -2260,10 +2260,84 @@ add_action('rest_api_init', function () {
   });
 }, 15);
 
+function zabilo_format_jalali_datetime_label($gmt_datetime) {
+  try {
+    $tz_utc = new \DateTimeZone('UTC');
+    $tz_tehran = new \DateTimeZone('Asia/Tehran');
+    $dt = new \DateTimeImmutable((string) $gmt_datetime, $tz_utc);
+    $tehran = $dt->setTimezone($tz_tehran);
+    $j = zabilo_gregorian_to_jalali((int) $tehran->format('Y'), (int) $tehran->format('n'), (int) $tehran->format('j'));
+    $months = array(
+      1  => 'فروردین',
+      2  => 'اردیبهشت',
+      3  => 'خرداد',
+      4  => 'تیر',
+      5  => 'مرداد',
+      6  => 'شهریور',
+      7  => 'مهر',
+      8  => 'آبان',
+      9  => 'آذر',
+      10 => 'دی',
+      11 => 'بهمن',
+      12 => 'اسفند',
+    );
+    $month_name = $months[$j['month']] ?? '';
+    return trim(zabilo_to_persian_digits($j['day']) . ' ' . $month_name . ' ' . zabilo_to_persian_digits($j['year']));
+  } catch (\Exception $e) {
+    return 'امروز';
+  }
+}
+
+function zabilo_format_product_review_for_app(WP_Comment $comment) {
+  $rating_raw = (int) get_comment_meta($comment->comment_ID, 'rating', true);
+  $rating = min(5, max(1, $rating_raw > 0 ? $rating_raw : 5));
+  $verified = (bool) get_comment_meta($comment->comment_ID, 'verified', true);
+  $gmt_str = $comment->comment_date_gmt ?: gmdate('Y-m-d H:i:s');
+  $iso = str_replace(' ', 'T', $gmt_str) . 'Z';
+  $author = trim(wp_strip_all_tags((string) $comment->comment_author));
+  $content = trim(wp_strip_all_tags((string) $comment->comment_content));
+
+  return array(
+    'id'             => (int) $comment->comment_ID,
+    'productId'      => (int) $comment->comment_post_ID,
+    'reviewerName'   => $author !== '' ? $author : 'کاربر زبیلو',
+    'rating'         => $rating,
+    'comment'        => $content,
+    'verified'       => $verified,
+    'createdAtIso'   => $iso,
+    'createdAtLabel' => zabilo_format_jalali_datetime_label($gmt_str),
+  );
+}
+
+function zabilo_build_product_review_summary(array $reviews, $product = null) {
+  $breakdown = array('5' => 0, '4' => 0, '3' => 0, '2' => 0, '1' => 0);
+  $total_score = 0;
+  $count = 0;
+  foreach ($reviews as $rev) {
+    if (!is_array($rev)) continue;
+    $star = min(5, max(1, (int) ($rev['rating'] ?? 5)));
+    $breakdown[(string) $star] = (int) ($breakdown[(string) $star] ?? 0) + 1;
+    $total_score += $star;
+    $count++;
+  }
+  if ($count === 0 && $product && is_object($product) && method_exists($product, 'get_average_rating')) {
+    return array(
+      'averageRating' => round((float) $product->get_average_rating(), 1),
+      'reviewCount'   => (int) $product->get_review_count(),
+      'breakdown'     => $breakdown,
+    );
+  }
+  return array(
+    'averageRating' => $count > 0 ? round($total_score / $count, 1) : 0,
+    'reviewCount'   => $count,
+    'breakdown'     => $breakdown,
+  );
+}
+
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.8.0')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.1')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -3617,6 +3691,170 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  // Public product reviews + authenticated customer review submission
+  register_rest_route('zabilo/v1', '/products/(?P<id>\d+)/reviews', array(
+    array(
+      'methods'             => 'GET',
+      'permission_callback' => '__return_true',
+      'callback'            => function (WP_REST_Request $req) {
+        if (!function_exists('wc_get_product')) {
+          return new WP_REST_Response(array('ok' => false, 'reviews' => array(), 'message' => 'ووکامرس فعال نیست.'), 404);
+        }
+        $pid = absint($req['id']);
+        $product = $pid > 0 ? wc_get_product($pid) : null;
+        if (!$product || $product->get_status() !== 'publish') {
+          return new WP_REST_Response(array('ok' => false, 'reviews' => array(), 'message' => 'محصول یافت نشد.'), 404);
+        }
+
+        $comments = get_comments(array(
+          'post_id' => $pid,
+          'status'  => 'approve',
+          'type'    => 'review',
+          'orderby' => 'comment_date_gmt',
+          'order'   => 'DESC',
+          'number'  => 100,
+        ));
+
+        $reviews = array();
+        if (is_array($comments)) {
+          foreach ($comments as $comment) {
+            if ($comment instanceof WP_Comment) {
+              $reviews[] = zabilo_format_product_review_for_app($comment);
+            }
+          }
+        }
+
+        $summary = zabilo_build_product_review_summary($reviews, $product);
+        return rest_ensure_response(array(
+          'ok'      => true,
+          'reviews' => $reviews,
+          'summary' => $summary,
+        ));
+      },
+    ),
+    array(
+      'methods'             => 'POST',
+      'permission_callback' => 'zabilo_rest_require_customer_token',
+      'callback'            => function (WP_REST_Request $req) {
+        if (!function_exists('wc_get_product')) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+        }
+        $verified_phone = zabilo_verify_customer_token_from_request($req);
+        $rl_key = 'zabilo_rev_rl_' . md5($verified_phone);
+        $attempts = (int) get_transient($rl_key);
+        if ($attempts >= 5) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'تعداد نظرات ارسالی در این بازه به حد مجاز رسیده است. لطفاً کمی صبر کنید.'), 429);
+        }
+
+        $pid = absint($req['id']);
+        $product = $pid > 0 ? wc_get_product($pid) : null;
+        if (!$product || $product->get_status() !== 'publish') {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'محصول مورد نظر یافت نشد.'), 404);
+        }
+
+        $rating = (int) round((float) $req->get_param('rating'));
+        if ($rating < 1 || $rating > 5) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'لطفاً امتیاز خود را بین ۱ تا ۵ ستاره انتخاب کنید.'), 400);
+        }
+
+        $comment_raw = (string) ($req->get_param('comment') ?: '');
+        $comment_text = trim(preg_replace('/\s+/u', ' ', sanitize_textarea_field($comment_raw)));
+        if (mb_strlen($comment_text) < 3) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'لطفاً متن نظر خود را با حداقل ۳ حرف بنویسید.'), 400);
+        }
+        if (mb_strlen($comment_text) > 1000) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'متن نظر نباید بیشتر از ۱۰۰۰ حرف باشد.'), 400);
+        }
+
+        $dup_key = 'zabilo_rev_dup_' . md5($verified_phone . '|' . $pid . '|' . $comment_text);
+        if (get_transient($dup_key)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'این دیدگاه هم‌اکنون ثبت شده است.'), 409);
+        }
+
+        $wp_user = zabilo_find_user_by_phone($verified_phone);
+        $author_name = 'کاربر زبیلو';
+        $author_email = '';
+        $user_id = 0;
+        if ($wp_user instanceof WP_User) {
+          $user_id = (int) $wp_user->ID;
+          $full_name = trim($wp_user->first_name . ' ' . $wp_user->last_name);
+          $author_name = $full_name !== '' ? $full_name : ((string) $wp_user->display_name ?: 'کاربر زبیلو');
+          $author_email = is_email($wp_user->user_email) ? $wp_user->user_email : '';
+        }
+
+        $verified_buyer = false;
+        if (function_exists('wc_customer_bought_product') && $user_id > 0) {
+          $verified_buyer = (bool) wc_customer_bought_product($author_email, $user_id, $pid);
+        }
+
+        $comment_id = wp_insert_comment(wp_slash(array(
+          'comment_post_ID'      => $pid,
+          'comment_author'       => $author_name,
+          'comment_author_email' => $author_email,
+          'comment_content'      => $comment_text,
+          'comment_type'         => 'review',
+          'comment_parent'       => 0,
+          'user_id'              => $user_id,
+          'comment_approved'     => 1,
+        )));
+
+        if (!$comment_id || is_wp_error($comment_id)) {
+          return new WP_REST_Response(array('ok' => false, 'message' => 'ثبت دیدگاه در فروشگاه ناموفق بود.'), 500);
+        }
+
+        update_comment_meta($comment_id, 'rating', $rating);
+        update_comment_meta($comment_id, 'verified', $verified_buyer ? 1 : 0);
+
+        if (class_exists('WC_Comments') && method_exists('WC_Comments', 'clear_transients')) {
+          WC_Comments::clear_transients($pid);
+        }
+
+        set_transient($rl_key, $attempts + 1, 600);
+        set_transient($dup_key, 1, 60);
+
+        $created_comment = get_comment($comment_id);
+        $formatted = $created_comment instanceof WP_Comment
+          ? zabilo_format_product_review_for_app($created_comment)
+          : array(
+              'id'             => (int) $comment_id,
+              'productId'      => $pid,
+              'reviewerName'   => $author_name,
+              'rating'         => $rating,
+              'comment'        => $comment_text,
+              'verified'       => $verified_buyer,
+              'createdAtIso'   => gmdate('c'),
+              'createdAtLabel' => zabilo_tehran_today_info(0)['jalali_label'],
+            );
+
+        $fresh_product = wc_get_product($pid);
+        $comments = get_comments(array(
+          'post_id' => $pid,
+          'status'  => 'approve',
+          'type'    => 'review',
+          'orderby' => 'comment_date_gmt',
+          'order'   => 'DESC',
+          'number'  => 100,
+        ));
+        $reviews = array();
+        if (is_array($comments)) {
+          foreach ($comments as $c) {
+            if ($c instanceof WP_Comment) {
+              $reviews[] = zabilo_format_product_review_for_app($c);
+            }
+          }
+        }
+        $summary = zabilo_build_product_review_summary($reviews, $fresh_product ?: $product);
+
+        return new WP_REST_Response(array(
+          'ok'      => true,
+          'review'  => $formatted,
+          'summary' => $summary,
+          'message' => 'نظر و امتیاز شما با موفقیت ثبت شد.',
+        ), 201);
+      },
+    ),
+  ));
+
   // Authenticated customer Support Tickets (list & create)
   register_rest_route('zabilo/v1', '/tickets', array(
     'methods'             => 'GET',
@@ -4687,7 +4925,7 @@ function zabilo_render_admin_page() {
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.8.0')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.1')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4710,7 +4948,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۲):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۳):</strong>
       کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -4899,8 +5137,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.8.0'); ?>" placeholder="2.8.0" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.8.0</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.1'); ?>" placeholder="2.9.1" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.1</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>

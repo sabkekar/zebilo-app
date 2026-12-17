@@ -24,11 +24,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  computeProductReviewSummary,
   formatToman,
   getProductDisplaySpecs,
+  mergeProductReviews,
   toPersianDigits,
   type AppProduct,
+  type ProductReview,
 } from '../lib/storeLogic';
+import { getProductReviews, submitProductReview } from '../lib/zabiloApi';
+import { ProductReviewsSection } from './ProductReviewsSection';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface ProductDetailViewProps {
@@ -43,6 +48,7 @@ interface ProductDetailViewProps {
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
   onOpenCategory?: (categoryId: string, categoryName?: string) => void;
+  onProductRatingUpdated?: (productId: number, rating: number, reviewCount: number) => void;
 }
 
 export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
@@ -57,6 +63,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onToggleFavorite,
   onOpenCart,
   onOpenCategory,
+  onProductRatingUpdated,
 }) => {
   const [pendingQty, setPendingQty] = useState(Math.max(1, cartQty || 1));
   const [descOpen, setDescOpen] = useState(true);
@@ -65,9 +72,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [copiedFlag, setCopiedFlag] = useState(false);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewsError, setReviewsError] = useState('');
+  const [reviewsReloadToken, setReviewsReloadToken] = useState(0);
   const touchStartX = useRef<number | null>(null);
 
   const displaySpecs = useMemo(() => getProductDisplaySpecs(product), [product]);
+  const reviewSummary = useMemo(
+    () => computeProductReviewSummary(reviews, product.rating, product.reviewCount),
+    [reviews, product.rating, product.reviewCount]
+  );
 
   const galleryImages = useMemo(() => {
     const list = [
@@ -80,6 +95,58 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   useEffect(() => {
     setActiveSlideIdx(0);
   }, [product.id]);
+
+  const targetReviewProductId = product.wpProductId || product.id;
+
+  useEffect(() => {
+    let active = true;
+    setReviewsLoading(true);
+    setReviewsError('');
+    getProductReviews(targetReviewProductId)
+      .then((res) => {
+        if (!active) return;
+        setReviews(res.reviews);
+        if (!res.ok && res.reviews.length === 0 && res.message) {
+          setReviewsError(res.message);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setReviewsError('خطا در دریافت نظرات محصول.');
+      })
+      .finally(() => {
+        if (active) setReviewsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [targetReviewProductId, reviewsReloadToken]);
+
+  const handleSubmitReview = async (payload: { rating: number; comment: string }) => {
+    const res = await submitProductReview({
+      productId: targetReviewProductId,
+      rating: payload.rating,
+      comment: payload.comment,
+    });
+    if (res.ok && res.review) {
+      const nextList = mergeProductReviews(reviews, [res.review]);
+      setReviews(nextList);
+      const nextSummary =
+        res.summary ||
+        computeProductReviewSummary(nextList, product.rating, product.reviewCount);
+      onProductRatingUpdated?.(
+        product.id,
+        nextSummary.averageRating,
+        nextSummary.reviewCount
+      );
+    }
+    return res;
+  };
+
+  const scrollToReviews = () => {
+    const el = document.getElementById('product-reviews-section');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   useEffect(() => {
     const handleCloseOverlay = (ev: Event) => {
@@ -192,7 +259,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-24">
+    <div className="space-y-4 pb-28">
       {/* Top Bar */}
       <header className="flex items-center justify-between gap-3">
         <button
@@ -385,17 +452,23 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
-                <span className="inline-flex items-center gap-1 font-bold text-slate-800">
-                  <Star
-                    className={`w-4 h-4 ${
-                      product.rating > 0
-                        ? 'fill-amber-400 text-amber-400'
-                        : 'text-slate-300'
-                    }`}
-                  />
-                  {toPersianDigits(product.rating)}
-                </span>
-                <span>({toPersianDigits(product.reviewCount)} نظر)</span>
+                <button
+                  type="button"
+                  onClick={scrollToReviews}
+                  className="inline-flex items-center gap-1.5 hover:text-[#0F7B33] transition"
+                >
+                  <span className="inline-flex items-center gap-1 font-bold text-slate-800">
+                    <Star
+                      className={`w-4 h-4 ${
+                        reviewSummary.averageRating > 0
+                          ? 'fill-amber-400 text-amber-400'
+                          : 'text-slate-300'
+                      }`}
+                    />
+                    {toPersianDigits(reviewSummary.averageRating)}
+                  </span>
+                  <span>({toPersianDigits(reviewSummary.reviewCount)} نظر)</span>
+                </button>
                 <span className="text-slate-300">|</span>
                 <span>{toPersianDigits(product.salesCount)} فروش</span>
               </div>
@@ -555,6 +628,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Product Reviews & Rating Section */}
+      <ProductReviewsSection
+        productId={targetReviewProductId}
+        productName={product.name}
+        reviews={reviews}
+        summary={reviewSummary}
+        isLoading={reviewsLoading}
+        loadError={reviewsError}
+        onRetryLoad={() => setReviewsReloadToken((t) => t + 1)}
+        onSubmitReview={handleSubmitReview}
+      />
 
       {/* Sticky Bottom Summary */}
       <div className="fixed bottom-16 md:bottom-4 left-0 right-0 z-30 px-4 pointer-events-none">

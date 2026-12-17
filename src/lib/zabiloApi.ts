@@ -3,6 +3,7 @@ import {
   buildCourierMapUrl,
   buildInviteMessage,
   calculateCartSummary,
+  computeProductReviewSummary,
   computeWalletSplit,
   getPaymentMethodTitle,
   getTehranClockParts,
@@ -12,10 +13,13 @@ import {
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
+  mapWooStoreReviewToProductReview,
+  mergeProductReviews,
   mergePushNotifications,
   normalizeIranPhone,
   safeDecodeSlug,
   toPersianDigits,
+  validateProductReviewInput,
   validateReferralPhone,
   type AppCategory,
   type AppOrder,
@@ -26,6 +30,8 @@ import {
   type DeliverySlot,
   type FaqItem,
   type PaymentMethodId,
+  type ProductReview,
+  type ProductReviewSummary,
   type PushNotificationItem,
   type ReferralConfig,
   type ReferralEntry,
@@ -37,6 +43,7 @@ import {
   type WooOrderRaw,
   type WooProductRaw,
   type WooStoreProductRaw,
+  type WooStoreReviewRaw,
   type WordPressConfigStatus,
   type ZabiloRemoteConfig,
 } from './storeLogic';
@@ -107,6 +114,7 @@ const STORAGE_KEYS = {
   pushDeviceId: 'zabilo_push_device_id_v1',
   pushToken: 'zabilo_push_token_v1',
   pushConsent: 'zabilo_push_consent_v1',
+  reviewsPrefix: 'zabilo_product_reviews_v1_',
 };
 
 const WP_PLUGIN_SNIPPET = `<?php
@@ -1925,6 +1933,231 @@ export async function getStoreFaqs(): Promise<FaqItem[]> {
     }
   }
   return readStorage<FaqItem[]>(STORAGE_KEYS.faqs, SEED_FAQS);
+}
+
+export async function getProductReviews(productId: number): Promise<{
+  ok: boolean;
+  reviews: ProductReview[];
+  summary: ProductReviewSummary;
+  message?: string;
+}> {
+  const safeId = Math.max(0, Math.round(Number(productId || 0)));
+  const cacheKey = `${STORAGE_KEYS.reviewsPrefix}${safeId}`;
+  const cached = readStorage<ProductReview[]>(cacheKey, []);
+
+  if (safeId <= 0) {
+    return {
+      ok: true,
+      reviews: cached,
+      summary: computeProductReviewSummary(cached),
+    };
+  }
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/products/${safeId}/reviews`, {
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          reviews?: ProductReview[];
+          summary?: ProductReviewSummary;
+        };
+        if (data.ok && Array.isArray(data.reviews)) {
+          const merged = mergeProductReviews(data.reviews, cached);
+          writeStorage(cacheKey, merged);
+          return {
+            ok: true,
+            reviews: merged,
+            summary:
+              data.summary && cached.length === 0
+                ? data.summary
+                : computeProductReviewSummary(merged),
+          };
+        }
+      }
+    } catch {
+      // Fall through to direct WordPress fetch below
+    }
+  }
+
+  try {
+    const bridgeRes = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/products/${safeId}/reviews`,
+      { headers: { Accept: 'application/json' } }
+    );
+    if (bridgeRes.ok) {
+      const data = (await bridgeRes.json()) as {
+        ok?: boolean;
+        reviews?: ProductReview[];
+        summary?: ProductReviewSummary;
+      };
+      if (data.ok && Array.isArray(data.reviews)) {
+        const merged = mergeProductReviews(data.reviews, cached);
+        writeStorage(cacheKey, merged);
+        return {
+          ok: true,
+          reviews: merged,
+          summary:
+            data.summary && cached.length === 0
+              ? data.summary
+              : computeProductReviewSummary(merged),
+        };
+      }
+    }
+
+    if (bridgeRes.status === 404) {
+      const storeRes = await fetch(
+        `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/reviews?product_id=${safeId}&per_page=50`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (storeRes.ok) {
+        const rawList = (await storeRes.json()) as WooStoreReviewRaw[];
+        if (Array.isArray(rawList)) {
+          const mapped = rawList.map((raw) => mapWooStoreReviewToProductReview(raw, safeId));
+          const merged = mergeProductReviews(mapped, cached);
+          writeStorage(cacheKey, merged);
+          return {
+            ok: true,
+            reviews: merged,
+            summary: computeProductReviewSummary(merged),
+          };
+        }
+      }
+    }
+  } catch {
+    // Return cached list below
+  }
+
+  return {
+    ok: cached.length > 0,
+    reviews: cached,
+    summary: computeProductReviewSummary(cached),
+    ...(cached.length === 0
+      ? { message: 'در حال حاضر امکان دریافت نظرات وجود ندارد.' }
+      : {}),
+  };
+}
+
+export async function submitProductReview(params: {
+  productId: number;
+  rating: number;
+  comment: string;
+}): Promise<{
+  ok: boolean;
+  review?: ProductReview;
+  summary?: ProductReviewSummary;
+  message?: string;
+}> {
+  const safeId = Math.max(0, Math.round(Number(params.productId || 0)));
+  if (safeId <= 0) {
+    return { ok: false, message: 'شناسه محصول معتبر نیست.' };
+  }
+
+  const check = validateProductReviewInput({
+    rating: params.rating,
+    comment: params.comment,
+  });
+  if (!check.ok) {
+    return { ok: false, message: check.message };
+  }
+
+  const cacheKey = `${STORAGE_KEYS.reviewsPrefix}${safeId}`;
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/products/${safeId}/reviews`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ rating: check.rating, comment: check.comment }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          review?: ProductReview;
+          summary?: ProductReviewSummary;
+          message?: string;
+        };
+        if (res.ok && data.ok && data.review) {
+          const prev = readStorage<ProductReview[]>(cacheKey, []);
+          const merged = mergeProductReviews(prev, [data.review]);
+          writeStorage(cacheKey, merged);
+          return {
+            ok: true,
+            review: data.review,
+            summary: data.summary || computeProductReviewSummary(merged),
+            message: data.message || 'نظر و امتیاز شما با موفقیت ثبت شد.',
+          };
+        }
+        return {
+          ok: false,
+          message:
+            data.message ||
+            (res.status === 401
+              ? 'برای ثبت نظر و امتیاز، لطفاً ابتدا وارد حساب کاربری خود شوید.'
+              : 'ثبت دیدگاه ناموفق بود.'),
+        };
+      }
+    } catch {
+      return { ok: false, message: 'ارتباط برای ارسال دیدگاه برقرار نشد.' };
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
+    return {
+      ok: false,
+      message: 'برای ثبت نظر و امتیاز، لطفاً ابتدا وارد حساب کاربری خود شوید.',
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/products/${safeId}/reviews`,
+      {
+        method: 'POST',
+        headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ rating: check.rating, comment: check.comment }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      review?: ProductReview;
+      summary?: ProductReviewSummary;
+      message?: string;
+    };
+    if (res.ok && data.ok && data.review) {
+      const prev = readStorage<ProductReview[]>(cacheKey, []);
+      const merged = mergeProductReviews(prev, [data.review]);
+      writeStorage(cacheKey, merged);
+      return {
+        ok: true,
+        review: data.review,
+        summary: data.summary || computeProductReviewSummary(merged),
+        message: data.message || 'نظر و امتیاز شما با موفقیت ثبت شد.',
+      };
+    }
+    return {
+      ok: false,
+      message:
+        res.status === 404
+          ? 'نسخه افزونه وردپرس برای ثبت دیدگاه از اپلیکیشن هنوز بروزرسانی نشده است.'
+          : data.message || 'ثبت دیدگاه ناموفق بود.',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'ارتباط با فروشگاه برای ثبت دیدگاه برقرار نشد.',
+    };
+  }
 }
 
 export async function getSupportTickets(): Promise<SupportTicket[]> {
