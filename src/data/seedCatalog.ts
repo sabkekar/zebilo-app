@@ -582,11 +582,11 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   otpEnabled: false,
   pluginDetected: false,
   appUpdate: {
-    latestVersion: '2.9.2',
+    latestVersion: '2.9.5',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',
-    releaseNotes: 'ورود و ثبت‌نام یکپارچه، اجرای سریع‌تر بدون لوگوی اولیه و قاب سفید تصویر محصول',
+    releaseNotes: 'تسویه حساب هوشمند با یادداشت سریع، سبدهای خرید ذخیره، افزودن یکجای علاقه‌مندی‌ها و خبررسانی موجود شدن کالا',
     apkUrl: '',
   },
 };

@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpDown,
+  CheckCircle2,
+  Clock,
   Heart,
   Mic,
   Minus,
@@ -16,6 +18,7 @@ import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
   productMatchesCategory,
+  productMatchesSearchQuery,
   toPersianDigits,
   type AppCategory,
   type AppProduct,
@@ -39,6 +42,10 @@ interface SearchViewProps {
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
+  recentSearches?: string[];
+  onRecordRecentSearch?: (query: string) => void;
+  onRemoveRecentSearch?: (query: string) => void;
+  onClearRecentSearches?: () => void;
 }
 
 type SortMode = 'relevant' | 'cheapest' | 'expensive' | 'bestseller' | 'discount';
@@ -59,6 +66,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onUpdateCartQty,
   onToggleFavorite,
   onOpenCart,
+  recentSearches = [],
+  onRecordRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const [selectedCategory, setSelectedCategory] = useState<string | undefined>(
@@ -66,6 +77,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   );
   const [sortMode, setSortMode] = useState<SortMode>('relevant');
   const [onlyDiscounted, setOnlyDiscounted] = useState(false);
+  const [onlyInStock, setOnlyInStock] = useState(false);
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [requestText, setRequestText] = useState('');
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
@@ -77,6 +89,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
     useVoiceSearch((spokenText) => {
       setQuery(spokenText);
+      onRecordRecentSearch?.(spokenText);
     });
 
   React.useEffect(() => {
@@ -107,6 +120,16 @@ export const SearchView: React.FC<SearchViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [onEnsureProductsForFilter, query, selectedCategory]);
 
+  React.useEffect(() => {
+    if (!onRecordRecentSearch) return;
+    const cleanQ = query.trim();
+    if (cleanQ.length < 2) return;
+    const timer = window.setTimeout(() => {
+      onRecordRecentSearch(cleanQ);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [onRecordRecentSearch, query]);
+
   const suggestedQueries = useMemo(() => {
     const terms: string[] = [];
     for (const c of categories) {
@@ -128,7 +151,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   }, [categories, products]);
 
   const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     const selectedCatObj = selectedCategory
       ? categories.find(
           (c) =>
@@ -141,21 +164,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
       if (selectedCategory) {
         if (!productMatchesCategory(p, selectedCatObj || selectedCategory)) return false;
       }
+      if (onlyInStock && !p.inStock) return false;
       if (onlyDiscounted && !p.discountPercent) return false;
       if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.subtitle.toLowerCase().includes(q) ||
-        p.categoryName.toLowerCase().includes(q) ||
-        p.specs.brand.toLowerCase().includes(q) ||
-        Boolean(
-          p.attributeSpecs?.some(
-            (attr) =>
-              attr.name.toLowerCase().includes(q) ||
-              attr.value.toLowerCase().includes(q)
-          )
-        )
-      );
+      return productMatchesSearchQuery(p, q);
     });
 
     const sorted = [...list];
@@ -176,7 +188,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         break;
     }
     return sorted;
-  }, [products, categories, query, selectedCategory, onlyDiscounted, sortMode]);
+  }, [products, categories, query, selectedCategory, onlyInStock, onlyDiscounted, sortMode]);
 
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,6 +319,61 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
+      {/* Recent Searches Chips */}
+      {recentSearches.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Clock className="w-3.5 h-3.5 text-[#0F7B33]" />
+              <span>جستجوهای اخیر شما</span>
+            </span>
+            {onClearRecentSearches && (
+              <button
+                type="button"
+                onClick={onClearRecentSearches}
+                className="text-[11px] font-semibold text-slate-500 hover:text-rose-600"
+              >
+                پاک کردن
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {recentSearches.map((term) => {
+              const active = query.trim() === term;
+              return (
+                <div
+                  key={`recent-${term}`}
+                  className={`inline-flex items-center rounded-xl text-xs font-medium border shrink-0 transition ${
+                    active
+                      ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setQuery(active ? '' : term)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5"
+                  >
+                    <Clock className="w-3 h-3 opacity-70" />
+                    <span>{term}</span>
+                  </button>
+                  {onRemoveRecentSearch && (
+                    <button
+                      type="button"
+                      aria-label={`حذف ${term}`}
+                      onClick={() => onRemoveRecentSearch(term)}
+                      className="pl-2 pr-0.5 py-1.5 text-slate-400 hover:text-rose-600"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Suggested Searches + Active Category Filter */}
       {(suggestedQueries.length > 0 || selectedCategory) && (
         <div className="space-y-2">
@@ -342,7 +409,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   <button
                     key={term}
                     type="button"
-                    onClick={() => setQuery(active ? '' : term)}
+                    onClick={() => {
+                      if (!active) onRecordRecentSearch?.(term);
+                      setQuery(active ? '' : term);
+                    }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border shrink-0 transition ${
                       active
                         ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
@@ -365,7 +435,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {toPersianDigits(filteredProducts.length)} نتیجه
         </span>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <label className="inline-flex items-center gap-1.5 text-slate-700">
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
             <span className="sr-only">مرتب‌سازی</span>
@@ -386,6 +456,21 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
           <button
             type="button"
+            aria-pressed={onlyInStock}
+            onClick={() => setOnlyInStock((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold transition ${
+              onlyInStock
+                ? 'bg-[#0F7B33] text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>فقط کالاهای موجود</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={onlyDiscounted}
             onClick={() => setOnlyDiscounted((v) => !v)}
             className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold transition ${
               onlyDiscounted
@@ -422,6 +507,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               setQuery('');
               setSelectedCategory(undefined);
               setOnlyDiscounted(false);
+              setOnlyInStock(false);
             }}
             className="px-5 py-2.5 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold"
           >

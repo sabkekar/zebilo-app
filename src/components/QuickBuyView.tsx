@@ -1,43 +1,57 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookmarkCheck,
   Clock,
   Minus,
   MoreVertical,
   Plus,
+  RotateCcw,
   Settings,
   ShoppingBasket,
+  Trash2,
   X,
   Zap,
 } from 'lucide-react';
 import {
+  deriveFrequentProductIdsFromOrders,
   formatToman,
   toPersianDigits,
+  type AppOrder,
   type AppProduct,
+  type SavedShoppingList,
 } from '../lib/storeLogic';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface QuickBuyViewProps {
   products: AppProduct[];
+  orders?: AppOrder[];
+  savedLists?: SavedShoppingList[];
   cartQuantities: Record<number, number>;
   cartSubtotal: number;
   cartUnits: number;
   onBack: () => void;
   onOpenProduct: (product: AppProduct) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onApplySavedList?: (list: SavedShoppingList) => { ok: boolean; message?: string };
+  onDeleteSavedList?: (listId: string) => void;
   onQuickCheckout: () => void;
   onOpenCart: () => void;
 }
 
 export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   products,
+  orders = [],
+  savedLists = [],
   cartQuantities,
   cartSubtotal,
   cartUnits,
   onBack,
   onOpenProduct,
   onUpdateCartQty,
+  onApplySavedList,
+  onDeleteSavedList,
   onQuickCheckout,
   onOpenCart,
 }) => {
@@ -54,27 +68,69 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   });
   const [manageMode, setManageMode] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [savedListNotice, setSavedListNotice] = useState('');
+
+  const historyFrequentIds = useMemo(
+    () => deriveFrequentProductIdsFromOrders(orders, products, 8),
+    [orders, products]
+  );
+
+  const recentOrderedProducts = useMemo(() => {
+    const out: AppProduct[] = [];
+    const seen = new Set<number>();
+    const byId = new Map<number, AppProduct>();
+    for (const p of products) {
+      byId.set(p.id, p);
+      if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+        byId.set(p.wpProductId, p);
+      }
+    }
+    for (const order of orders) {
+      if (order.status === 'cancelled') continue;
+      for (const item of order.items || []) {
+        const matched = byId.get(item.productId);
+        if (matched && !seen.has(matched.id)) {
+          seen.add(matched.id);
+          out.push(matched);
+          if (out.length >= 4) return out;
+        }
+      }
+    }
+    return out;
+  }, [orders, products]);
 
   const effectiveFrequentIds =
     frequentIds.length > 0
       ? frequentIds
-      : products.slice(0, 6).map((p) => p.id);
+      : historyFrequentIds.length > 0
+        ? historyFrequentIds
+        : products.filter((p) => p.inStock).slice(0, 6).map((p) => p.id);
 
   const flaggedRecent = products.filter((p) => p.isRecent);
-  const recentProducts = (flaggedRecent.length > 0 ? flaggedRecent : products).slice(
-    0,
-    4
-  );
-  const frequentProducts = products.filter((p) =>
-    effectiveFrequentIds.includes(p.id)
-  );
+  const recentProducts =
+    recentOrderedProducts.length > 0
+      ? recentOrderedProducts
+      : (flaggedRecent.length > 0 ? flaggedRecent : products).slice(0, 4);
+
+  const frequentProducts = useMemo(() => {
+    const byId = new Map<number, AppProduct>(products.map((p) => [p.id, p]));
+    return effectiveFrequentIds
+      .map((id) => byId.get(id))
+      .filter((p): p is AppProduct => Boolean(p));
+  }, [effectiveFrequentIds, products]);
+
   const addableProducts = products.filter(
     (p) => !effectiveFrequentIds.includes(p.id)
   );
 
   const toggleFrequentItem = (id: number) => {
     setFrequentIds((prev) => {
-      const base = prev.length > 0 ? prev : products.slice(0, 6).map((p) => p.id);
+      const base =
+        prev.length > 0
+          ? prev
+          : historyFrequentIds.length > 0
+            ? historyFrequentIds
+            : products.filter((p) => p.inStock).slice(0, 6).map((p) => p.id);
       const next = base.includes(id)
         ? base.filter((x) => x !== id)
         : [...base, id];
@@ -87,6 +143,17 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
       }
       return next;
     });
+  };
+
+  const resetToOrderHistory = () => {
+    setFrequentIds([]);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem('zabilo_quickbuy_ids_v1');
+      } catch {
+        // Ignore storage error
+      }
+    }
   };
 
   return (
@@ -131,6 +198,86 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
           <Zap className="w-6 h-6" />
         </div>
       </div>
+
+      {/* Saved Shopping Lists */}
+      {savedLists.length > 0 && onApplySavedList && (
+        <section
+          aria-label="لیست‌های خرید ذخیره‌شده"
+          data-testid="quickbuy-saved-lists"
+          className="space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              لیست‌های خرید ذخیره‌شده
+            </h2>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {toPersianDigits(savedLists.length)} لیست
+            </span>
+          </div>
+
+          {savedListNotice && (
+            <p
+              role="status"
+              className="rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] px-3.5 py-2 text-xs font-semibold text-[#114222]"
+            >
+              {savedListNotice}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {savedLists.map((list) => {
+              const previewText = list.items
+                .slice(0, 3)
+                .map((it) => `${it.name}${it.quantity > 1 ? ` (×${toPersianDigits(it.quantity)})` : ''}`)
+                .join(' · ');
+              return (
+                <div
+                  key={list.id}
+                  className="bg-white rounded-2xl border border-slate-200/80 p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <BookmarkCheck className="w-4 h-4 text-[#0F7B33] shrink-0" />
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                        {list.name}
+                      </h3>
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                      {toPersianDigits(list.items.length)} کالا · {previewText}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`apply-saved-list-${list.id}`}
+                      onClick={() => {
+                        const res = onApplySavedList(list);
+                        if (!res.ok && res.message) {
+                          setSavedListNotice(res.message);
+                        }
+                      }}
+                      className="h-9 px-3 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
+                    >
+                      افزودن همه به سبد
+                    </button>
+                    {onDeleteSavedList && (
+                      <button
+                        type="button"
+                        aria-label={`حذف لیست ${list.name}`}
+                        onClick={() => onDeleteSavedList(list.id)}
+                        className="w-9 h-9 rounded-xl bg-slate-50 text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Recent Products Horizontal Carousel */}
       <section className="space-y-3">
@@ -233,18 +380,37 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
 
       {/* Frequent Products Checklist */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-            محصولات پر تکرار
-          </h2>
-          <button
-            type="button"
-            onClick={() => setManageMode((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs font-bold text-[#0F7B33]"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>{manageMode ? 'اتمام ویرایش' : 'مدیریت لیست'}</span>
-          </button>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              محصولات پر تکرار
+            </h2>
+            {frequentIds.length === 0 && historyFrequentIds.length > 0 && (
+              <p className="text-[11px] text-[#0F7B33] font-semibold mt-0.5">
+                بر اساس سفارش‌های قبلی شما
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            {manageMode && frequentIds.length > 0 && historyFrequentIds.length > 0 && (
+              <button
+                type="button"
+                onClick={resetToOrderHistory}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-[#0F7B33]"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>پیشنهاد خودکار</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setManageMode((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#0F7B33]"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>{manageMode ? 'اتمام ویرایش' : 'مدیریت لیست'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100">

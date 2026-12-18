@@ -1,6 +1,7 @@
-import React from 'react';
-import { Heart, Minus, Plus, ShoppingBasket, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckCircle2, Heart, Minus, Plus, ShoppingBasket, X } from 'lucide-react';
 import {
+  buildFavoritesBulkAddPlan,
   formatToman,
   toPersianDigits,
   type AppProduct,
@@ -15,6 +16,7 @@ interface FavoritesModalProps {
   onOpenProduct: (product: AppProduct) => void;
   onToggleFavorite: (productId: number) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onBulkAddToCart?: (productsToAdd: AppProduct[]) => void;
 }
 
 export const FavoritesModal: React.FC<FavoritesModalProps> = ({
@@ -25,8 +27,44 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
   onOpenProduct,
   onToggleFavorite,
   onUpdateCartQty,
+  onBulkAddToCart,
 }) => {
+  const [bulkStatus, setBulkStatus] = useState('');
+
+  const bulkPlan = useMemo(
+    () => buildFavoritesBulkAddPlan(favoriteProducts, cartQuantities),
+    [favoriteProducts, cartQuantities]
+  );
+
   if (!open) return null;
+
+  const handleBulkAdd = () => {
+    if (bulkPlan.addableProducts.length === 0) {
+      if (bulkPlan.skippedOutOfStockNames.length > 0 && bulkPlan.alreadyInCartCount === 0) {
+        setBulkStatus('کالاهای موجود در لیست علاقه‌مندی‌ها در حال حاضر ناموجود هستند.');
+      } else {
+        setBulkStatus('همه کالاهای موجود این لیست همین حالا در سبد خرید شما هستند.');
+      }
+      return;
+    }
+
+    if (onBulkAddToCart) {
+      onBulkAddToCart(bulkPlan.addableProducts);
+    } else {
+      for (const prod of bulkPlan.addableProducts) {
+        onUpdateCartQty(prod, 1);
+      }
+    }
+
+    const addedCount = bulkPlan.addableProducts.length;
+    if (bulkPlan.skippedOutOfStockNames.length > 0) {
+      setBulkStatus(
+        `${toPersianDigits(addedCount)} کالا به سبد اضافه شد (${toPersianDigits(bulkPlan.skippedOutOfStockNames.length)} مورد ناموجود نادیده گرفته شد).`
+      );
+    } else {
+      setBulkStatus(`${toPersianDigits(addedCount)} کالای موجود به سبد خرید اضافه شد.`);
+    }
+  };
 
   return (
     <div
@@ -46,12 +84,43 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
           <button
             type="button"
             aria-label="بستن پنجره علاقه‌مندی‌ها"
-            onClick={onClose}
+            onClick={() => {
+              setBulkStatus('');
+              onClose();
+            }}
             className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {favoriteProducts.length > 0 && (
+          <div className="space-y-2 shrink-0">
+            <button
+              type="button"
+              data-testid="favorites-bulk-add-button"
+              onClick={handleBulkAdd}
+              disabled={bulkPlan.addableProducts.length === 0 && bulkPlan.alreadyInCartCount === 0}
+              className="w-full h-10 rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] text-[#0F7B33] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[#E1F1E5] disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 transition"
+            >
+              <ShoppingBasket className="w-4 h-4" />
+              <span>
+                {bulkPlan.addableProducts.length > 0
+                  ? `افزودن همه موجودها به سبد (${toPersianDigits(bulkPlan.addableProducts.length)} کالا)`
+                  : 'افزودن همه موجودها به سبد'}
+              </span>
+            </button>
+            {bulkStatus && (
+              <div
+                role="status"
+                className="rounded-xl bg-[#EBF7EE] border border-[#CBE5D2] px-3 py-2 text-[11px] font-semibold text-[#114222] flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#0F7B33] shrink-0" />
+                <span>{bulkStatus}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="overflow-y-auto space-y-2.5 flex-1">
           {favoriteProducts.length === 0 ? (
@@ -75,6 +144,7 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setBulkStatus('');
                       onClose();
                       onOpenProduct(product);
                     }}
@@ -157,7 +227,10 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
 
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            setBulkStatus('');
+            onClose();
+          }}
           className="w-full h-11 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold shrink-0"
         >
           بستن

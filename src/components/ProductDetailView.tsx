@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BadgeCheck,
+  Bell,
+  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,6 +29,7 @@ import {
   computeProductReviewSummary,
   formatToman,
   getProductDisplaySpecs,
+  getRelatedInStockProducts,
   mergeProductReviews,
   toPersianDigits,
   type AppProduct,
@@ -38,32 +41,42 @@ import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface ProductDetailViewProps {
   product: AppProduct;
+  allProducts?: AppProduct[];
+  cartQuantities?: Record<number, number>;
   cartQty: number;
   cartSubtotal: number;
   cartUnits: number;
   isFavorite: boolean;
   onBack: () => void;
+  onOpenProduct?: (product: AppProduct) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
   onSetCartQty: (product: AppProduct, qty: number) => void;
   onToggleFavorite: (productId: number) => void;
   onOpenCart: () => void;
   onOpenCategory?: (categoryId: string, categoryName?: string) => void;
   onProductRatingUpdated?: (productId: number, rating: number, reviewCount: number) => void;
+  isWatchingRestock?: boolean;
+  onToggleRestockWatch?: (product: AppProduct) => void;
 }
 
 export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   product,
+  allProducts = [],
+  cartQuantities = {},
   cartQty,
   cartSubtotal,
   cartUnits,
   isFavorite,
   onBack,
+  onOpenProduct,
   onUpdateCartQty,
   onSetCartQty,
   onToggleFavorite,
   onOpenCart,
   onOpenCategory,
   onProductRatingUpdated,
+  isWatchingRestock = false,
+  onToggleRestockWatch,
 }) => {
   const [pendingQty, setPendingQty] = useState(Math.max(1, cartQty || 1));
   const [descOpen, setDescOpen] = useState(true);
@@ -79,6 +92,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const touchStartX = useRef<number | null>(null);
 
   const displaySpecs = useMemo(() => getProductDisplaySpecs(product), [product]);
+  const relatedProducts = useMemo(
+    () => getRelatedInStockProducts(product, allProducts, 6),
+    [product, allProducts]
+  );
   const reviewSummary = useMemo(
     () => computeProductReviewSummary(reviews, product.rating, product.reviewCount),
     [reviews, product.rating, product.reviewCount]
@@ -535,17 +552,47 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               </button>
             </div>
 
-            <div
-              className={`flex items-center justify-end gap-1.5 text-xs font-bold ${
-                product.inStock ? 'text-[#0F7B33]' : 'text-rose-600'
-              }`}
-            >
-              {product.inStock ? (
-                <CheckCircle2 className="w-4 h-4" />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {!product.inStock && onToggleRestockWatch ? (
+                <button
+                  type="button"
+                  data-testid="restock-watch-toggle"
+                  onClick={() => onToggleRestockWatch(product)}
+                  aria-pressed={isWatchingRestock}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                    isWatchingRestock
+                      ? 'bg-[#EFF7F1] border-[#CBE5D2] text-[#0F7B33]'
+                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                  }`}
+                >
+                  {isWatchingRestock ? (
+                    <>
+                      <BellRing className="w-4 h-4 shrink-0" />
+                      <span>در لیست اطلاع‌رسانی موجودی</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4 shrink-0" />
+                      <span>موجود شد خبرم کن</span>
+                    </>
+                  )}
+                </button>
               ) : (
-                <XCircle className="w-4 h-4" />
+                <span />
               )}
-              <span>{product.inStock ? 'موجود در انبار' : 'ناموجود'}</span>
+
+              <div
+                className={`flex items-center gap-1.5 text-xs font-bold ${
+                  product.inStock ? 'text-[#0F7B33]' : 'text-rose-600'
+                }`}
+              >
+                {product.inStock ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <XCircle className="w-4 h-4" />
+                )}
+                <span>{product.inStock ? 'موجود در انبار' : 'ناموجود'}</span>
+              </div>
             </div>
           </div>
 
@@ -628,6 +675,106 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Related / In-Stock Alternatives Strip */}
+      {relatedProducts.length > 0 && (
+        <section
+          aria-label={!product.inStock ? 'جایگزین‌های موجود پیشنهادی' : 'محصولات مشابه در این دسته‌بندی'}
+          data-testid="product-related-alternatives"
+          className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {!product.inStock
+                  ? 'جایگزین‌های موجود پیشنهادی'
+                  : 'محصولات مشابه در این دسته‌بندی'}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {!product.inStock
+                  ? 'محصولات موجود و آماده ارسال که می‌توانید سریع جایگزین کنید'
+                  : 'افزودن سریع کالاهای مرتبط با یک لمس'}
+              </p>
+            </div>
+            {product.categoryName?.trim() && onOpenCategory && (
+              <button
+                type="button"
+                onClick={() => onOpenCategory(product.categoryId, product.categoryName)}
+                className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0F7B33] hover:underline shrink-0"
+              >
+                <span>مشاهده دسته</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+            {relatedProducts.map((rel) => {
+              const relQty = cartQuantities[rel.id] || 0;
+              return (
+                <div
+                  key={rel.id}
+                  className="w-40 shrink-0 rounded-2xl bg-[#FAFDFB] border border-slate-200/80 p-2.5 flex flex-col justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct?.(rel)}
+                    className="text-right space-y-1.5"
+                  >
+                    <div className="w-full h-24 rounded-xl bg-white border border-slate-100 overflow-hidden flex items-center justify-center p-1.5">
+                      <ProductVisual
+                        image={rel.image}
+                        visualKey={rel.visualKey}
+                        name={rel.name}
+                      />
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 line-clamp-2 leading-4 min-h-[32px]">
+                      {rel.name}
+                    </p>
+                    <p className="text-xs font-extrabold text-[#0F7B33] tabular-nums">
+                      {formatToman(rel.price)}
+                    </p>
+                  </button>
+
+                  {relQty === 0 ? (
+                    <button
+                      type="button"
+                      disabled={!rel.inStock}
+                      onClick={() => onUpdateCartQty(rel, 1)}
+                      className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>افزودن</span>
+                    </button>
+                  ) : (
+                    <div className="w-full h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(rel, 1)}
+                        aria-label={`افزایش ${rel.name}`}
+                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                        {toPersianDigits(relQty)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(rel, -1)}
+                        aria-label={`کاهش ${rel.name}`}
+                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Product Reviews & Rating Section */}
       <ProductReviewsSection

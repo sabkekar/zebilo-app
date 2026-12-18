@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   AlertCircle,
   ArrowRight,
   Check,
@@ -14,6 +15,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   ShoppingBasket,
   Snowflake,
@@ -24,18 +26,24 @@ import {
   X,
 } from 'lucide-react';
 import {
+  appendQuickOrderNote,
   calculateCartSummary,
   computeWalletSplit,
   computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
+  getCartComplementSuggestions,
   isValidCoordinatePair,
+  ORDER_NOTE_PRESETS,
+  parseCheckoutPreferences,
   toPersianDigits,
   type AppOrder,
+  type AppProduct,
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
   type PaymentMethodId,
+  type SavedShoppingList,
   type ShippingMethodId,
   type ZabiloRemoteConfig,
 } from '../lib/storeLogic';
@@ -54,6 +62,9 @@ import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface CartCheckoutViewProps {
   items: CartItem[];
+  products?: AppProduct[];
+  orders?: AppOrder[];
+  savedLists?: SavedShoppingList[];
   addresses: DeliveryAddress[];
   remoteConfig: ZabiloRemoteConfig;
   appliedCoupon: CouponInfo | null;
@@ -61,13 +72,20 @@ interface CartCheckoutViewProps {
   customerPhone: string;
   walletBalance: number;
   initialStep?: 'cart' | 'checkout';
+  reorderBannerMessage?: string | null;
+  onDismissReorderBanner?: () => void;
   onBack: () => void;
   onUpdateQty: (productId: number, delta: number) => void;
+  onAddSuggestedProduct?: (product: AppProduct) => void;
+  onOpenProduct?: (product: AppProduct) => void;
   onRemoveItem: (productId: number) => void;
   onClearCart: () => void;
   onApplyCoupon: (coupon: CouponInfo | null) => void;
   onAddAddress: (addr: DeliveryAddress) => void;
   onUpdateAddress?: (addr: DeliveryAddress) => void;
+  onSaveCartAsList?: (name: string) => { ok: boolean; message?: string };
+  onAddSavedListToCart?: (list: SavedShoppingList) => { ok: boolean; message?: string };
+  onRepeatOrder?: (order: AppOrder) => { ok: boolean; message?: string };
   onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
   onOrderUpdated?: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
@@ -76,6 +94,9 @@ interface CartCheckoutViewProps {
 
 export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   items,
+  products = [],
+  orders = [],
+  savedLists = [],
   addresses,
   remoteConfig,
   appliedCoupon,
@@ -83,18 +104,30 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   customerPhone,
   walletBalance,
   initialStep = 'cart',
+  reorderBannerMessage = null,
+  onDismissReorderBanner,
   onBack,
   onUpdateQty,
+  onAddSuggestedProduct,
+  onOpenProduct,
   onRemoveItem,
   onClearCart,
   onApplyCoupon,
   onAddAddress,
   onUpdateAddress,
+  onSaveCartAsList,
+  onAddSavedListToCart,
+  onRepeatOrder,
   onOrderCreated,
   onOrderUpdated,
   onAddMoreProducts,
   onGoToOrders,
 }) => {
+  const savedCheckoutPrefs = useMemo(() => {
+    if (typeof window === 'undefined') return {};
+    return parseCheckoutPreferences(window.localStorage.getItem('zabilo_checkout_prefs_v1'));
+  }, []);
+
   const [step, setStep] = useState<'cart' | 'checkout' | 'awaiting_payment' | 'confirmed'>(
     initialStep
   );
@@ -103,18 +136,34 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [couponMessage, setCouponMessage] = useState<{ ok: boolean; text: string } | null>(
     null
   );
-
-  const [selectedAddressId, setSelectedAddressId] = useState<string>(
-    addresses.find((a) => a.isDefault)?.id || addresses[0]?.id || ''
+  const [saveListOpen, setSaveListOpen] = useState(false);
+  const [saveListName, setSaveListName] = useState('');
+  const [saveListFeedback, setSaveListFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
   );
+  const [emptyRecoveryNote, setEmptyRecoveryNote] = useState('');
 
-  const initialShippingMethod = useMemo(
-    () =>
-      computeAvailableDeliverySlots(items, 'express', remoteConfig.delivery)
-        .recommendedShippingMethod,
+  const [selectedAddressId, setSelectedAddressId] = useState<string>(() => {
+    if (
+      savedCheckoutPrefs.preferredAddressId &&
+      addresses.some((a) => a.id === savedCheckoutPrefs.preferredAddressId)
+    ) {
+      return savedCheckoutPrefs.preferredAddressId;
+    }
+    return addresses.find((a) => a.isDefault)?.id || addresses[0]?.id || '';
+  });
+
+  const initialShippingMethod = useMemo(() => {
+    const evalInit = computeAvailableDeliverySlots(items, 'express', remoteConfig.delivery);
+    if (savedCheckoutPrefs.shippingMethod) {
+      const matched = evalInit.methods.find((m) => m.id === savedCheckoutPrefs.shippingMethod);
+      if (matched && matched.available) {
+        return matched.id;
+      }
+    }
+    return evalInit.recommendedShippingMethod;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  );
+  }, []);
   const [shippingMethod, setShippingMethod] =
     useState<ShippingMethodId>(initialShippingMethod);
 
@@ -148,7 +197,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   }, [deliveryEval.slots, selectedSlotId]);
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('online');
-  const [useWallet, setUseWallet] = useState(false);
+  const [useWallet, setUseWallet] = useState<boolean>(() =>
+    Boolean(savedCheckoutPrefs.useWallet && walletBalance > 0)
+  );
   const [orderNote, setOrderNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -196,6 +247,21 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
   const walletSplit = computeWalletSplit(walletBalance, summary.totalPayable, useWallet);
 
+  const complementSuggestions = useMemo(() => {
+    if (products.length === 0) return [];
+    const cartQtyMap: Record<number, number> = {};
+    for (const entry of items) {
+      cartQtyMap[entry.product.id] = entry.quantity;
+    }
+    return getCartComplementSuggestions({
+      products,
+      cartQuantities: cartQtyMap,
+      orders,
+      remainingForFreeShipping: summary.remainingForFreeShipping,
+      limit: 6,
+    });
+  }, [items, orders, products, summary.remainingForFreeShipping]);
+
   useEffect(() => {
     if (
       activeAddress &&
@@ -211,6 +277,36 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setUseWallet(false);
     }
   }, [walletBalance, useWallet]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        'zabilo_checkout_prefs_v1',
+        JSON.stringify({
+          shippingMethod,
+          useWallet,
+          ...(selectedAddressId ? { preferredAddressId: selectedAddressId } : {}),
+        })
+      );
+    } catch {
+      // Ignore quota error
+    }
+  }, [selectedAddressId, shippingMethod, useWallet]);
+
+  const lastEligibleOrder = useMemo(
+    () =>
+      orders.find(
+        (o) => o.status !== 'cancelled' && Array.isArray(o.items) && o.items.length > 0
+      ),
+    [orders]
+  );
+
+  const quickRecoveryProducts = useMemo(() => {
+    return products
+      .filter((p) => p.inStock && p.price > 0)
+      .slice(0, 4);
+  }, [products]);
 
   const remotePayment = remoteConfig.payment;
   const onlineGatewayDisabled = Boolean(
@@ -922,28 +1018,167 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       )}
 
       {items.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-slate-200/80 p-10 text-center space-y-4">
-          <div className="w-16 h-16 rounded-full bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center mx-auto">
-            <ShoppingBasket className="w-8 h-8" />
+        <div className="space-y-4">
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-4">
+            <div className="w-16 h-16 rounded-full bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center mx-auto">
+              <ShoppingBasket className="w-8 h-8" />
+            </div>
+            <h2 className="text-base font-extrabold text-slate-900">
+              زنبیل خرید شما خالی است
+            </h2>
+            <p className="text-xs text-slate-500">
+              برای ثبت سفارش، محصولات تازه را از فروشگاه به زنبیل خود اضافه کنید.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onAddMoreProducts}
+                className="px-6 py-3 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26]"
+              >
+                مشاهده محصولات فروشگاه
+              </button>
+              {lastEligibleOrder && onRepeatOrder && (
+                <button
+                  type="button"
+                  data-testid="empty-cart-repeat-order"
+                  onClick={() => {
+                    const res = onRepeatOrder(lastEligibleOrder);
+                    if (!res.ok && res.message) {
+                      setEmptyRecoveryNote(res.message);
+                    }
+                  }}
+                  className="px-5 py-3 rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] text-[#0F7B33] text-sm font-bold inline-flex items-center gap-1.5 hover:bg-[#E1F1E5] transition"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>تکرار آخرین سفارش (#{toPersianDigits(lastEligibleOrder.orderNumber)})</span>
+                </button>
+              )}
+            </div>
+            {emptyRecoveryNote && (
+              <p role="status" className="text-xs font-semibold text-amber-700">
+                {emptyRecoveryNote}
+              </p>
+            )}
           </div>
-          <h2 className="text-base font-extrabold text-slate-900">
-            زنبیل خرید شما خالی است
-          </h2>
-          <p className="text-xs text-slate-500">
-            برای ثبت سفارش، محصولات تازه را از فروشگاه به زنبیل خود اضافه کنید.
-          </p>
-          <button
-            type="button"
-            onClick={onAddMoreProducts}
-            className="px-6 py-3 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26]"
-          >
-            مشاهده محصولات فروشگاه
-          </button>
+
+          {savedLists.length > 0 && onAddSavedListToCart && (
+            <section
+              aria-label="سبدهای ذخیره‌شده شما"
+              className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3"
+            >
+              <h3 className="text-sm font-extrabold text-slate-900">
+                افزودن سریع از سبدهای ذخیره‌شده
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {savedLists.slice(0, 4).map((list) => (
+                  <div
+                    key={list.id}
+                    className="rounded-2xl border border-slate-200/80 bg-[#FAFDFB] p-3 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">
+                        {list.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                        {toPersianDigits(list.items.length)} کالا ·{' '}
+                        {list.items
+                          .slice(0, 2)
+                          .map((it) => it.name)
+                          .join('، ')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = onAddSavedListToCart(list);
+                        if (!res.ok && res.message) {
+                          setEmptyRecoveryNote(res.message);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold shrink-0 hover:bg-[#0A5F26]"
+                    >
+                      افزودن
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {quickRecoveryProducts.length > 0 && onAddSuggestedProduct && (
+            <section
+              aria-label="پیشنهادهای سریع برای شروع خرید"
+              data-testid="empty-cart-quick-adds"
+              className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3"
+            >
+              <h3 className="text-sm font-extrabold text-slate-900">
+                شروع سریع با کالاهای پرمصرف
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {quickRecoveryProducts.map((prod) => (
+                  <div
+                    key={prod.id}
+                    className="rounded-2xl border border-slate-200/80 bg-[#FAFDFB] p-2.5 flex flex-col justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenProduct?.(prod)}
+                      className="text-right space-y-1.5"
+                    >
+                      <div className="aspect-square rounded-xl bg-white border border-slate-100 overflow-hidden flex items-center justify-center">
+                        <ProductVisual
+                          image={prod.image}
+                          visualKey={prod.visualKey}
+                          name={prod.name}
+                        />
+                      </div>
+                      <p className="text-xs font-bold text-slate-900 line-clamp-1">
+                        {prod.name}
+                      </p>
+                      <p className="text-[11px] font-extrabold text-[#0F7B33] tabular-nums">
+                        {formatToman(prod.price)}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddSuggestedProduct(prod)}
+                      className="w-full h-8 rounded-xl bg-[#EBF7EE] border border-[#CBE5D2] text-[#0F7B33] text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-[#0F7B33] hover:text-white transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>افزودن</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       ) : step === 'cart' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Cart Items Column */}
           <div className="lg:col-span-7 space-y-3">
+            {reorderBannerMessage && (
+              <div
+                role="status"
+                className="rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-[#114222]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#0F7B33] shrink-0" />
+                  <span>{reorderBannerMessage}</span>
+                </div>
+                {onDismissReorderBanner && (
+                  <button
+                    type="button"
+                    aria-label="بستن پیام خرید مجدد"
+                    onClick={onDismissReorderBanner}
+                    className="text-slate-500 hover:text-slate-800 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Free Shipping Progress */}
             <div className="rounded-2xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex items-center justify-between gap-3">
               <div className="flex-1 space-y-2">
@@ -968,12 +1203,21 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   />
                 </div>
               </div>
-              <div className="bg-white rounded-xl border border-[#CBE5D2] px-3 py-2 text-center shrink-0">
-                <p className="text-sm font-black text-[#0F7B33] tabular-nums">
-                  {formatNumericFa(summary.remainingForFreeShipping)}
-                </p>
-                <p className="text-[10px] text-slate-500">تومان باقی مانده</p>
-              </div>
+              {summary.remainingForFreeShipping === 0 ? (
+                <div className="bg-[#0F7B33] text-white rounded-xl px-3 py-2 text-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4 mx-auto mb-0.5" />
+                  <p className="text-[11px] font-extrabold whitespace-nowrap">
+                    ارسال رایگان
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-white rounded-xl border border-[#CBE5D2] px-3 py-2 text-center shrink-0">
+                  <p className="text-sm font-black text-[#0F7B33] tabular-nums">
+                    {formatNumericFa(summary.remainingForFreeShipping)}
+                  </p>
+                  <p className="text-[10px] text-slate-500">تومان باقی مانده</p>
+                </div>
+              )}
             </div>
 
             {/* Item Rows */}
@@ -1065,6 +1309,67 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             >
               + افزودن محصول بیشتر
             </button>
+
+            {/* Cart Complement / Free-Shipping Booster Suggestions */}
+            {complementSuggestions.length > 0 && onAddSuggestedProduct && (
+              <section
+                aria-label="تکمیل‌کننده سبد خرید"
+                className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      {summary.remainingForFreeShipping > 0
+                        ? 'برای ارسال رایگان اضافه کنید'
+                        : 'تکمیل‌کننده سبد خرید'}
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {summary.remainingForFreeShipping > 0
+                        ? `فقط ${formatToman(summary.remainingForFreeShipping)} تا ارسال رایگان باقی مانده`
+                        : 'پیشنهادهای سریع از کالاهای موجود'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                  {complementSuggestions.map((suggested) => (
+                    <div
+                      key={suggested.id}
+                      className="w-36 shrink-0 rounded-2xl border border-slate-200/80 bg-[#FAFDFB] p-2.5 flex flex-col justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenProduct?.(suggested)}
+                        className="text-right space-y-1.5"
+                      >
+                        <div className="aspect-square rounded-xl bg-white border border-slate-100 overflow-hidden flex items-center justify-center">
+                          <ProductVisual
+                            image={suggested.image}
+                            visualKey={suggested.visualKey}
+                            name={suggested.name}
+                          />
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 line-clamp-1">
+                          {suggested.name}
+                        </p>
+                        <p className="text-[11px] font-extrabold text-[#0F7B33] tabular-nums">
+                          {formatToman(suggested.price)}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onAddSuggestedProduct(suggested)}
+                        className="w-full h-8 rounded-xl bg-[#EBF7EE] border border-[#CBE5D2] text-[#0F7B33] text-[11px] font-bold inline-flex items-center justify-center gap-1 hover:bg-[#0F7B33] hover:text-white transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>افزودن</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
 
           {/* Coupon & Summary Column */}
@@ -1196,6 +1501,85 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   <span>پاک کردن سبد</span>
                 </button>
               </div>
+
+              {onSaveCartAsList && (
+                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <button
+                    type="button"
+                    data-testid="save-cart-list-toggle"
+                    onClick={() => {
+                      setSaveListOpen((prev) => !prev);
+                      setSaveListFeedback(null);
+                    }}
+                    className="w-full h-10 rounded-xl bg-[#F4F9F5] border border-[#D4EAD9] text-[#0F7B33] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#EBF7EE] transition"
+                  >
+                    <BookmarkPlus className="w-4 h-4" />
+                    <span>ذخیره این سبد برای خریدهای بعدی</span>
+                  </button>
+
+                  {saveListOpen && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const res = onSaveCartAsList(saveListName);
+                        if (res.ok) {
+                          setSaveListFeedback({
+                            ok: true,
+                            text: res.message || 'سبد خرید در لیست‌های شما ذخیره شد.',
+                          });
+                          setSaveListName('');
+                          setSaveListOpen(false);
+                        } else {
+                          setSaveListFeedback({
+                            ok: false,
+                            text: res.message || 'ذخیره سبد ناموفق بود.',
+                          });
+                        }
+                      }}
+                      className="space-y-2 rounded-2xl bg-[#FAFDFB] border border-[#CBE5D2] p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {['خرید هفتگی', 'اقلام صبحانه', 'مایحتاج منزل'].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setSaveListName(preset)}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 hover:border-[#0F7B33] hover:text-[#0F7B33]"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={saveListName}
+                          onChange={(e) => setSaveListName(e.target.value)}
+                          placeholder="نام لیست (مثلاً خرید هفتگی)"
+                          className="flex-1 h-9 rounded-xl bg-white border border-slate-200 px-3 text-xs focus:outline-none focus:border-[#0F7B33]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 h-9 rounded-xl bg-[#0F7B33] text-white text-xs font-bold shrink-0"
+                        >
+                          ذخیره
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {saveListFeedback && (
+                    <p
+                      role="status"
+                      className={`text-xs font-semibold ${
+                        saveListFeedback.ok ? 'text-[#0F7B33]' : 'text-rose-600'
+                      }`}
+                    >
+                      {saveListFeedback.text}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1439,7 +1823,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </div>
             </div>
 
-            {/* Order Note */}
+            {/* Order Note with 1-Tap Courier Presets */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
               <label
                 htmlFor="checkout-note"
@@ -1456,6 +1840,21 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 placeholder="مثلاً: زنگ بزنید، درب ساختمان قفل است..."
                 className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
               />
+              <div
+                data-testid="checkout-note-presets"
+                className="flex flex-wrap items-center gap-1.5 pt-0.5"
+              >
+                {ORDER_NOTE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setOrderNote((prev) => appendQuickOrderNote(prev, preset))}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F4F9F5] border border-[#D4EAD9] text-[11px] font-semibold text-[#114222] hover:bg-[#E9F5EC] hover:border-[#0F7B33]/50 transition"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

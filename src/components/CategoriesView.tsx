@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ArrowRight, ChevronLeft, Mic, Search } from 'lucide-react';
+import { ArrowRight, ChevronLeft, Mic, Search, X } from 'lucide-react';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
   FREE_SHIPPING_THRESHOLD,
@@ -37,6 +38,12 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [showExpressModal, setShowExpressModal] = useState(false);
+
+  const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
+    useVoiceSearch((spokenText) => {
+      setQuery(spokenText);
+      onOpenSearch(spokenText);
+    });
 
   const filtered = query.trim()
     ? categories.filter((c) => c.name.includes(query.trim()))
@@ -92,10 +99,56 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
         >
           <Search className="w-5 h-5" />
         </button>
-        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#0F7B33]">
+        <button
+          type="button"
+          onClick={() => (isListening ? stopListening() : startListening())}
+          aria-label={isListening ? 'توقف جستجوی صوتی' : 'جستجوی صوتی'}
+          aria-pressed={isListening}
+          className={`absolute left-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center transition ${
+            isListening
+              ? 'bg-[#0F7B33] text-white animate-pulse'
+              : 'text-[#0F7B33] hover:bg-[#EFF7F1]'
+          }`}
+        >
           <Mic className="w-5 h-5" />
-        </span>
+        </button>
       </form>
+
+      {isListening && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#EBF7EE] border border-[#CBE5D2] px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-bold text-[#0F7B33]"
+        >
+          <div className="flex items-center gap-2">
+            <Mic className="w-4 h-4 animate-pulse shrink-0" />
+            <span>در حال شنیدن صدای شما...</span>
+          </div>
+          <button
+            type="button"
+            onClick={stopListening}
+            className="text-[11px] px-2.5 py-0.5 rounded-lg bg-white border border-[#CBE5D2]"
+          >
+            توقف
+          </button>
+        </div>
+      )}
+
+      {voiceError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-800"
+        >
+          <span>{voiceError}</span>
+          <button
+            type="button"
+            onClick={clearVoiceError}
+            aria-label="بستن پیام خطای صوتی"
+            className="text-amber-600 hover:text-amber-900 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* 3-Column Mobile / 4-Column Desktop Grid */}
       <div className="grid grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">

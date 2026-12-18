@@ -72,6 +72,7 @@ interface ProfileViewProps {
   onOpenProduct: (product: AppProduct) => void;
   onToggleFavorite: (productId: number) => void;
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
+  onBulkAddFavoritesToCart?: (productsToAdd: AppProduct[]) => void;
   onAddAddress?: (addr: DeliveryAddress) => void;
   onUpdateAddress?: (addr: DeliveryAddress) => void;
   onDeleteAddress?: (addressId: string) => void;
@@ -149,6 +150,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenProduct,
   onToggleFavorite,
   onUpdateCartQty,
+  onBulkAddFavoritesToCart,
   onAddAddress,
   onUpdateAddress,
   onDeleteAddress,
@@ -1055,6 +1057,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onOpenProduct={onOpenProduct}
         onToggleFavorite={onToggleFavorite}
         onUpdateCartQty={onUpdateCartQty}
+        onBulkAddToCart={onBulkAddFavoritesToCart}
       />
 
       <SupportFaqModal

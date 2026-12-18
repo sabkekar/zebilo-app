@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.2.4
+ * Version: 2.2.7
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -45,7 +45,7 @@ function zabilo_default_settings() {
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
     'auto_assign_single_courier' => false,
-    'app_latest_version'       => '2.9.2',
+    'app_latest_version'       => '2.9.5',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
@@ -2337,7 +2337,7 @@ function zabilo_build_product_review_summary(array $reviews, $product = null) {
 function zabilo_build_app_update_payload($s) {
   $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.2')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.5')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
@@ -4933,7 +4933,7 @@ function zabilo_render_admin_page() {
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.2')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.5')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
@@ -4956,7 +4956,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۴):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۷):</strong>
       کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -5016,7 +5016,10 @@ function zabilo_render_admin_page() {
           </tr>
           <tr>
             <th>شماره تماس پشتیبانی</th>
-            <td><input type="text" dir="ltr" class="regular-text" name="support_phone" value="<?php echo esc_attr($s['support_phone']); ?>" /></td>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="support_phone" value="<?php echo esc_attr($s['support_phone']); ?>" placeholder="02188001234" />
+              <p class="description">این شماره برای تماس مستقیم در بخش پشتیبانی و کارت سفارش‌های لغو شده اپلیکیشن نمایش داده می‌شود.</p>
+            </td>
           </tr>
         </table>
         <div id="zabilo-banners-wrap">
@@ -5145,8 +5148,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.2'); ?>" placeholder="2.9.2" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.2</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.5'); ?>" placeholder="2.9.5" />
+              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.5</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
             </td>
           </tr>
           <tr>

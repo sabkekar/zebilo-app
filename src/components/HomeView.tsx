@@ -1,12 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Clock,
   Heart,
   Mic,
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShoppingBasket,
   Star,
@@ -14,11 +16,14 @@ import {
 } from 'lucide-react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
+  buildReorderCartPlan,
   formatToman,
   productMatchesCategory,
   resolveBannerAction,
+  searchCatalogProducts,
   toPersianDigits,
   type AppCategory,
+  type AppOrder,
   type AppProduct,
   type AppPromoBanner,
 } from '../lib/storeLogic';
@@ -50,6 +55,12 @@ interface HomeViewProps {
   onOpenNotifications: () => void;
   unreadNotificationsCount?: number;
   onOpenBanner?: (banner: AppPromoBanner) => void;
+  lastOrder?: AppOrder;
+  onReorderOrder?: (order: AppOrder) => { ok: boolean; message?: string };
+  recentSearches?: string[];
+  onRecordRecentSearch?: (query: string) => void;
+  onRemoveRecentSearch?: (query: string) => void;
+  onClearRecentSearches?: () => void;
 }
 
 const FALLBACK_BANNER: AppPromoBanner = {
@@ -83,13 +94,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenNotifications,
   unreadNotificationsCount = 0,
   onOpenBanner,
+  lastOrder,
+  onReorderOrder,
+  recentSearches = [],
+  onRecordRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
   const [slideIdx, setSlideIdx] = useState(0);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isDraggingBanner, setIsDraggingBanner] = useState(false);
   const [failedBannerImgs, setFailedBannerImgs] = useState<Record<string, boolean>>({});
+  const searchContainerRef = useRef<HTMLFormElement | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const dragOffsetXRef = useRef(0);
@@ -99,6 +118,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
     useVoiceSearch((spokenText) => {
       setSearchInput(spokenText);
+      onRecordRecentSearch?.(spokenText);
+      setSearchFocused(false);
       onOpenSearch(spokenText);
     });
 
@@ -118,6 +139,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
   const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
+  const lastOrderPlan =
+    lastOrder && onReorderOrder ? buildReorderCartPlan(lastOrder, products) : null;
+  const canRepeatLastOrder = Boolean(lastOrder && lastOrderPlan && lastOrderPlan.addableItems.length > 0);
   const safeSlideIdx = ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length;
   const currentSlide = activeBanners[safeSlideIdx];
 
@@ -210,9 +234,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
+  const instantMatches = useMemo(
+    () => searchCatalogProducts(products, searchInput, { limit: 6 }),
+    [products, searchInput]
+  );
+
+  const cleanSearchTrimmed = searchInput.trim();
+  const showInstantMatches = searchFocused && cleanSearchTrimmed.length >= 2;
+  const showRecentDropdown =
+    searchFocused && cleanSearchTrimmed.length === 0 && recentSearches.length > 0;
+  const isSearchDropdownOpen = showInstantMatches || showRecentDropdown;
+
+  useEffect(() => {
+    if (!isSearchDropdownOpen) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(ev.target as Node)
+      ) {
+        setSearchFocused(false);
+      }
+    };
+    const handleCloseOverlay = (ev: Event) => {
+      ev.preventDefault();
+      setSearchFocused(false);
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('zabilo-close-overlay', handleCloseOverlay);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('zabilo-close-overlay', handleCloseOverlay);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSearchDropdownOpen]);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onOpenSearch(searchInput.trim());
+    const clean = searchInput.trim();
+    if (clean.length >= 2) {
+      onRecordRecentSearch?.(clean);
+    }
+    setSearchFocused(false);
+    onOpenSearch(clean);
   };
 
   return (
@@ -265,8 +334,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </header>
 
-        {/* Search Bar */}
-        <form onSubmit={handleSearchSubmit} className="relative">
+        {/* Search Bar + Instant Live Dropdown */}
+        <form ref={searchContainerRef} onSubmit={handleSearchSubmit} className="relative">
           <label htmlFor="home-search-input" className="sr-only">
             جستجوی محصول
           </label>
@@ -274,9 +343,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
             id="home-search-input"
             type="text"
             value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            onFocus={() => setSearchFocused(true)}
+            onChange={(e) => {
+              setSearchInput(e.target.value);
+              if (!searchFocused) setSearchFocused(true);
+            }}
             placeholder="دنبال چه محصولی هستید؟"
-            className="w-full h-11 rounded-2xl bg-white border border-slate-200/90 shadow-xs pr-12 pl-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33]"
+            className={`w-full h-11 rounded-2xl bg-white border border-slate-200/90 shadow-xs pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33] ${
+              searchInput ? 'pl-20' : 'pl-12'
+            }`}
           />
           <button
             type="submit"
@@ -285,19 +360,226 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             <Search className="w-5 h-5" />
           </button>
-          <button
-            type="button"
-            onClick={() => (isListening ? stopListening() : startListening())}
-            aria-label={isListening ? 'توقف جستجوی صوتی' : 'جستجوی صوتی'}
-            aria-pressed={isListening}
-            className={`absolute left-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center transition ${
-              isListening
-                ? 'bg-[#0F7B33] text-white animate-pulse'
-                : 'text-[#0F7B33] hover:bg-[#EFF7F1]'
-            }`}
-          >
-            <Mic className="w-5 h-5" />
-          </button>
+          <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setSearchFocused(true);
+                }}
+                aria-label="پاک کردن متن جستجو"
+                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => (isListening ? stopListening() : startListening())}
+              aria-label={isListening ? 'توقف جستجوی صوتی' : 'جستجوی صوتی'}
+              aria-pressed={isListening}
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition ${
+                isListening
+                  ? 'bg-[#0F7B33] text-white animate-pulse'
+                  : 'text-[#0F7B33] hover:bg-[#EFF7F1]'
+              }`}
+            >
+              <Mic className="w-5 h-5" />
+            </button>
+          </div>
+
+          {showInstantMatches && (
+            <div
+              role="region"
+              aria-label="نتایج سریع جستجو"
+              data-testid="home-instant-search-dropdown"
+              className="absolute top-full left-0 right-0 mt-1.5 z-40 rounded-2xl bg-white border border-[#D4EAD9] shadow-xl shadow-emerald-950/10 max-h-[60vh] overflow-y-auto divide-y divide-slate-100"
+            >
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[#F8FCF9]">
+                <span className="text-xs font-bold text-[#0F7B33] tabular-nums">
+                  {toPersianDigits(instantMatches.length)} نتیجه فوری
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRecordRecentSearch?.(cleanSearchTrimmed);
+                    setSearchFocused(false);
+                    onOpenSearch(cleanSearchTrimmed);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#0F7B33] hover:underline"
+                >
+                  <span>مشاهده همه نتایج</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {instantMatches.length === 0 ? (
+                <div className="p-4 text-center space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-600">
+                    محصولی با عبارت «{cleanSearchTrimmed}» پیدا نشد.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRecordRecentSearch?.(cleanSearchTrimmed);
+                      setSearchFocused(false);
+                      onOpenSearch(cleanSearchTrimmed);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold hover:bg-[#E1F1E5]"
+                  >
+                    جستجوی پیشرفته یا درخواست محصول
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {instantMatches.map((item) => {
+                    const itemQty = cartQuantities[item.id] || 0;
+                    return (
+                      <div
+                        key={item.id}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[#FAFDFB] transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRecordRecentSearch?.(cleanSearchTrimmed);
+                            setSearchFocused(false);
+                            onOpenProduct(item);
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-right"
+                        >
+                          <div className="w-11 h-11 rounded-xl bg-[#FAFDFB] border border-slate-100 shrink-0 overflow-hidden flex items-center justify-center">
+                            <ProductVisual
+                              image={item.image}
+                              visualKey={item.visualKey}
+                              name={item.name}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                              {item.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] tabular-nums">
+                              {item.inStock ? (
+                                <span className="font-extrabold text-[#0F7B33]">
+                                  {formatToman(item.price)}
+                                </span>
+                              ) : (
+                                <span className="font-bold text-rose-600">ناموجود</span>
+                              )}
+                              {item.categoryName && (
+                                <>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="text-slate-500 truncate">{item.categoryName}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+
+                        {itemQty === 0 ? (
+                          <button
+                            type="button"
+                            disabled={!item.inStock}
+                            onClick={() => {
+                              if (!item.inStock) return;
+                              onRecordRecentSearch?.(cleanSearchTrimmed);
+                              onUpdateCartQty(item, 1);
+                            }}
+                            className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed shrink-0 transition"
+                          >
+                            {item.inStock && <Plus className="w-3.5 h-3.5" />}
+                            <span>{item.inStock ? 'افزودن' : 'ناموجود'}</span>
+                          </button>
+                        ) : (
+                          <div className="h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={!item.inStock}
+                              onClick={() => onUpdateCartQty(item, 1)}
+                              aria-label={`افزایش ${item.name}`}
+                              className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                            <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[16px] text-center">
+                              {toPersianDigits(itemQty)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateCartQty(item, -1)}
+                              aria-label={`کاهش ${item.name}`}
+                              className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {showRecentDropdown && (
+            <div
+              role="region"
+              aria-label="جستجوهای اخیر"
+              data-testid="home-recent-searches-dropdown"
+              className="absolute top-full left-0 right-0 mt-1.5 z-40 rounded-2xl bg-white border border-[#D4EAD9] shadow-xl shadow-emerald-950/10 p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Clock className="w-3.5 h-3.5 text-[#0F7B33]" />
+                  <span>جستجوهای اخیر</span>
+                </span>
+                {onClearRecentSearches && (
+                  <button
+                    type="button"
+                    onClick={onClearRecentSearches}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-rose-600"
+                  >
+                    پاک کردن همه
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {recentSearches.map((term) => (
+                  <div
+                    key={term}
+                    className="inline-flex items-center rounded-xl bg-[#F6FAF7] border border-[#D4EAD9] text-xs font-medium text-slate-800 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput(term);
+                        onRecordRecentSearch?.(term);
+                        setSearchFocused(false);
+                        onOpenSearch(term);
+                      }}
+                      className="px-2.5 py-1.5 hover:text-[#0F7B33]"
+                    >
+                      {term}
+                    </button>
+                    {onRemoveRecentSearch && (
+                      <button
+                        type="button"
+                        aria-label={`حذف جستجوی ${term}`}
+                        onClick={() => onRemoveRecentSearch(term)}
+                        className="pl-2 pr-1 py-1.5 text-slate-400 hover:text-rose-600"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </form>
 
         {isListening && (
@@ -520,6 +802,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* One-Tap Repeat Last Order Shortcut */}
+      {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (
+        <section
+          aria-label="تکرار سریع آخرین سفارش"
+          className="rounded-3xl bg-white border border-[#D4EAD9] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center -space-x-2 space-x-reverse shrink-0">
+              {lastOrderPlan.addableItems.slice(0, 3).map(({ product }) => (
+                <div
+                  key={product.id}
+                  className="w-11 h-11 rounded-xl bg-[#FAFDFB] border border-[#D4EAD9] overflow-hidden flex items-center justify-center"
+                >
+                  <ProductVisual
+                    image={product.image}
+                    visualKey={product.visualKey}
+                    name={product.name}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                تکرار آخرین سفارش (#{toPersianDigits(lastOrder.orderNumber)})
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                {toPersianDigits(lastOrderPlan.addedUnits)} قلم کالای موجود آماده افزودن به سبد
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onReorderOrder(lastOrder)}
+            className="h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>خرید مجدد یکجا</span>
+          </button>
+        </section>
+      )}
 
       {/* Recommended / Filtered Products Section */}
       <section className="space-y-3">

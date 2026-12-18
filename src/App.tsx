@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  BellRing,
+  ChevronLeft,
   ClipboardList,
   Home,
   LayoutGrid,
+  Plus,
   Search,
   User,
   WifiOff,
@@ -48,16 +51,28 @@ import {
   APP_VERSION,
   applyCartQuantityDelta,
   applyCartQuantitySet,
+  buildReorderCartPlan,
+  buildSavedListCartPlan,
   calculateCartSummary,
+  createSavedShoppingList,
+  deleteSavedShoppingList,
   evaluateAppUpdate,
+  findNewlyRestockedWatchedProducts,
+  formatToman,
   mergeCatalogProducts,
   normalizeIranPhone,
+  parseRecentSearchList,
+  parseRestockWatchIds,
+  parseSavedShoppingLists,
   popNavigationStack,
   pushNavigationStack,
+  recordRecentSearchQuery,
+  removeRecentSearchQuery,
   resolveBannerAction,
   resolvePushDestination,
   sanitizeSafeUpdateUrl,
   shouldTriggerHorizontalSwipeBack,
+  toggleRestockWatchId,
   toPersianDigits,
   type ActiveAppRoute,
   type AppCategory,
@@ -71,6 +86,7 @@ import {
   type OrderStatus,
   type PushNotificationData,
   type PushNotificationItem,
+  type SavedShoppingList,
   type ZabiloRemoteConfig,
 } from './lib/storeLogic';
 import {
@@ -214,6 +230,35 @@ export default function App() {
     }
     return [];
   });
+  const [reorderBannerMessage, setReorderBannerMessage] = useState<string | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    if (typeof window !== 'undefined') {
+      return parseRecentSearchList(
+        window.localStorage.getItem('zabilo_recent_searches_v1'),
+        8
+      );
+    }
+    return [];
+  });
+  const [savedLists, setSavedLists] = useState<SavedShoppingList[]>(() => {
+    if (typeof window !== 'undefined') {
+      return parseSavedShoppingLists(
+        window.localStorage.getItem('zabilo_saved_lists_v1'),
+        12
+      );
+    }
+    return [];
+  });
+  const [restockWatchIds, setRestockWatchIds] = useState<number[]>(() => {
+    if (typeof window !== 'undefined') {
+      return parseRestockWatchIds(
+        window.localStorage.getItem('zabilo_restock_watch_v1'),
+        40
+      );
+    }
+    return [];
+  });
+  const [restockBannerProducts, setRestockBannerProducts] = useState<AppProduct[]>([]);
 
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [pushNotifications, setPushNotifications] = useState<PushNotificationItem[]>(() =>
@@ -252,6 +297,11 @@ export default function App() {
   const isCheckingSessionRef = useRef<boolean>(isCheckingSession);
   const isSyncingRef = useRef<boolean>(isSyncing);
   const lastRootBackAtRef = useRef<number>(0);
+  const restockWatchIdsRef = useRef<number[]>(restockWatchIds);
+
+  useEffect(() => {
+    restockWatchIdsRef.current = restockWatchIds;
+  }, [restockWatchIds]);
 
   useEffect(() => {
     productsRef.current = products;
@@ -335,6 +385,36 @@ export default function App() {
       );
       setCategories(Array.isArray(catData.categories) ? catData.categories : []);
       setCatalogSource(catData.source);
+
+      const restocked = findNewlyRestockedWatchedProducts(
+        restockWatchIdsRef.current,
+        syncedProds
+      );
+      if (restocked.length > 0) {
+        const notifiedIds = new Set<number>();
+        for (const rp of restocked) {
+          notifiedIds.add(rp.id);
+          if (typeof rp.wpProductId === 'number') {
+            notifiedIds.add(rp.wpProductId);
+          }
+        }
+        setRestockWatchIds((prev) => {
+          const next = prev.filter((id) => !notifiedIds.has(id));
+          restockWatchIdsRef.current = next;
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.setItem('zabilo_restock_watch_v1', JSON.stringify(next));
+            } catch {
+              // Ignore quota error
+            }
+          }
+          return next;
+        });
+        setRestockBannerProducts((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...restocked.filter((p) => !seen.has(p.id))].slice(0, 4);
+        });
+      }
 
       if (Array.isArray(loadedOrders)) {
         setOrders(loadedOrders);
@@ -719,6 +799,138 @@ export default function App() {
     setCartItems((prev) => applyCartQuantitySet(prev, product, qty));
   };
 
+  const lastEligibleOrder = useMemo(
+    () => orders.find((o) => o.status !== 'cancelled' && Array.isArray(o.items) && o.items.length > 0),
+    [orders]
+  );
+
+  const handleReorderOrder = (order: AppOrder): { ok: boolean; message?: string } => {
+    const plan = buildReorderCartPlan(order, products);
+    if (plan.addableItems.length === 0) {
+      return {
+        ok: false,
+        message: 'متأسفانه کالاهای این سفارش در حال حاضر ناموجود هستند.',
+      };
+    }
+
+    setCartItems((prev) => {
+      let next = prev;
+      for (const entry of plan.addableItems) {
+        next = applyCartQuantityDelta(next, entry.product, entry.quantity);
+      }
+      return next;
+    });
+
+    if (plan.unavailableNames.length > 0) {
+      setReorderBannerMessage(
+        `${toPersianDigits(plan.addedUnits)} قلم از سفارش #${toPersianDigits(order.orderNumber)} به سبد اضافه شد (${toPersianDigits(plan.unavailableNames.length)} مورد به دلیل ناموجودی اضافه نشد).`
+      );
+    } else {
+      setReorderBannerMessage(
+        `همه کالاهای موجود سفارش #${toPersianDigits(order.orderNumber)} (${toPersianDigits(plan.addedUnits)} قلم) به سبد خرید اضافه شد.`
+      );
+    }
+
+    navigateTo('cart');
+    return { ok: true };
+  };
+
+  const handleSaveCartAsList = (rawName: string): { ok: boolean; message?: string } => {
+    const res = createSavedShoppingList(savedLists, rawName, cartItems, 12);
+    if (!res.ok) {
+      return { ok: false, message: res.message };
+    }
+    setSavedLists(res.lists);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('zabilo_saved_lists_v1', JSON.stringify(res.lists));
+      } catch {
+        // Ignore quota error
+      }
+    }
+    return {
+      ok: true,
+      message: `لیست «${res.created.name}» ذخیره شد و از خرید سریع در دسترس است.`,
+    };
+  };
+
+  const handleApplySavedList = (
+    list: SavedShoppingList
+  ): { ok: boolean; message?: string } => {
+    const plan = buildSavedListCartPlan(list, products);
+    if (plan.addableItems.length === 0) {
+      return {
+        ok: false,
+        message: 'متأسفانه کالاهای موجود این لیست ذخیره در حال حاضر ناموجود هستند.',
+      };
+    }
+
+    setCartItems((prev) => {
+      let next = prev;
+      for (const entry of plan.addableItems) {
+        next = applyCartQuantityDelta(next, entry.product, entry.quantity);
+      }
+      return next;
+    });
+
+    if (plan.unavailableNames.length > 0) {
+      setReorderBannerMessage(
+        `${toPersianDigits(plan.addedUnits)} قلم از لیست «${list.name}» به سبد اضافه شد (${toPersianDigits(plan.unavailableNames.length)} مورد به دلیل ناموجودی اضافه نشد).`
+      );
+    } else {
+      setReorderBannerMessage(
+        `همه کالاهای موجود لیست «${list.name}» (${toPersianDigits(plan.addedUnits)} قلم) به سبد خرید اضافه شد.`
+      );
+    }
+
+    navigateTo('cart');
+    return { ok: true };
+  };
+
+  const handleDeleteSavedList = (listId: string) => {
+    setSavedLists((prev) => {
+      const next = deleteSavedShoppingList(prev, listId);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('zabilo_saved_lists_v1', JSON.stringify(next));
+        } catch {
+          // Ignore quota error
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleBulkAddFavoritesToCart = (productsToAdd: AppProduct[]) => {
+    if (!Array.isArray(productsToAdd) || productsToAdd.length === 0) return;
+    setCartItems((prev) => {
+      let next = prev;
+      for (const prod of productsToAdd) {
+        next = applyCartQuantityDelta(next, prod, 1);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleRestockWatch = (product: AppProduct) => {
+    if (!product || product.inStock) return;
+    setRestockWatchIds((prev) => {
+      const res = toggleRestockWatchId(prev, product.id, 40);
+      const next = res.watching
+        ? res.nextIds
+        : res.nextIds.filter((id) => id !== product.wpProductId);
+      restockWatchIdsRef.current = next;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('zabilo_restock_watch_v1', JSON.stringify(next));
+        } catch {
+          // Ignore quota error
+        }
+      }
+      return next;
+    });
+  };
+
   const handleToggleFavorite = (productId: number) => {
     setFavoriteIds((prev) => {
       const next = new Set(prev);
@@ -730,6 +942,33 @@ export default function App() {
       return next;
     });
   };
+
+  const handleRecordRecentSearch = useCallback((rawQuery: string) => {
+    setRecentSearches((prev) => {
+      const next = recordRecentSearchQuery(prev, rawQuery, 8);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('zabilo_recent_searches_v1', JSON.stringify(next));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRemoveRecentSearch = useCallback((target: string) => {
+    setRecentSearches((prev) => {
+      const next = removeRecentSearchQuery(prev, target);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('zabilo_recent_searches_v1', JSON.stringify(next));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearRecentSearches = useCallback(() => {
+    setRecentSearches([]);
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem('zabilo_recent_searches_v1');
+    }
+  }, []);
 
   const navigateTo = pushRoute;
 
@@ -928,6 +1167,33 @@ export default function App() {
           loadedFilterKeysRef.current.add(cacheKey);
           if (res.products.length > 0) {
             setProducts((prev) => mergeCatalogProducts(prev, res.products));
+            const restocked = findNewlyRestockedWatchedProducts(
+              restockWatchIdsRef.current,
+              res.products
+            );
+            if (restocked.length > 0) {
+              const notifiedIds = new Set<number>();
+              for (const rp of restocked) {
+                notifiedIds.add(rp.id);
+                if (typeof rp.wpProductId === 'number') notifiedIds.add(rp.wpProductId);
+              }
+              setRestockWatchIds((prev) => {
+                const next = prev.filter((id) => !notifiedIds.has(id));
+                restockWatchIdsRef.current = next;
+                if (typeof window !== 'undefined') {
+                  try {
+                    window.localStorage.setItem('zabilo_restock_watch_v1', JSON.stringify(next));
+                  } catch {
+                    // Ignore quota error
+                  }
+                }
+                return next;
+              });
+              setRestockBannerProducts((prev) => {
+                const seen = new Set(prev.map((p) => p.id));
+                return [...prev, ...restocked.filter((p) => !seen.has(p.id))].slice(0, 4);
+              });
+            }
           }
         }
       } finally {
@@ -1327,12 +1593,76 @@ export default function App() {
 
       {/* Main Responsive Viewport Container */}
       <main
-        className={`max-w-6xl mx-auto px-4 sm:px-6 pb-24 md:pb-10 ${
+        className={`max-w-6xl mx-auto px-4 sm:px-6 pb-32 md:pb-24 ${
           route === 'home'
             ? 'pt-0 md:pt-3'
             : 'pt-[calc(var(--zabilo-safe-top)+10px)] md:pt-4'
         }`}
       >
+        {restockBannerProducts.length > 0 && (
+          <div
+            data-testid="restock-alert-banner"
+            role="status"
+            className="mb-3 rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[#0F7B33] text-white flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#114222] truncate">
+                  {restockBannerProducts.length === 1
+                    ? `خبر خوب! «${restockBannerProducts[0].name}» دوباره موجود شد`
+                    : `خبر خوب! ${toPersianDigits(restockBannerProducts.length)} کالای منتظر موجود شدند`}
+                </p>
+                <p className="text-[11px] text-slate-600 tabular-nums truncate">
+                  {restockBannerProducts.length === 1
+                    ? formatToman(restockBannerProducts[0].price)
+                    : restockBannerProducts.map((p) => p.name).join(' · ')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {restockBannerProducts[0] && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = restockBannerProducts[0];
+                      handleUpdateCartQty(target, 1);
+                      setRestockBannerProducts((prev) => prev.filter((p) => p.id !== target.id));
+                    }}
+                    className="h-8 px-3 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>افزودن به سبد</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = restockBannerProducts[0];
+                      setRestockBannerProducts((prev) => prev.filter((p) => p.id !== target.id));
+                      handleOpenProduct(target);
+                    }}
+                    className="h-8 px-2.5 rounded-xl bg-white border border-[#CBE5D2] text-[#0F7B33] text-xs font-bold hover:bg-[#E7F5EB] transition"
+                  >
+                    مشاهده
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                aria-label="بستن اعلان موجود شدن کالا"
+                onClick={() => setRestockBannerProducts([])}
+                className="w-8 h-8 rounded-xl bg-white/80 text-slate-500 flex items-center justify-center hover:text-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {route === 'home' && (
           <HomeView
             userName={userName}
@@ -1358,6 +1688,12 @@ export default function App() {
             }}
             unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
             onOpenBanner={handleOpenBanner}
+            lastOrder={lastEligibleOrder}
+            onReorderOrder={handleReorderOrder}
+            recentSearches={recentSearches}
+            onRecordRecentSearch={handleRecordRecentSearch}
+            onRemoveRecentSearch={handleRemoveRecentSearch}
+            onClearRecentSearches={handleClearRecentSearches}
           />
         )}
 
@@ -1397,19 +1733,32 @@ export default function App() {
             onUpdateCartQty={handleUpdateCartQty}
             onToggleFavorite={handleToggleFavorite}
             onOpenCart={() => navigateTo('cart')}
+            recentSearches={recentSearches}
+            onRecordRecentSearch={handleRecordRecentSearch}
+            onRemoveRecentSearch={handleRemoveRecentSearch}
+            onClearRecentSearches={handleClearRecentSearches}
           />
         )}
 
         {route === 'product-detail' && selectedProduct && (
           <ProductDetailView
             product={selectedProduct}
+            allProducts={products}
+            cartQuantities={cartQuantities}
             cartQty={cartQuantities[selectedProduct.id] || 0}
             cartSubtotal={cartSummary.subtotal}
             cartUnits={cartSummary.totalUnits}
             isFavorite={favoriteIds.has(selectedProduct.id)}
+            isWatchingRestock={
+              restockWatchIds.includes(selectedProduct.id) ||
+              (typeof selectedProduct.wpProductId === 'number' &&
+                restockWatchIds.includes(selectedProduct.wpProductId))
+            }
+            onToggleRestockWatch={handleToggleRestockWatch}
             onBack={() => {
               handleBackStep('ui');
             }}
+            onOpenProduct={handleOpenProduct}
             onUpdateCartQty={handleUpdateCartQty}
             onSetCartQty={handleSetCartQty}
             onToggleFavorite={handleToggleFavorite}
@@ -1429,6 +1778,8 @@ export default function App() {
         {route === 'quick-buy' && (
           <QuickBuyView
             products={products}
+            orders={orders}
+            savedLists={savedLists}
             cartQuantities={cartQuantities}
             cartSubtotal={cartSummary.subtotal}
             cartUnits={cartSummary.totalUnits}
@@ -1437,6 +1788,8 @@ export default function App() {
             }}
             onOpenProduct={handleOpenProduct}
             onUpdateCartQty={handleUpdateCartQty}
+            onApplySavedList={handleApplySavedList}
+            onDeleteSavedList={handleDeleteSavedList}
             onQuickCheckout={() => navigateTo('checkout')}
             onOpenCart={() => navigateTo('cart')}
           />
@@ -1446,6 +1799,9 @@ export default function App() {
           <CartCheckoutView
             key={route}
             items={cartItems}
+            products={products}
+            orders={orders}
+            savedLists={savedLists}
             addresses={addresses}
             remoteConfig={remoteConfig}
             appliedCoupon={appliedCoupon}
@@ -1453,6 +1809,8 @@ export default function App() {
             customerPhone={userPhone}
             walletBalance={walletBalance}
             initialStep={route === 'checkout' ? 'checkout' : 'cart'}
+            reorderBannerMessage={reorderBannerMessage}
+            onDismissReorderBanner={() => setReorderBannerMessage(null)}
             onBack={() => {
               handleBackStep('ui');
             }}
@@ -1460,6 +1818,8 @@ export default function App() {
               const found = cartItems.find((i) => i.product.id === productId);
               if (found) handleUpdateCartQty(found.product, delta);
             }}
+            onAddSuggestedProduct={(product) => handleUpdateCartQty(product, 1)}
+            onOpenProduct={handleOpenProduct}
             onRemoveItem={(productId) =>
               setCartItems((prev) =>
                 prev.filter((i) => i.product.id !== productId)
@@ -1468,12 +1828,17 @@ export default function App() {
             onClearCart={() => {
               setCartItems([]);
               setAppliedCoupon(null);
+              setReorderBannerMessage(null);
             }}
             onApplyCoupon={setAppliedCoupon}
             onAddAddress={handleAddAddress}
             onUpdateAddress={handleUpdateAddress}
+            onSaveCartAsList={handleSaveCartAsList}
+            onAddSavedListToCart={handleApplySavedList}
+            onRepeatOrder={handleReorderOrder}
             onOrderCreated={(order, newWalletBalance) => {
               setOrders((prev) => [order, ...prev]);
+              setReorderBannerMessage(null);
               if (typeof newWalletBalance === 'number') {
                 handleWalletBalanceSync(newWalletBalance);
               } else {
@@ -1507,11 +1872,14 @@ export default function App() {
             orders={orders}
             cartUnits={cartSummary.totalUnits}
             initialFilter={ordersFilter}
+            supportPhone={remoteConfig.supportPhone}
             onOpenCart={() => navigateTo('cart')}
+            onOpenSupport={() => navigateTo('profile')}
             onSyncOrderToWp={handleSyncOrderToWp}
             onPayPendingOrder={handlePayPendingOrder}
             onCheckOrderPaymentStatus={handleCheckOrderPaymentStatus}
             onCancelPendingOrder={handleCancelPendingOrder}
+            onReorderOrder={handleReorderOrder}
             onRefreshOrders={() => void loadCatalogAndOrders(true)}
           />
         )}
@@ -1551,6 +1919,7 @@ export default function App() {
             onOpenProduct={handleOpenProduct}
             onToggleFavorite={handleToggleFavorite}
             onUpdateCartQty={handleUpdateCartQty}
+            onBulkAddFavoritesToCart={handleBulkAddFavoritesToCart}
             onAddAddress={handleAddAddress}
             onUpdateAddress={handleUpdateAddress}
             onDeleteAddress={(addrId) => {
@@ -1638,44 +2007,60 @@ export default function App() {
         })}
       </nav>
 
-      {/* Mobile Floating Cart Bubble above Bottom Bar (left side, non-checkout views) */}
+      {/* Smart Live Floating Cart Summary Bar (mobile & desktop, non-checkout browse views) */}
       {cartSummary.totalUnits > 0 &&
         (route === 'home' ||
           route === 'categories' ||
           route === 'search' ||
           route === 'orders' ||
           route === 'profile') && (
-          <button
-            type="button"
-            data-testid="floating-cart-bubble"
-            onClick={() => navigateTo('cart')}
-            aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
-            className="md:hidden fixed bottom-[calc(4.85rem+var(--zabilo-safe-bottom))] left-4 z-30 w-14 h-14 rounded-full bg-[#1C7C33] text-white shadow-lg shadow-emerald-950/25 flex items-center justify-center hover:bg-[#0F7B33] active:scale-95 transition"
-          >
-            <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
-              <path
-                d="M11 15 C11 8.5, 25 8.5, 25 15"
-                fill="none"
-                stroke="#FFFFFF"
-                strokeWidth="2.8"
-                strokeLinecap="round"
-              />
-              <rect x="4" y="14" width="28" height="3.2" rx="1.6" fill="#FFFFFF" />
-              <path
-                d="M6.5 17.5 H29.5 L27 28.5 C26.6 30.2 25.2 31.2 23.5 31.2 H12.5 C10.8 31.2 9.4 30.2 9 28.5 L6.5 17.5 Z"
-                fill="#FFFFFF"
-              />
-              <path
-                d="M13 21 V27 M18 21 V27 M23 21 V27"
-                stroke="#1C7C33"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-            </svg>
-            <span className="absolute -top-1 -right-1 min-w-[24px] h-[24px] px-1 rounded-full bg-[#389E48] text-white text-xs font-extrabold flex items-center justify-center tabular-nums shadow-sm">
-              {toPersianDigits(cartSummary.totalUnits)}
-            </span>
-          </button>
+          <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] left-3 right-3 sm:left-6 sm:right-auto sm:min-w-[330px] sm:max-w-md md:bottom-5 z-30 pointer-events-none">
+            <button
+              type="button"
+              data-testid="floating-cart-bubble"
+              onClick={() => navigateTo('cart')}
+              aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
+              className="pointer-events-auto w-full px-3.5 py-2.5 rounded-2xl bg-[#0F7B33] text-white shadow-xl shadow-emerald-950/25 flex items-center justify-between gap-3 hover:bg-[#0A5F26] active:scale-[0.99] transition"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 36 36" className="w-5 h-5" aria-hidden="true">
+                    <path
+                      d="M11 15 C11 8.5, 25 8.5, 25 15"
+                      fill="none"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.8"
+                      strokeLinecap="round"
+                    />
+                    <rect x="4" y="14" width="28" height="3.2" rx="1.6" fill="#FFFFFF" />
+                    <path
+                      d="M6.5 17.5 H29.5 L27 28.5 C26.6 30.2 25.2 31.2 23.5 31.2 H12.5 C10.8 31.2 9.4 30.2 9 28.5 L6.5 17.5 Z"
+                      fill="#FFFFFF"
+                    />
+                  </svg>
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0F7B33] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
+                    {toPersianDigits(cartSummary.totalUnits)}
+                  </span>
+                </div>
+
+                <div className="text-right min-w-0">
+                  <p className="text-xs font-extrabold truncate tabular-nums">
+                    {toPersianDigits(cartSummary.totalUnits)} کالا · {formatToman(cartSummary.subtotal)}
+                  </p>
+                  <p className="text-[11px] text-emerald-100 truncate tabular-nums">
+                    {cartSummary.remainingForFreeShipping === 0
+                      ? 'ارسال رایگان فعال شد'
+                      : `${formatToman(cartSummary.remainingForFreeShipping)} تا ارسال رایگان`}
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shrink-0">
+                <span>مشاهده سبد</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          </div>
         )}
 
       {/* Double-Back Exit Toast */}

@@ -1950,8 +1950,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.2';
-export const APP_VERSION_CODE = 20902;
+export const APP_VERSION = '2.9.5';
+export const APP_VERSION_CODE = 20905;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';
@@ -2257,6 +2257,652 @@ export function mergeProductReviews(
     (a, b) => Date.parse(b.createdAtIso || '') - Date.parse(a.createdAtIso || '')
   );
 }
+
+export interface ReorderCartPlan {
+  addableItems: Array<{ product: AppProduct; quantity: number }>;
+  unavailableNames: string[];
+  addedUnits: number;
+}
+
+export function buildReorderCartPlan(
+  order: AppOrder | null | undefined,
+  products: AppProduct[]
+): ReorderCartPlan {
+  if (!order || !Array.isArray(order.items) || order.items.length === 0) {
+    return { addableItems: [], unavailableNames: [], addedUnits: 0 };
+  }
+
+  const byId = new Map<number, AppProduct>();
+  const byName = new Map<string, AppProduct>();
+  for (const p of products) {
+    byId.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      byId.set(p.wpProductId, p);
+    }
+    const normName = (p.name || '').trim().toLowerCase();
+    if (normName && !byName.has(normName)) {
+      byName.set(normName, p);
+    }
+  }
+
+  const mergedByProductId = new Map<number, { product: AppProduct; quantity: number }>();
+  const unavailableSet = new Set<string>();
+
+  for (const item of order.items) {
+    const cleanName = (item.name || '').trim();
+    const matched =
+      byId.get(item.productId) ||
+      (cleanName ? byName.get(cleanName.toLowerCase()) : undefined);
+
+    if (!matched || !matched.inStock || matched.price <= 0) {
+      if (cleanName) unavailableSet.add(cleanName);
+      continue;
+    }
+
+    const qty = Math.max(1, Math.min(99, Math.round(Number(item.quantity) || 1)));
+    const existing = mergedByProductId.get(matched.id);
+    if (existing) {
+      existing.quantity = Math.min(99, existing.quantity + qty);
+    } else {
+      mergedByProductId.set(matched.id, { product: matched, quantity: qty });
+    }
+  }
+
+  const addableItems = Array.from(mergedByProductId.values());
+  const addedUnits = addableItems.reduce((sum, entry) => sum + entry.quantity, 0);
+
+  return {
+    addableItems,
+    unavailableNames: Array.from(unavailableSet),
+    addedUnits,
+  };
+}
+
+export function deriveFrequentProductIdsFromOrders(
+  orders: AppOrder[],
+  products: AppProduct[],
+  limit = 8
+): number[] {
+  if (!Array.isArray(orders) || orders.length === 0 || products.length === 0) {
+    return [];
+  }
+
+  const byId = new Map<number, AppProduct>();
+  const byName = new Map<string, AppProduct>();
+  for (const p of products) {
+    byId.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      byId.set(p.wpProductId, p);
+    }
+    const norm = (p.name || '').trim().toLowerCase();
+    if (norm && !byName.has(norm)) {
+      byName.set(norm, p);
+    }
+  }
+
+  const scores = new Map<number, { product: AppProduct; score: number }>();
+  const nonCancelled = orders.filter((o) => o.status !== 'cancelled');
+
+  nonCancelled.forEach((order, idx) => {
+    const recencyWeight = Math.max(1, 10 - idx);
+    for (const item of order.items || []) {
+      const matched =
+        byId.get(item.productId) ||
+        ((item.name || '').trim() ? byName.get(item.name.trim().toLowerCase()) : undefined);
+      if (!matched) continue;
+      const qty = Math.max(1, Math.min(20, Math.round(Number(item.quantity) || 1)));
+      const itemScore = 10 + qty * 2 + recencyWeight + (matched.inStock ? 25 : 0);
+      const prev = scores.get(matched.id);
+      if (prev) {
+        prev.score += itemScore;
+      } else {
+        scores.set(matched.id, { product: matched, score: itemScore });
+      }
+    }
+  });
+
+  return Array.from(scores.values())
+    .sort((a, b) => {
+      if (a.product.inStock !== b.product.inStock) {
+        return a.product.inStock ? -1 : 1;
+      }
+      return b.score - a.score;
+    })
+    .slice(0, Math.max(1, limit))
+    .map((entry) => entry.product.id);
+}
+
+export function getCartComplementSuggestions(params: {
+  products: AppProduct[];
+  cartQuantities: Record<number, number>;
+  orders?: AppOrder[];
+  remainingForFreeShipping?: number;
+  limit?: number;
+}): AppProduct[] {
+  const {
+    products,
+    cartQuantities,
+    orders = [],
+    remainingForFreeShipping = 0,
+    limit = 6,
+  } = params;
+
+  const historyIds = new Set(deriveFrequentProductIdsFromOrders(orders, products, 20));
+  const cartCategoryIds = new Set<string>();
+  for (const p of products) {
+    if ((cartQuantities[p.id] || 0) > 0 && p.categoryId) {
+      cartCategoryIds.add(p.categoryId);
+    }
+  }
+
+  const candidates = products.filter(
+    (p) => p.inStock && p.price > 0 && !(cartQuantities[p.id] > 0)
+  );
+
+  return candidates
+    .map((p) => {
+      let score = 0;
+      if (historyIds.has(p.id)) score += 35;
+      if (p.discountPercent && p.discountPercent > 0) score += 12;
+      if (p.salesCount && p.salesCount > 0) score += Math.min(15, p.salesCount);
+      if (p.categoryId && !cartCategoryIds.has(p.categoryId)) {
+        // Slight diversity boost for forgotten grocery essentials outside current cart category
+        score += 4;
+      }
+      if (remainingForFreeShipping > 0) {
+        if (
+          p.price >= Math.floor(remainingForFreeShipping * 0.35) &&
+          p.price <= Math.ceil(remainingForFreeShipping * 1.65)
+        ) {
+          score += 32;
+        } else if (p.price <= remainingForFreeShipping * 2.5) {
+          score += 14;
+        }
+      }
+      return { product: p, score };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.product.price - b.product.price;
+    })
+    .slice(0, Math.max(1, limit))
+    .map((entry) => entry.product);
+}
+
+export function normalizeSearchText(raw: string | undefined | null): string {
+  return toEnglishDigits(String(raw || ''))
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/\u200c+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function productMatchesSearchQuery(product: AppProduct, rawQuery: string): boolean {
+  const q = normalizeSearchText(rawQuery);
+  if (!q) return true;
+
+  const fields = [
+    product.name,
+    product.subtitle,
+    product.categoryName,
+    product.specs?.brand,
+    ...(product.attributeSpecs || []).map((a) => `${a.name} ${a.value}`),
+  ];
+
+  return fields.some((field) => normalizeSearchText(field).includes(q));
+}
+
+export function searchCatalogProducts(
+  products: AppProduct[],
+  rawQuery: string,
+  options?: { inStockOnly?: boolean; limit?: number }
+): AppProduct[] {
+  const q = normalizeSearchText(rawQuery);
+  if (!q || !Array.isArray(products) || products.length === 0) return [];
+
+  const inStockOnly = Boolean(options?.inStockOnly);
+  const limit = options?.limit;
+
+  const scored: Array<{ product: AppProduct; score: number }> = [];
+  for (const p of products) {
+    if (inStockOnly && !p.inStock) continue;
+    if (!productMatchesSearchQuery(p, q)) continue;
+
+    const normName = normalizeSearchText(p.name);
+    let score = 0;
+    if (p.inStock) score += 100;
+    if (normName === q) score += 60;
+    else if (normName.startsWith(q)) score += 40;
+    else if (normName.includes(q)) score += 20;
+    if (p.discountPercent && p.discountPercent > 0) score += 5;
+    if (p.salesCount && p.salesCount > 0) score += Math.min(12, Math.floor(p.salesCount / 5));
+
+    scored.push({ product: p, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const list = scored.map((entry) => entry.product);
+  return typeof limit === 'number' && limit > 0 ? list.slice(0, limit) : list;
+}
+
+export function recordRecentSearchQuery(
+  existing: string[],
+  rawQuery: string,
+  limit = 8
+): string[] {
+  const clean = String(rawQuery || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 2 || clean.length > 60) return existing;
+  const normNew = normalizeSearchText(clean);
+  if (!normNew) return existing;
+
+  const filtered = (Array.isArray(existing) ? existing : []).filter(
+    (item) => normalizeSearchText(item) !== normNew
+  );
+  return [clean, ...filtered].slice(0, Math.max(1, limit));
+}
+
+export function removeRecentSearchQuery(existing: string[], target: string): string[] {
+  const normTarget = normalizeSearchText(target);
+  return (Array.isArray(existing) ? existing : []).filter(
+    (item) => normalizeSearchText(item) !== normTarget
+  );
+}
+
+export function parseRecentSearchList(rawJson: string | null | undefined, limit = 8): string[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry !== 'string') continue;
+      const clean = entry.replace(/\s+/g, ' ').trim();
+      if (clean.length < 2 || clean.length > 60) continue;
+      const norm = normalizeSearchText(clean);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(clean);
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function getRelatedInStockProducts(
+  product: AppProduct | null | undefined,
+  products: AppProduct[],
+  limit = 6
+): AppProduct[] {
+  if (!product || !Array.isArray(products) || products.length === 0) return [];
+
+  const targetCategory = {
+    id: product.categoryId,
+    name: product.categoryName,
+  };
+
+  const candidates = products.filter(
+    (p) => p.id !== product.id && p.inStock && p.price > 0
+  );
+  if (candidates.length === 0) return [];
+
+  const sameCategory: AppProduct[] = [];
+  const otherCategory: AppProduct[] = [];
+
+  for (const p of candidates) {
+    if (productMatchesCategory(p, targetCategory)) {
+      sameCategory.push(p);
+    } else {
+      otherCategory.push(p);
+    }
+  }
+
+  const rank = (list: AppProduct[]) =>
+    [...list].sort((a, b) => {
+      const aScore = (a.discountPercent || 0) * 2 + Math.min(20, a.salesCount || 0);
+      const bScore = (b.discountPercent || 0) * 2 + Math.min(20, b.salesCount || 0);
+      if (bScore !== aScore) return bScore - aScore;
+      return a.price - b.price;
+    });
+
+  const rankedSame = rank(sameCategory);
+  if (rankedSame.length >= limit) {
+    return rankedSame.slice(0, limit);
+  }
+  if (rankedSame.length > 0) {
+    return rankedSame;
+  }
+  return rank(otherCategory).slice(0, limit);
+}
+
+export interface CheckoutPreferences {
+  shippingMethod?: ShippingMethodId;
+  useWallet?: boolean;
+  preferredAddressId?: string;
+}
+
+export function parseCheckoutPreferences(
+  rawJson: string | null | undefined
+): CheckoutPreferences {
+  if (!rawJson) return {};
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: CheckoutPreferences = {};
+    if (
+      parsed.shippingMethod === 'express' ||
+      parsed.shippingMethod === 'standard' ||
+      parsed.shippingMethod === 'cold_chain'
+    ) {
+      out.shippingMethod = parsed.shippingMethod;
+    }
+    if (typeof parsed.useWallet === 'boolean') {
+      out.useWallet = parsed.useWallet;
+    }
+    if (typeof parsed.preferredAddressId === 'string' && parsed.preferredAddressId.trim()) {
+      out.preferredAddressId = parsed.preferredAddressId.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export const ORDER_NOTE_PRESETS = [
+  'لطفاً هنگام رسیدن تماس بگیرید',
+  'تحویل به نگهبانی / سرایدار',
+  'زنگ واحد را نزنید، پیام بدهید',
+  'تحویل درب منزل',
+] as const;
+
+export function appendQuickOrderNote(currentNote: string, preset: string): string {
+  const cleanPreset = String(preset || '').trim();
+  const cleanCurrent = String(currentNote || '').trim();
+  if (!cleanPreset) return cleanCurrent;
+  if (!cleanCurrent) return cleanPreset;
+
+  const segments = cleanCurrent
+    .split('·')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const normPreset = normalizeSearchText(cleanPreset);
+  if (segments.some((seg) => normalizeSearchText(seg) === normPreset)) {
+    return cleanCurrent;
+  }
+  return `${cleanCurrent} · ${cleanPreset}`;
+}
+
+export interface SavedShoppingListItem {
+  productId: number;
+  wpProductId?: number;
+  name: string;
+  quantity: number;
+  price?: number;
+}
+
+export interface SavedShoppingList {
+  id: string;
+  name: string;
+  createdAtIso: string;
+  items: SavedShoppingListItem[];
+}
+
+export function parseSavedShoppingLists(
+  rawJson: string | null | undefined,
+  limit = 12
+): SavedShoppingList[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedShoppingList[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+      if (!id || !name || !Array.isArray(obj.items)) continue;
+      const cleanItems: SavedShoppingListItem[] = [];
+      for (const rawItem of obj.items) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const it = rawItem as Record<string, unknown>;
+        const pid = Number(it.productId);
+        const itemName = typeof it.name === 'string' ? it.name.trim() : '';
+        const qty = Math.max(1, Math.min(99, Math.round(Number(it.quantity) || 1)));
+        if (!Number.isFinite(pid) || pid <= 0 || !itemName) continue;
+        cleanItems.push({
+          productId: pid,
+          ...(typeof it.wpProductId === 'number' && it.wpProductId > 0
+            ? { wpProductId: it.wpProductId }
+            : {}),
+          name: itemName,
+          quantity: qty,
+          ...(typeof it.price === 'number' && it.price > 0 ? { price: it.price } : {}),
+        });
+      }
+      if (cleanItems.length === 0) continue;
+      out.push({
+        id,
+        name: name.slice(0, 48),
+        createdAtIso:
+          typeof obj.createdAtIso === 'string' && obj.createdAtIso.trim()
+            ? obj.createdAtIso
+            : new Date().toISOString(),
+        items: cleanItems,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function createSavedShoppingList(
+  existing: SavedShoppingList[],
+  name: string,
+  cartItems: CartItem[],
+  limit = 12
+): { ok: true; lists: SavedShoppingList[]; created: SavedShoppingList } | { ok: false; message: string } {
+  const cleanName = String(name || '').replace(/\s+/g, ' ').trim();
+  if (cleanName.length < 2) {
+    return { ok: false, message: 'لطفاً یک نام حداقل ۲ حرفی برای سبد ذخیره وارد کنید.' };
+  }
+  const validItems = cartItems.filter((c) => c && c.quantity > 0 && c.product?.id);
+  if (validItems.length === 0) {
+    return { ok: false, message: 'سبد خرید برای ذخیره خالی است.' };
+  }
+
+  const created: SavedShoppingList = {
+    id: `list-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name: cleanName.slice(0, 48),
+    createdAtIso: new Date().toISOString(),
+    items: validItems.map((entry) => ({
+      productId: entry.product.id,
+      ...(typeof entry.product.wpProductId === 'number' && entry.product.wpProductId > 0
+        ? { wpProductId: entry.product.wpProductId }
+        : {}),
+      name: entry.product.name,
+      quantity: Math.max(1, Math.min(99, Math.round(entry.quantity))),
+      ...(entry.product.price > 0 ? { price: entry.product.price } : {}),
+    })),
+  };
+
+  const normNew = normalizeSearchText(cleanName);
+  const filtered = (Array.isArray(existing) ? existing : []).filter(
+    (entry) => normalizeSearchText(entry.name) !== normNew
+  );
+  return {
+    ok: true,
+    created,
+    lists: [created, ...filtered].slice(0, Math.max(1, limit)),
+  };
+}
+
+export function deleteSavedShoppingList(
+  existing: SavedShoppingList[],
+  listId: string
+): SavedShoppingList[] {
+  return (Array.isArray(existing) ? existing : []).filter((entry) => entry.id !== listId);
+}
+
+export function buildSavedListCartPlan(
+  list: SavedShoppingList | null | undefined,
+  products: AppProduct[]
+): ReorderCartPlan {
+  if (!list || !Array.isArray(list.items) || list.items.length === 0) {
+    return { addableItems: [], unavailableNames: [], addedUnits: 0 };
+  }
+
+  const byId = new Map<number, AppProduct>();
+  const byName = new Map<string, AppProduct>();
+  for (const p of products) {
+    byId.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      byId.set(p.wpProductId, p);
+    }
+    const normName = normalizeSearchText(p.name);
+    if (normName && !byName.has(normName)) {
+      byName.set(normName, p);
+    }
+  }
+
+  const merged = new Map<number, { product: AppProduct; quantity: number }>();
+  const unavailableSet = new Set<string>();
+
+  for (const item of list.items) {
+    const cleanName = (item.name || '').trim();
+    const matched =
+      byId.get(item.productId) ||
+      (item.wpProductId ? byId.get(item.wpProductId) : undefined) ||
+      (cleanName ? byName.get(normalizeSearchText(cleanName)) : undefined);
+
+    if (!matched || !matched.inStock || matched.price <= 0) {
+      if (cleanName) unavailableSet.add(cleanName);
+      continue;
+    }
+
+    const qty = Math.max(1, Math.min(99, Math.round(Number(item.quantity) || 1)));
+    const existing = merged.get(matched.id);
+    if (existing) {
+      existing.quantity = Math.min(99, existing.quantity + qty);
+    } else {
+      merged.set(matched.id, { product: matched, quantity: qty });
+    }
+  }
+
+  const addableItems = Array.from(merged.values());
+  const addedUnits = addableItems.reduce((sum, entry) => sum + entry.quantity, 0);
+
+  return {
+    addableItems,
+    unavailableNames: Array.from(unavailableSet),
+    addedUnits,
+  };
+}
+
+export interface FavoritesBulkAddPlan {
+  addableProducts: AppProduct[];
+  skippedOutOfStockNames: string[];
+  alreadyInCartCount: number;
+}
+
+export function buildFavoritesBulkAddPlan(
+  favoriteProducts: AppProduct[],
+  cartQuantities: Record<number, number>
+): FavoritesBulkAddPlan {
+  const addableProducts: AppProduct[] = [];
+  const skippedOutOfStockNames: string[] = [];
+  let alreadyInCartCount = 0;
+
+  for (const prod of favoriteProducts) {
+    if (!prod.inStock || prod.price <= 0) {
+      skippedOutOfStockNames.push(prod.name);
+      continue;
+    }
+    if ((cartQuantities[prod.id] || 0) > 0) {
+      alreadyInCartCount += 1;
+      continue;
+    }
+    addableProducts.push(prod);
+  }
+
+  return {
+    addableProducts,
+    skippedOutOfStockNames,
+    alreadyInCartCount,
+  };
+}
+
+export function parseRestockWatchIds(
+  rawJson: string | null | undefined,
+  limit = 40
+): number[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const val of parsed) {
+      const id = Number(val);
+      if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function toggleRestockWatchId(
+  existing: number[],
+  productId: number,
+  limit = 40
+): { nextIds: number[]; watching: boolean } {
+  const clean = Array.isArray(existing) ? existing.filter((id) => Number.isFinite(id) && id > 0) : [];
+  if (!Number.isFinite(productId) || productId <= 0) {
+    return { nextIds: clean, watching: false };
+  }
+  if (clean.includes(productId)) {
+    return { nextIds: clean.filter((id) => id !== productId), watching: false };
+  }
+  return {
+    nextIds: [productId, ...clean].slice(0, Math.max(1, limit)),
+    watching: true,
+  };
+}
+
+export function findNewlyRestockedWatchedProducts(
+  watchedIds: number[],
+  products: AppProduct[]
+): AppProduct[] {
+  if (!Array.isArray(watchedIds) || watchedIds.length === 0 || !Array.isArray(products)) {
+    return [];
+  }
+  const watchSet = new Set(watchedIds);
+  const matched: AppProduct[] = [];
+  for (const prod of products) {
+    if (!prod || !prod.inStock || prod.price <= 0) continue;
+    if (
+      watchSet.has(prod.id) ||
+      (typeof prod.wpProductId === 'number' && watchSet.has(prod.wpProductId))
+    ) {
+      matched.push(prod);
+    }
+  }
+  return matched;
+}
+
+
+
 
 
 

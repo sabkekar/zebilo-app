@@ -3,21 +3,31 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  appendQuickOrderNote,
   applyCartQuantityDelta,
   applyCartQuantitySet,
   AVATAR_PRESET_IDS,
   buildCourierMapUrl,
+  buildFavoritesBulkAddPlan,
   buildInviteMessage,
+  buildReorderCartPlan,
+  buildSavedListCartPlan,
   buildWooOrderPayload,
   calculateCartSummary,
   canPayWithWallet,
   computeAvailableDeliverySlots,
   computeWalletSplit,
+  createSavedShoppingList,
+  deleteSavedShoppingList,
+  deriveFrequentProductIdsFromOrders,
   extractOtpDigits,
+  findNewlyRestockedWatchedProducts,
   formatJalaliDateLabel,
   formatJalaliSlash,
   formatToman,
+  getCartComplementSuggestions,
   getProductDisplaySpecs,
+  getRelatedInStockProducts,
   getTehranClockParts,
   gregorianToJalali,
   inferCategoryVisualKey,
@@ -30,16 +40,28 @@ import {
   mapWooStoreProductToAppProduct,
   mergeCatalogProducts,
   normalizeIranPhone,
+  normalizeSearchText,
+  ORDER_NOTE_PRESETS,
+  parseCheckoutPreferences,
+  parseRecentSearchList,
+  parseRestockWatchIds,
+  parseSavedShoppingLists,
   popNavigationStack,
   productMatchesCategory,
+  productMatchesSearchQuery,
   pushNavigationStack,
+  recordRecentSearchQuery,
+  removeRecentSearchQuery,
   resolveBannerAction,
   safeDecodeSlug,
   sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
+  searchCatalogProducts,
   shouldTriggerHorizontalSwipeBack,
+  toggleRestockWatchId,
   toPersianDigits,
   validateReferralPhone,
+  type AppOrder,
   type AppProduct,
   type AppPromoBanner,
   type CouponInfo,
@@ -513,8 +535,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.4'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.2'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.7'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.5'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -827,9 +849,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.2');
-  assert.equal(compareSemVer('2.9.2', '2.9.2'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.2'), 1);
+  assert.equal(APP_VERSION, '2.9.5');
+  assert.equal(compareSemVer('2.9.5', '2.9.5'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.5'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1281,8 +1303,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.2');
-  assert.ok(swSrc.includes('zabilo-pwa-v16'));
+  assert.equal(pkgJson.version, '2.9.5');
+  assert.ok(swSrc.includes('zabilo-pwa-v19'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1498,7 +1520,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
   assert.ok(homeViewSrc.includes('productMatchesCategory'));
-  assert.ok(mainPhp.includes('* Version: 2.2.4'));
+  assert.ok(mainPhp.includes('* Version: 2.2.7'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
   assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
@@ -1654,3 +1676,392 @@ test('App launches cleanly without static pre-splash icon, unifies login/signup 
   assert.ok(productDetailSrc.includes('rounded-full bg-white border-[6px] border-[#E7F5EB]'));
   assert.equal(productDetailSrc.includes('rounded-full bg-[#F2F9F4]'), false);
 });
+
+test('One-tap reorder, order-driven Quick Buy, and cart free-shipping complement suggestions work cleanly', () => {
+  const cheese: AppProduct = {
+    ...milk,
+    id: 103,
+    wpProductId: 503,
+    name: 'پنیر سفید پگاه',
+    categoryId: 'dairy',
+    price: 42000,
+    discountPercent: 10,
+    salesCount: 15,
+  };
+  const bread: AppProduct = {
+    ...milk,
+    id: 104,
+    wpProductId: 504,
+    name: 'نان تست سبوس‌دار',
+    categoryId: 'bread',
+    categoryName: 'نان و غلات',
+    price: 38000,
+    discountPercent: undefined,
+    salesCount: 8,
+  };
+  const outOfStockTea: AppProduct = {
+    ...milk,
+    id: 105,
+    wpProductId: 505,
+    name: 'چای سیاه ممتاز',
+    categoryId: 'beverages',
+    price: 95000,
+    inStock: false,
+    stockQuantity: 0,
+  };
+  const catalog = [milk, rice, cheese, bread, outOfStockTea];
+
+  const pastOrder: AppOrder = {
+    id: 'ord-901',
+    orderNumber: 'ZB-901',
+    wpSynced: true,
+    createdAtLabel: 'دیروز',
+    createdAtIso: '2026-12-17T10:00:00Z',
+    status: 'completed',
+    deliveryWindowLabel: 'امروز ۱۸ تا ۲۰',
+    paymentMethod: 'online',
+    paymentMethodTitle: 'پرداخت آنلاین',
+    addressLabel: 'خانه',
+    addressLine: 'تهران، خیابان شریعتی',
+    customerName: 'مهدی حسینی',
+    customerPhone: '09123456789',
+    subtotal: 200000,
+    shippingFee: 0,
+    discountAmount: 0,
+    totalAmount: 200000,
+    items: [
+      { productId: 501, name: 'شیر تازه میهن', quantity: 2, unitPrice: 24000, visualKey: 'dairy' },
+      { productId: 9999, name: 'پنیر سفید پگاه', quantity: 1, unitPrice: 42000, visualKey: 'dairy' }, // fallback match by name
+      { productId: 501, name: 'شیر تازه میهن', quantity: 98, unitPrice: 24000, visualKey: 'dairy' }, // merge & cap at 99
+      { productId: 505, name: 'چای سیاه ممتاز', quantity: 1, unitPrice: 95000, visualKey: 'beverages' }, // out of stock
+      { productId: 8888, name: 'محصول حذف‌شده', quantity: 1, unitPrice: 12000, visualKey: 'snacks' }, // missing
+    ],
+  };
+
+  const cancelledOrder: AppOrder = {
+    ...pastOrder,
+    id: 'ord-cancelled',
+    status: 'cancelled',
+    items: [{ productId: 104, name: 'نان تست سبوس‌دار', quantity: 5, unitPrice: 38000, visualKey: 'bread' }],
+  };
+
+  // 1. buildReorderCartPlan merges matches, skips unavailable, caps quantities, counts total units
+  const plan = buildReorderCartPlan(pastOrder, catalog);
+  assert.equal(plan.addableItems.length, 2);
+  assert.equal(plan.addableItems[0]?.product.id, 101);
+  assert.equal(plan.addableItems[0]?.quantity, 99);
+  assert.equal(plan.addableItems[1]?.product.id, 103);
+  assert.equal(plan.addableItems[1]?.quantity, 1);
+  assert.deepEqual(plan.unavailableNames, ['چای سیاه ممتاز', 'محصول حذف‌شده']);
+  assert.equal(plan.addedUnits, 100);
+  assert.deepEqual(buildReorderCartPlan(null, catalog), {
+    addableItems: [],
+    unavailableNames: [],
+    addedUnits: 0,
+  });
+
+  // 2. deriveFrequentProductIdsFromOrders ignores cancelled orders and prioritizes in-stock items
+  const recentCompleted: AppOrder = {
+    ...pastOrder,
+    id: 'ord-902',
+    items: [
+      { productId: 503, name: 'پنیر سفید پگاه', quantity: 4, unitPrice: 42000, visualKey: 'dairy' },
+      { productId: 505, name: 'چای سیاه ممتاز', quantity: 3, unitPrice: 95000, visualKey: 'beverages' },
+    ],
+  };
+  const frequentIds = deriveFrequentProductIdsFromOrders([cancelledOrder, recentCompleted, pastOrder], catalog, 5);
+  assert.equal(frequentIds.includes(104), false); // from cancelled order only
+  assert.ok(frequentIds.indexOf(103) < frequentIds.indexOf(105)); // in-stock ranked ahead of out-of-stock
+
+  // 3. getCartComplementSuggestions excludes cart & OOS items and boosts bridging items + history
+  const suggestions = getCartComplementSuggestions({
+    products: catalog,
+    cartQuantities: { [milk.id]: 1 },
+    orders: [recentCompleted],
+    remainingForFreeShipping: 45000,
+    limit: 4,
+  });
+  assert.equal(suggestions.some((p) => p.id === milk.id), false); // already in cart
+  assert.equal(suggestions.some((p) => p.id === outOfStockTea.id), false); // out of stock
+  assert.equal(suggestions[0]?.id, cheese.id); // in history + bridges 45,000 + discounted
+
+  // 4. UI wiring invariants across HomeView, OrdersView, QuickBuyView, CartCheckoutView, App
+  const ordersViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OrdersView.tsx'), 'utf-8');
+  const homeViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  const quickBuySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/QuickBuyView.tsx'), 'utf-8');
+  const cartViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+
+  assert.ok(ordersViewSrc.includes('onReorderOrder'));
+  assert.ok(ordersViewSrc.includes('خرید مجدد همه اقلام این سفارش'));
+  assert.ok(homeViewSrc.includes('تکرار آخرین سفارش'));
+  assert.ok(homeViewSrc.includes('onReorderOrder'));
+  assert.ok(quickBuySrc.includes('deriveFrequentProductIdsFromOrders'));
+  assert.ok(quickBuySrc.includes('پیشنهاد خودکار'));
+  assert.ok(cartViewSrc.includes('getCartComplementSuggestions'));
+  assert.ok(cartViewSrc.includes('تکمیل‌کننده سبد خرید'));
+  assert.ok(cartViewSrc.includes('برای ارسال رایگان اضافه کنید'));
+  assert.ok(cartViewSrc.includes('reorderBannerMessage'));
+  assert.ok(appSrc.includes('buildReorderCartPlan'));
+  assert.ok(appSrc.includes('handleReorderOrder'));
+});
+
+test('Instant search, Arabic/Persian normalization, recent searches, related in-stock alternatives, and live cart summary bar work cleanly', () => {
+  // 1. Arabic/Persian letter & digit normalization
+  assert.equal(normalizeSearchText('شير ۱ ليتري كاله'), 'شیر 1 لیتری کاله');
+
+  const outOfStockMilk: AppProduct = {
+    ...milk,
+    id: 201,
+    name: 'شیر کم‌چرب رامک',
+    inStock: false,
+    stockQuantity: 0,
+  };
+  const cheese: AppProduct = {
+    ...milk,
+    id: 202,
+    name: 'پنیر خامه‌ای کاله',
+    price: 49000,
+    discountPercent: 12,
+    salesCount: 25,
+    inStock: true,
+  };
+  const yogurt: AppProduct = {
+    ...milk,
+    id: 203,
+    name: 'ماست سون پرچرب',
+    price: 58000,
+    discountPercent: undefined,
+    salesCount: 15,
+    inStock: true,
+  };
+  const tea: AppProduct = {
+    ...rice,
+    id: 204,
+    name: 'چای بهاره لاهیجان',
+    categoryId: 'beverages',
+    categoryName: 'نوشیدنی',
+    price: 110000,
+    inStock: true,
+  };
+
+  const riceItem: AppProduct = {
+    ...rice,
+    categoryId: 'rice',
+    categoryName: 'برنج و غلات',
+  };
+
+  const catalog = [outOfStockMilk, milk, cheese, yogurt, riceItem, tea];
+
+  // 2. productMatchesSearchQuery matches normalized Persian/Arabic text and attributes
+  assert.equal(productMatchesSearchQuery(milk, 'شير ميهن'.split(' ')[0]), true);
+  assert.equal(productMatchesSearchQuery(cheese, 'كاله'), true);
+
+  // 3. searchCatalogProducts prioritizes in-stock items & honors inStockOnly and limit
+  const milkMatches = searchCatalogProducts(catalog, 'شير', { limit: 6 });
+  assert.equal(milkMatches.length, 2);
+  assert.equal(milkMatches[0]?.id, milk.id); // in-stock ranked above out-of-stock
+
+  const milkInStockOnly = searchCatalogProducts(catalog, 'شير', { inStockOnly: true });
+  assert.equal(milkInStockOnly.length, 1);
+  assert.equal(milkInStockOnly[0]?.id, milk.id);
+
+  // 4. Recent search history helpers deduplicate case/Arabic variants, cap limit, parse & remove
+  let recent = recordRecentSearchQuery([], 'شير', 4);
+  recent = recordRecentSearchQuery(recent, 'برنج ایرانی', 4);
+  recent = recordRecentSearchQuery(recent, 'شیر', 4); // normalized duplicate moves to front
+  assert.deepEqual(recent, ['شیر', 'برنج ایرانی']);
+  assert.deepEqual(recordRecentSearchQuery(recent, 'ا', 4), ['شیر', 'برنج ایرانی']); // too short ignored
+  assert.deepEqual(removeRecentSearchQuery(recent, 'شير'), ['برنج ایرانی']);
+  assert.deepEqual(parseRecentSearchList('["شیر","شير","  پگاه  ",123,""]'), ['شیر', 'پگاه']);
+  assert.deepEqual(parseRecentSearchList('invalid-json'), []);
+
+  // 5. getRelatedInStockProducts selects same-category in-stock alternatives, excludes self & OOS
+  const dairyRelated = getRelatedInStockProducts(outOfStockMilk, catalog, 6);
+  assert.equal(dairyRelated.some((p) => p.id === outOfStockMilk.id), false);
+  assert.equal(dairyRelated.some((p) => p.id === riceItem.id), false); // stays in dairy when dairy exists
+  assert.deepEqual(
+    dairyRelated.map((p) => p.id),
+    [milk.id, cheese.id, yogurt.id]
+  );
+
+  // Falls back to top in-stock catalog items when category has no other in-stock item
+  const fallbackRelated = getRelatedInStockProducts(tea, [tea, outOfStockMilk, milk, cheese], 2);
+  assert.equal(fallbackRelated.length, 2);
+  assert.equal(fallbackRelated.some((p) => p.id === outOfStockMilk.id), false);
+
+  // 6. UI wiring invariants across HomeView, SearchView, CategoriesView, ProductDetailView, App
+  const homeViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  const searchViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SearchView.tsx'), 'utf-8');
+  const categoriesViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CategoriesView.tsx'), 'utf-8');
+  const productDetailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+
+  assert.ok(homeViewSrc.includes('home-instant-search-dropdown'));
+  assert.ok(homeViewSrc.includes('searchCatalogProducts'));
+  assert.ok(homeViewSrc.includes('جستجوهای اخیر'));
+  assert.ok(searchViewSrc.includes('فقط کالاهای موجود'));
+  assert.ok(searchViewSrc.includes('onlyInStock'));
+  assert.ok(searchViewSrc.includes('productMatchesSearchQuery'));
+  assert.ok(searchViewSrc.includes('جستجوهای اخیر شما'));
+  assert.ok(categoriesViewSrc.includes('useVoiceSearch'));
+  assert.ok(productDetailSrc.includes('getRelatedInStockProducts'));
+  assert.ok(productDetailSrc.includes('جایگزین‌های موجود پیشنهادی'));
+  assert.ok(productDetailSrc.includes('محصولات مشابه در این دسته‌بندی'));
+  assert.ok(appSrc.includes('zabilo_recent_searches_v1'));
+  assert.ok(appSrc.includes('remainingForFreeShipping'));
+  assert.ok(appSrc.includes('مشاهده سبد'));
+  assert.ok(appSrc.includes('supportPhone={remoteConfig.supportPhone}'));
+
+  const ordersViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OrdersView.tsx'), 'utf-8');
+  assert.ok(ordersViewSrc.includes('cancelled-order-support-link'));
+  assert.ok(ordersViewSrc.includes('href={`tel:${supportTelNumber}`}'));
+  assert.ok(ordersViewSrc.includes('تماس با پشتیبانی'));
+});
+
+test('Smart checkout defaults, saved shopping lists, bulk favorites add, and restock watchlist notifications work reliably', () => {
+  const outOfStockTea: AppProduct = {
+    ...rice,
+    id: 301,
+    wpProductId: 801,
+    name: 'چای سبز کیسه‌ای',
+    price: 78000,
+    inStock: false,
+    stockQuantity: 0,
+  };
+  const cheese: AppProduct = {
+    ...milk,
+    id: 302,
+    wpProductId: 802,
+    name: 'پنیر سفید کاله',
+    price: 55000,
+    inStock: true,
+    stockQuantity: 10,
+  };
+  const honey: AppProduct = {
+    ...rice,
+    id: 303,
+    wpProductId: 803,
+    name: 'عسل طبیعی سبلان',
+    price: 195000,
+    inStock: true,
+    stockQuantity: 5,
+  };
+
+  // 1. Checkout preferences parsing rejects malformed / invalid shipping methods cleanly
+  assert.deepEqual(parseCheckoutPreferences(null), {});
+  assert.deepEqual(parseCheckoutPreferences('bad-json'), {});
+  assert.deepEqual(
+    parseCheckoutPreferences(
+      JSON.stringify({ shippingMethod: 'express', useWallet: true, preferredAddressId: 'addr-1' })
+    ),
+    { shippingMethod: 'express', useWallet: true, preferredAddressId: 'addr-1' }
+  );
+  assert.deepEqual(
+    parseCheckoutPreferences(
+      JSON.stringify({ shippingMethod: 'drone', useWallet: 'yes', preferredAddressId: '  ' })
+    ),
+    {}
+  );
+
+  // 2. One-tap quick order note presets append idempotently without duplicating Arabic/Persian variations
+  assert.ok(ORDER_NOTE_PRESETS.length >= 3);
+  const n1 = appendQuickOrderNote('', ORDER_NOTE_PRESETS[0]);
+  assert.equal(n1, ORDER_NOTE_PRESETS[0]);
+  const n2 = appendQuickOrderNote(n1, ORDER_NOTE_PRESETS[0]);
+  assert.equal(n2, ORDER_NOTE_PRESETS[0]);
+  const n3 = appendQuickOrderNote(n2, ORDER_NOTE_PRESETS[1]);
+  assert.equal(n3, `${ORDER_NOTE_PRESETS[0]} · ${ORDER_NOTE_PRESETS[1]}`);
+
+  // 3. Saved shopping lists: create, overwrite same normalized name, parse, delete, and build cart plan skipping OOS
+  assert.equal(createSavedShoppingList([], 'ا', [{ product: milk, quantity: 1 }]).ok, false);
+  assert.equal(createSavedShoppingList([], 'سبد تست', []).ok, false);
+
+  const createdRes = createSavedShoppingList(
+    [],
+    'خرید هفتگی',
+    [
+      { product: milk, quantity: 2 },
+      { product: cheese, quantity: 1 },
+      { product: outOfStockTea, quantity: 1 },
+    ],
+    12
+  );
+  assert.equal(createdRes.ok, true);
+  if (!createdRes.ok) return;
+  assert.equal(createdRes.lists.length, 1);
+  assert.equal(createdRes.created.items.length, 3);
+
+  const parsedLists = parseSavedShoppingLists(JSON.stringify(createdRes.lists), 12);
+  assert.equal(parsedLists.length, 1);
+  assert.equal(parsedLists[0]?.name, 'خرید هفتگی');
+
+  const listPlan = buildSavedListCartPlan(parsedLists[0], [milk, cheese, outOfStockTea]);
+  assert.equal(listPlan.addableItems.length, 2);
+  assert.equal(listPlan.addedUnits, 3);
+  assert.deepEqual(listPlan.unavailableNames, ['چای سبز کیسه‌ای']);
+
+  const afterDelete = deleteSavedShoppingList(createdRes.lists, createdRes.created.id);
+  assert.equal(afterDelete.length, 0);
+
+  // 4. Bulk favorites add includes only in-stock items not already in cart
+  const bulkFavPlan = buildFavoritesBulkAddPlan(
+    [milk, cheese, honey, outOfStockTea],
+    { [milk.id]: 2 }
+  );
+  assert.deepEqual(
+    bulkFavPlan.addableProducts.map((p) => p.id),
+    [cheese.id, honey.id]
+  );
+  assert.deepEqual(bulkFavPlan.skippedOutOfStockNames, ['چای سبز کیسه‌ای']);
+  assert.equal(bulkFavPlan.alreadyInCartCount, 1);
+
+  // 5. Restock watchlist toggle & detection on catalog refresh
+  assert.deepEqual(parseRestockWatchIds('[301, 301, -5, "abc", 801]'), [301, 801]);
+  const toggledOn = toggleRestockWatchId([], outOfStockTea.id);
+  assert.equal(toggledOn.watching, true);
+  assert.deepEqual(toggledOn.nextIds, [301]);
+
+  const stillOutOfStock = findNewlyRestockedWatchedProducts(toggledOn.nextIds, [
+    outOfStockTea,
+    milk,
+  ]);
+  assert.equal(stillOutOfStock.length, 0);
+
+  const restockedNow: AppProduct = { ...outOfStockTea, inStock: true, stockQuantity: 8 };
+  const detectedRestock = findNewlyRestockedWatchedProducts(toggledOn.nextIds, [
+    milk,
+    restockedNow,
+  ]);
+  assert.deepEqual(detectedRestock.map((p) => p.id), [301]);
+
+  const toggledOff = toggleRestockWatchId(toggledOn.nextIds, outOfStockTea.id);
+  assert.equal(toggledOff.watching, false);
+  assert.deepEqual(toggledOff.nextIds, []);
+
+  // 6. UI wiring invariants across CartCheckoutView, QuickBuyView, FavoritesModal, ProductDetailView, ProfileView, App
+  const cartViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  const quickBuySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/QuickBuyView.tsx'), 'utf-8');
+  const favoritesSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FavoritesModal.tsx'), 'utf-8');
+  const productDetailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'), 'utf-8');
+  const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProfileView.tsx'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+
+  assert.ok(cartViewSrc.includes('zabilo_checkout_prefs_v1'));
+  assert.ok(cartViewSrc.includes('checkout-note-presets'));
+  assert.ok(cartViewSrc.includes('empty-cart-repeat-order'));
+  assert.ok(cartViewSrc.includes('empty-cart-quick-adds'));
+  assert.ok(cartViewSrc.includes('save-cart-list-toggle'));
+  assert.ok(quickBuySrc.includes('quickbuy-saved-lists'));
+  assert.ok(quickBuySrc.includes('onApplySavedList'));
+  assert.ok(favoritesSrc.includes('favorites-bulk-add-button'));
+  assert.ok(favoritesSrc.includes('buildFavoritesBulkAddPlan'));
+  assert.ok(profileSrc.includes('onBulkAddFavoritesToCart'));
+  assert.ok(productDetailSrc.includes('restock-watch-toggle'));
+  assert.ok(productDetailSrc.includes('موجود شد خبرم کن'));
+  assert.ok(appSrc.includes('restock-alert-banner'));
+  assert.ok(appSrc.includes('zabilo_saved_lists_v1'));
+  assert.ok(appSrc.includes('zabilo_restock_watch_v1'));
+  assert.ok(appSrc.includes('findNewlyRestockedWatchedProducts'));
+});
+
