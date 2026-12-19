@@ -151,7 +151,7 @@ export interface WalletTransaction {
   type: 'credit' | 'debit';
   amount: number;
   reason: string;
-  source: 'referral' | 'admin' | 'order' | 'signup' | 'refund';
+  source: 'referral' | 'admin' | 'order' | 'signup' | 'refund' | 'cashback';
   orderId?: number;
   createdAt: string;
 }
@@ -213,6 +213,33 @@ export interface RemotePaymentConfig {
   sandbox?: boolean;
 }
 
+export type SubstitutionPolicy = 'replace_similar' | 'call_first' | 'refund_wallet';
+
+export interface PromoBundleItem {
+  productId: number;
+  wpProductId?: number;
+  nameHint?: string;
+  quantity: number;
+}
+
+export interface PromoBundle {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge?: string;
+  discountPercent: number;
+  visualKey?: string;
+  items: PromoBundleItem[];
+}
+
+export interface CashbackConfig {
+  enabled: boolean;
+  percent: number;
+  minOrderAmount: number;
+  maxPerOrder: number;
+  expiryDays: number;
+}
+
 export interface ZabiloRemoteConfig {
   banners: AppPromoBanner[];
   delivery: DeliveryRuleConfig;
@@ -223,6 +250,8 @@ export interface ZabiloRemoteConfig {
   pluginDetected?: boolean;
   payment?: RemotePaymentConfig;
   appUpdate?: AppUpdateConfig;
+  bundles?: PromoBundle[];
+  cashback?: CashbackConfig;
   updatedAt?: string;
 }
 
@@ -279,10 +308,15 @@ export interface AppOrder {
   customerPhone: string;
   customerNote?: string;
   couponCode?: string;
+  substitutionPolicy?: SubstitutionPolicy;
   subtotal: number;
   shippingFee: number;
   discountAmount: number;
+  bundleDiscountAmount?: number;
   walletUsed?: number;
+  cashbackEarned?: number;
+  courierName?: string;
+  courierPhone?: string;
   totalAmount: number;
   items: OrderItemSummary[];
 }
@@ -360,6 +394,18 @@ export function formatIranPhoneDisplay(raw: string): string {
   return toPersianDigits(normalized);
 }
 
+export function sanitizeSafeTelPhone(raw?: string | null): string | undefined {
+  const rawStr = String(raw || '').trim();
+  if (!rawStr) return undefined;
+  const eng = toEnglishDigits(rawStr);
+  const cleaned = eng.replace(/(?!^\+)[^\d]/g, '');
+  const digitsOnly = cleaned.replace(/\D/g, '');
+  if (!digitsOnly || digitsOnly.length < 7 || digitsOnly === '02100000000') {
+    return undefined;
+  }
+  return cleaned;
+}
+
 export function extractOtpDigits(raw: string): string {
   const normalized = toEnglishDigits(String(raw || ''));
   const tokenMatch = normalized.match(/(?:^|\D)(\d{6})(?:\D|$)/);
@@ -419,6 +465,9 @@ export interface CartSummary {
   totalUnits: number;
   shippingFee: number;
   discountAmount: number;
+  couponDiscountAmount?: number;
+  bundleDiscountAmount?: number;
+  appliedBundleTitles?: string[];
   totalPayable: number;
   remainingForFreeShipping: number;
   freeShippingProgress: number;
@@ -431,6 +480,7 @@ export function calculateCartSummary(
   options?: {
     freeShippingThreshold?: number;
     standardDeliveryFee?: number;
+    bundles?: PromoBundle[];
   }
 ): CartSummary {
   const freeThreshold = options?.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD;
@@ -450,26 +500,39 @@ export function calculateCartSummary(
       totalUnits: 0,
       shippingFee: 0,
       discountAmount: 0,
+      couponDiscountAmount: 0,
+      bundleDiscountAmount: 0,
+      appliedBundleTitles: [],
       totalPayable: 0,
       remainingForFreeShipping: freeThreshold,
       freeShippingProgress: 0,
     };
   }
 
+  const bundleEval =
+    options?.bundles && options.bundles.length > 0
+      ? evaluateCartBundleDiscount(validItems, options.bundles)
+      : { discountAmount: 0, appliedTitles: [], appliedBundleIds: [] };
+
   const meetsFreeShipping =
     subtotal >= freeThreshold || coupon?.type === 'free_shipping';
   const shippingFee = meetsFreeShipping ? 0 : baseShippingFee + extraSlotFee;
 
-  let discountAmount = 0;
+  let couponDiscountAmount = 0;
   if (coupon && (!coupon.minSpend || subtotal >= coupon.minSpend)) {
     if (coupon.type === 'fixed') {
-      discountAmount = Math.min(subtotal, coupon.amount);
+      couponDiscountAmount = Math.min(subtotal, coupon.amount);
     } else if (coupon.type === 'percent') {
       const pct = Math.round((subtotal * coupon.amount) / 100);
-      discountAmount = coupon.maxDiscount ? Math.min(pct, coupon.maxDiscount) : pct;
+      couponDiscountAmount = coupon.maxDiscount ? Math.min(pct, coupon.maxDiscount) : pct;
     }
   }
 
+  const bundleDiscountAmount = Math.min(
+    Math.max(0, subtotal - couponDiscountAmount),
+    bundleEval.discountAmount
+  );
+  const discountAmount = Math.min(subtotal, couponDiscountAmount + bundleDiscountAmount);
   const totalPayable = Math.max(0, subtotal + shippingFee - discountAmount);
   const remainingForFreeShipping = Math.max(0, freeThreshold - subtotal);
   const freeShippingProgress = Math.min(
@@ -483,6 +546,9 @@ export function calculateCartSummary(
     totalUnits,
     shippingFee,
     discountAmount,
+    couponDiscountAmount,
+    bundleDiscountAmount,
+    appliedBundleTitles: bundleEval.appliedTitles,
     totalPayable,
     remainingForFreeShipping,
     freeShippingProgress,
@@ -1479,6 +1545,7 @@ export interface WooOrderCreateInput {
   paymentMethod: PaymentMethodId;
   customerNote?: string;
   couponCode?: string;
+  substitutionPolicy?: SubstitutionPolicy;
   items: CartItem[];
   shippingFee: number;
   discountAmount: number;
@@ -1610,6 +1677,9 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
         value: input.shippingMethod || 'standard',
       },
       { key: '_zabilo_payment_channel', value: input.paymentMethod },
+      ...(input.substitutionPolicy
+        ? [{ key: '_zabilo_substitution_policy', value: input.substitutionPolicy }]
+        : []),
       ...(isValidCoordinatePair(input.address.lat, input.address.lng)
         ? [
             {
@@ -1728,6 +1798,34 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   const lngMeta = Number(wc.meta_data?.find((m) => m.key === '_zabilo_delivery_lng')?.value);
   const mapUrlMeta = wc.meta_data?.find((m) => m.key === '_zabilo_map_url')?.value;
   const hasCoords = isValidCoordinatePair(latMeta, lngMeta);
+  const rawSubstitution = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_substitution_policy'
+  )?.value;
+  const substitutionPolicy: SubstitutionPolicy | undefined =
+    rawSubstitution === 'replace_similar' ||
+    rawSubstitution === 'call_first' ||
+    rawSubstitution === 'refund_wallet'
+      ? rawSubstitution
+      : undefined;
+  const cashbackRaw = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_cashback_amount')?.value || 0
+  );
+  const cashbackEarned =
+    Number.isFinite(cashbackRaw) && cashbackRaw > 0 ? Math.round(cashbackRaw) : undefined;
+  const bundleDiscountRaw = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_bundle_discount')?.value || 0
+  );
+  const bundleDiscountAmount =
+    Number.isFinite(bundleDiscountRaw) && bundleDiscountRaw > 0
+      ? Math.round(bundleDiscountRaw)
+      : undefined;
+  const courierNameRaw = wc.meta_data
+    ?.find((m) => m.key === '_zabilo_assigned_courier_name')
+    ?.value?.trim();
+  const courierPhoneRaw =
+    wc.meta_data?.find((m) => m.key === '_zabilo_courier_phone')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_assigned_courier_phone')?.value;
+  const courierPhone = sanitizeSafeTelPhone(courierPhoneRaw);
 
   const dateObj = wc.date_created ? new Date(wc.date_created) : new Date();
   let createdAtLabel = 'امروز';
@@ -1780,10 +1878,15 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
       [wc.billing?.first_name, wc.billing?.last_name].filter(Boolean).join(' ') || 'کاربر زبیلو',
     customerPhone: wc.billing?.phone || '',
     customerNote: wc.customer_note,
+    ...(substitutionPolicy ? { substitutionPolicy } : {}),
     subtotal,
     shippingFee,
     discountAmount,
+    ...(bundleDiscountAmount ? { bundleDiscountAmount } : {}),
     ...(walletUsed > 0 ? { walletUsed } : {}),
+    ...(cashbackEarned ? { cashbackEarned } : {}),
+    ...(courierNameRaw ? { courierName: courierNameRaw } : {}),
+    ...(courierPhone ? { courierPhone } : {}),
     totalAmount,
     items: (wc.line_items || []).map((li) => ({
       productId: li.product_id,
@@ -1950,8 +2053,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.5';
-export const APP_VERSION_CODE = 20905;
+export const APP_VERSION = '2.9.6';
+export const APP_VERSION_CODE = 20906;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';
@@ -2583,6 +2686,7 @@ export interface CheckoutPreferences {
   shippingMethod?: ShippingMethodId;
   useWallet?: boolean;
   preferredAddressId?: string;
+  substitutionPolicy?: SubstitutionPolicy;
 }
 
 export function parseCheckoutPreferences(
@@ -2605,6 +2709,13 @@ export function parseCheckoutPreferences(
     }
     if (typeof parsed.preferredAddressId === 'string' && parsed.preferredAddressId.trim()) {
       out.preferredAddressId = parsed.preferredAddressId.trim();
+    }
+    if (
+      parsed.substitutionPolicy === 'replace_similar' ||
+      parsed.substitutionPolicy === 'call_first' ||
+      parsed.substitutionPolicy === 'refund_wallet'
+    ) {
+      out.substitutionPolicy = parsed.substitutionPolicy;
     }
     return out;
   } catch {
@@ -2900,6 +3011,593 @@ export function findNewlyRestockedWatchedProducts(
   }
   return matched;
 }
+
+// 1. Add forgotten item to an active non-dispatched order
+export const ADDABLE_ORDER_STATUSES: ReadonlyArray<OrderStatus> = [
+  'pending',
+  'on_hold',
+  'processing',
+];
+
+export function canAddItemsToOrder(order: Pick<AppOrder, 'status'> | null | undefined): boolean {
+  if (!order) return false;
+  return ADDABLE_ORDER_STATUSES.includes(order.status);
+}
+
+export function getActiveAddableOrder(orders: AppOrder[]): AppOrder | null {
+  if (!Array.isArray(orders)) return null;
+  for (const ord of orders) {
+    if (canAddItemsToOrder(ord)) {
+      return ord;
+    }
+  }
+  return null;
+}
+
+// 2. Substitution policy options
+export const SUBSTITUTION_POLICY_OPTIONS: ReadonlyArray<{
+  id: SubstitutionPolicy;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    id: 'call_first',
+    title: 'تماس بگیرید و هماهنگ کنید',
+    subtitle: 'پیش از هر تغییر یا حذف با شما تماس گرفته می‌شود',
+  },
+  {
+    id: 'replace_similar',
+    title: 'جایگزینی با کالای مشابه هم‌قیمت',
+    subtitle: 'در صورت کسری انبار، بهترین برند مشابه بدون معطلی ارسال شود',
+  },
+  {
+    id: 'refund_wallet',
+    title: 'حذف کالا و بازگشت وجه به کیف پول',
+    subtitle: 'بدون تماس؛ مبلغ کالای ناموجود فوراً به کیف پول زبیلو برگردد',
+  },
+];
+
+export function getSubstitutionPolicyLabel(policy?: SubstitutionPolicy | null): string {
+  switch (policy) {
+    case 'replace_similar':
+      return 'جایگزینی با کالای مشابه';
+    case 'refund_wallet':
+      return 'حذف و برگشت به کیف پول';
+    case 'call_first':
+      return 'تماس و هماهنگی با مشتری';
+    default:
+      return 'تماس و هماهنگی با مشتری';
+  }
+}
+
+// 3. Recurring grocery subscriptions
+export type SubscriptionCadenceDays = 3 | 7 | 14 | 30;
+
+export const SUBSCRIPTION_CADENCE_OPTIONS: ReadonlyArray<{
+  days: SubscriptionCadenceDays;
+  label: string;
+}> = [
+  { days: 3, label: 'هر ۳ روز' },
+  { days: 7, label: 'هر هفته (۷ روز)' },
+  { days: 14, label: 'هر ۲ هفته (۱۴ روز)' },
+  { days: 30, label: 'ماهانه (۳۰ روز)' },
+];
+
+export interface RecurringSubscriptionItem {
+  productId: number;
+  wpProductId?: number;
+  name: string;
+  quantity: number;
+  visualKey: string;
+}
+
+export interface RecurringSubscription {
+  id: string;
+  title: string;
+  cadenceDays: SubscriptionCadenceDays;
+  paused: boolean;
+  items: RecurringSubscriptionItem[];
+  createdAtIso: string;
+  nextOrderAtIso: string;
+  lastOrderedAtIso?: string;
+}
+
+export function isValidSubscriptionCadence(days: unknown): days is SubscriptionCadenceDays {
+  return days === 3 || days === 7 || days === 14 || days === 30;
+}
+
+export function parseSubscriptions(
+  rawJson: string | null | undefined,
+  limit = 15
+): RecurringSubscription[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: RecurringSubscription[] = [];
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const id = String(r.id || '').trim();
+      const title = String(r.title || '').trim();
+      const cadenceDays = Number(r.cadenceDays);
+      const rawItems = Array.isArray(r.items) ? r.items : [];
+      if (!id || !title || !isValidSubscriptionCadence(cadenceDays) || rawItems.length === 0) {
+        continue;
+      }
+      const items: RecurringSubscriptionItem[] = [];
+      for (const it of rawItems) {
+        if (!it || typeof it !== 'object') continue;
+        const itemObj = it as Record<string, unknown>;
+        const productId = Number(itemObj.productId);
+        const name = String(itemObj.name || '').trim();
+        const quantity = Math.max(1, Math.min(99, Math.round(Number(itemObj.quantity) || 1)));
+        if (!Number.isFinite(productId) || productId <= 0 || !name) continue;
+        items.push({
+          productId,
+          ...(typeof itemObj.wpProductId === 'number' && itemObj.wpProductId > 0
+            ? { wpProductId: itemObj.wpProductId }
+            : {}),
+          name,
+          quantity,
+          visualKey: String(itemObj.visualKey || 'dairy'),
+        });
+      }
+      if (items.length === 0) continue;
+      const createdAtIso =
+        typeof r.createdAtIso === 'string' && r.createdAtIso ? r.createdAtIso : new Date().toISOString();
+      const nextOrderAtIso =
+        typeof r.nextOrderAtIso === 'string' && r.nextOrderAtIso
+          ? r.nextOrderAtIso
+          : new Date(Date.now() + cadenceDays * 86_400_000).toISOString();
+      out.push({
+        id,
+        title,
+        cadenceDays,
+        paused: Boolean(r.paused),
+        items,
+        createdAtIso,
+        nextOrderAtIso,
+        ...(typeof r.lastOrderedAtIso === 'string' && r.lastOrderedAtIso
+          ? { lastOrderedAtIso: r.lastOrderedAtIso }
+          : {}),
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function createSubscriptionFromCart(
+  existing: RecurringSubscription[],
+  title: string,
+  cadenceDays: SubscriptionCadenceDays,
+  cartItems: CartItem[],
+  nowMs = Date.now(),
+  limit = 15
+):
+  | { ok: true; subscriptions: RecurringSubscription[]; created: RecurringSubscription }
+  | { ok: false; message: string } {
+  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  if (cleanTitle.length < 2) {
+    return { ok: false, message: 'لطفاً یک عنوان حداقل ۲ حرفی برای خرید دوره‌ای بنویسید.' };
+  }
+  const validItems = cartItems.filter((c) => c && c.quantity > 0 && c.product?.id);
+  if (validItems.length === 0) {
+    return { ok: false, message: 'سبد خرید خالی است.' };
+  }
+  const safeCadence: SubscriptionCadenceDays = isValidSubscriptionCadence(cadenceDays)
+    ? cadenceDays
+    : 7;
+
+  const created: RecurringSubscription = {
+    id: `sub-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+    title: cleanTitle.slice(0, 48),
+    cadenceDays: safeCadence,
+    paused: false,
+    createdAtIso: new Date(nowMs).toISOString(),
+    nextOrderAtIso: new Date(nowMs + safeCadence * 86_400_000).toISOString(),
+    lastOrderedAtIso: new Date(nowMs).toISOString(),
+    items: validItems.map((entry) => ({
+      productId: entry.product.id,
+      ...(typeof entry.product.wpProductId === 'number' && entry.product.wpProductId > 0
+        ? { wpProductId: entry.product.wpProductId }
+        : {}),
+      name: entry.product.name,
+      quantity: Math.max(1, Math.min(99, Math.round(entry.quantity))),
+      visualKey: entry.product.visualKey || 'dairy',
+    })),
+  };
+
+  return {
+    ok: true,
+    created,
+    subscriptions: [created, ...(Array.isArray(existing) ? existing : [])].slice(
+      0,
+      Math.max(1, limit)
+    ),
+  };
+}
+
+export function toggleSubscriptionPause(
+  existing: RecurringSubscription[],
+  subscriptionId: string
+): RecurringSubscription[] {
+  return (Array.isArray(existing) ? existing : []).map((sub) =>
+    sub.id === subscriptionId ? { ...sub, paused: !sub.paused } : sub
+  );
+}
+
+export function markSubscriptionOrdered(
+  existing: RecurringSubscription[],
+  subscriptionId: string,
+  nowMs = Date.now()
+): RecurringSubscription[] {
+  return (Array.isArray(existing) ? existing : []).map((sub) =>
+    sub.id === subscriptionId
+      ? {
+          ...sub,
+          lastOrderedAtIso: new Date(nowMs).toISOString(),
+          nextOrderAtIso: new Date(nowMs + sub.cadenceDays * 86_400_000).toISOString(),
+        }
+      : sub
+  );
+}
+
+export function deleteSubscription(
+  existing: RecurringSubscription[],
+  subscriptionId: string
+): RecurringSubscription[] {
+  return (Array.isArray(existing) ? existing : []).filter((sub) => sub.id !== subscriptionId);
+}
+
+export function getDueSubscriptions(
+  subscriptions: RecurringSubscription[],
+  nowMs = Date.now()
+): RecurringSubscription[] {
+  if (!Array.isArray(subscriptions)) return [];
+  return subscriptions.filter((sub) => {
+    if (!sub || sub.paused || sub.items.length === 0) return false;
+    const nextMs = Date.parse(sub.nextOrderAtIso);
+    return Number.isFinite(nextMs) && nextMs <= nowMs;
+  });
+}
+
+// 4. Promo Bundles resolution & cart discount evaluation
+export interface ResolvedBundle {
+  bundle: PromoBundle;
+  matchedItems: Array<{ product: AppProduct; quantity: number }>;
+  missingCount: number;
+  originalTotal: number;
+  discountAmount: number;
+  finalPrice: number;
+  available: boolean;
+}
+
+export function resolveBundleProducts(
+  bundle: PromoBundle,
+  products: AppProduct[]
+): ResolvedBundle {
+  const byId = new Map<number, AppProduct>();
+  for (const p of products) {
+    if (!p) continue;
+    byId.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      byId.set(p.wpProductId, p);
+    }
+  }
+
+  const matchedItems: Array<{ product: AppProduct; quantity: number }> = [];
+  let missingCount = 0;
+
+  for (const spec of bundle.items || []) {
+    const qty = Math.max(1, Math.min(20, Math.round(spec.quantity || 1)));
+    let match =
+      byId.get(spec.productId) ||
+      (spec.wpProductId ? byId.get(spec.wpProductId) : undefined);
+
+    if ((!match || !match.inStock || match.price <= 0) && spec.nameHint) {
+      const hint = normalizeSearchText(spec.nameHint);
+      if (hint.length >= 2) {
+        match = products.find(
+          (p) =>
+            p.inStock &&
+            p.price > 0 &&
+            normalizeSearchText(p.name).includes(hint)
+        );
+      }
+    }
+
+    if (!match || !match.inStock || match.price <= 0) {
+      missingCount += 1;
+      continue;
+    }
+
+    const existing = matchedItems.find((m) => m.product.id === match!.id);
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      matchedItems.push({ product: match, quantity: qty });
+    }
+  }
+
+  const originalTotal = matchedItems.reduce(
+    (sum, entry) => sum + entry.product.price * entry.quantity,
+    0
+  );
+  const pct = Math.max(0, Math.min(50, Number(bundle.discountPercent) || 0));
+  const discountAmount = Math.round((originalTotal * pct) / 100);
+  const finalPrice = Math.max(0, originalTotal - discountAmount);
+
+  return {
+    bundle,
+    matchedItems,
+    missingCount,
+    originalTotal,
+    discountAmount,
+    finalPrice,
+    available: matchedItems.length > 0 && missingCount === 0,
+  };
+}
+
+export function evaluateCartBundleDiscount(
+  cartItems: CartItem[],
+  bundles: PromoBundle[]
+): {
+  discountAmount: number;
+  appliedTitles: string[];
+  appliedBundleIds: string[];
+} {
+  if (!Array.isArray(cartItems) || cartItems.length === 0 || !Array.isArray(bundles) || bundles.length === 0) {
+    return { discountAmount: 0, appliedTitles: [], appliedBundleIds: [] };
+  }
+
+  const catalogInCart = cartItems.map((c) => c.product).filter(Boolean);
+  const qtyByProductId = new Map<number, number>();
+  for (const c of cartItems) {
+    if (!c || c.quantity <= 0 || !c.product?.id) continue;
+    qtyByProductId.set(c.product.id, (qtyByProductId.get(c.product.id) || 0) + c.quantity);
+  }
+
+  let bestDiscount = 0;
+  let bestTitle = '';
+  let bestId = '';
+
+  for (const bundle of bundles) {
+    const resolved = resolveBundleProducts(bundle, catalogInCart);
+    if (!resolved.available || resolved.discountAmount <= 0) continue;
+
+    let minBundleCopies = Infinity;
+    for (const reqItem of resolved.matchedItems) {
+      const inCartQty = qtyByProductId.get(reqItem.product.id) || 0;
+      const copies = Math.floor(inCartQty / reqItem.quantity);
+      minBundleCopies = Math.min(minBundleCopies, copies);
+    }
+
+    if (minBundleCopies >= 1 && Number.isFinite(minBundleCopies)) {
+      const totalBundleSavings = resolved.discountAmount;
+      if (totalBundleSavings > bestDiscount) {
+        bestDiscount = totalBundleSavings;
+        bestTitle = bundle.title;
+        bestId = bundle.id;
+      }
+    }
+  }
+
+  return bestDiscount > 0
+    ? {
+        discountAmount: bestDiscount,
+        appliedTitles: [bestTitle],
+        appliedBundleIds: [bestId],
+      }
+    : { discountAmount: 0, appliedTitles: [], appliedBundleIds: [] };
+}
+
+// 5. Wallet Cashback & Smart Consumption-Cycle Reminders
+export interface CashbackEvaluation {
+  enabled: boolean;
+  eligible: boolean;
+  amount: number;
+  percent: number;
+  expiryDays: number;
+  minOrderAmount: number;
+  remainingForMinOrder: number;
+}
+
+export function calculateOrderCashback(
+  subtotal: number,
+  config?: CashbackConfig | null
+): CashbackEvaluation {
+  const enabled = Boolean(config?.enabled && Number(config?.percent) > 0);
+  const percent = enabled ? Math.max(0, Math.min(50, Number(config?.percent || 0))) : 0;
+  const minOrderAmount = Math.max(0, Number(config?.minOrderAmount || 0));
+  const maxPerOrder = Math.max(0, Number(config?.maxPerOrder || 0));
+  const expiryDays = Math.max(1, Number(config?.expiryDays || 14));
+  const safeSubtotal = Math.max(0, Math.round(subtotal));
+
+  if (!enabled || safeSubtotal <= 0) {
+    return {
+      enabled,
+      eligible: false,
+      amount: 0,
+      percent,
+      expiryDays,
+      minOrderAmount,
+      remainingForMinOrder: Math.max(0, minOrderAmount - safeSubtotal),
+    };
+  }
+
+  if (safeSubtotal < minOrderAmount) {
+    return {
+      enabled: true,
+      eligible: false,
+      amount: 0,
+      percent,
+      expiryDays,
+      minOrderAmount,
+      remainingForMinOrder: minOrderAmount - safeSubtotal,
+    };
+  }
+
+  const rawReward = Math.round((safeSubtotal * percent) / 100);
+  const amount = maxPerOrder > 0 ? Math.min(maxPerOrder, rawReward) : rawReward;
+
+  return {
+    enabled: true,
+    eligible: amount > 0,
+    amount,
+    percent,
+    expiryDays,
+    minOrderAmount,
+    remainingForMinOrder: 0,
+  };
+}
+
+export interface ConsumptionReorderReminder {
+  product: AppProduct;
+  daysSinceLastPurchase: number;
+  estimatedCycleDays: number;
+  reasonText: string;
+}
+
+function estimateProductCycleDays(product: AppProduct): number {
+  const cat = normalizeSearchText(`${product.categoryId} ${product.categoryName} ${product.name}`);
+  if (cat.includes('لبن') || cat.includes('شیر') || cat.includes('ماست') || cat.includes('نان') || cat.includes('dairy') || cat.includes('bread')) {
+    return 4;
+  }
+  if (cat.includes('تخم') || cat.includes('گوشت') || cat.includes('مرغ') || cat.includes('میوه') || cat.includes('سبزی') || cat.includes('protein') || cat.includes('fruits')) {
+    return 7;
+  }
+  if (cat.includes('برنج') || cat.includes('روغن') || cat.includes('چای') || cat.includes('شوینده') || cat.includes('بهداشت') || cat.includes('canned') || cat.includes('cleaning')) {
+    return 18;
+  }
+  return 10;
+}
+
+export function findConsumptionReorderReminders(
+  orders: AppOrder[],
+  products: AppProduct[],
+  options?: {
+    nowMs?: number;
+    limit?: number;
+    cartQuantities?: Record<number, number>;
+  }
+): ConsumptionReorderReminder[] {
+  if (!Array.isArray(orders) || !Array.isArray(products)) return [];
+  const nowMs = options?.nowMs ?? Date.now();
+  const limit = options?.limit ?? 4;
+  const cartQuantities = options?.cartQuantities ?? {};
+
+  const byId = new Map<number, AppProduct>();
+  const byName = new Map<string, AppProduct>();
+  for (const p of products) {
+    if (!p || !p.inStock || p.price <= 0) continue;
+    byId.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      byId.set(p.wpProductId, p);
+    }
+    const norm = normalizeSearchText(p.name);
+    if (norm && !byName.has(norm)) byName.set(norm, p);
+  }
+
+  const lastPurchaseByProductId = new Map<number, { product: AppProduct; tsMs: number }>();
+
+  for (const ord of orders) {
+    if (!ord || ord.status === 'cancelled' || ord.status === 'pending') continue;
+    const ordMs = Date.parse(ord.createdAtIso);
+    if (!Number.isFinite(ordMs) || ordMs > nowMs) continue;
+
+    for (const item of ord.items || []) {
+      const matched =
+        byId.get(item.productId) ||
+        (item.wpProductId ? byId.get(item.wpProductId) : undefined) ||
+        byName.get(normalizeSearchText(item.name));
+      if (!matched) continue;
+      if ((cartQuantities[matched.id] || 0) > 0) continue;
+
+      const prev = lastPurchaseByProductId.get(matched.id);
+      if (!prev || ordMs > prev.tsMs) {
+        lastPurchaseByProductId.set(matched.id, { product: matched, tsMs: ordMs });
+      }
+    }
+  }
+
+  const reminders: Array<ConsumptionReorderReminder & { score: number }> = [];
+  for (const entry of lastPurchaseByProductId.values()) {
+    const daysSince = Math.floor((nowMs - entry.tsMs) / 86_400_000);
+    const cycle = estimateProductCycleDays(entry.product);
+    if (daysSince < cycle) continue;
+    reminders.push({
+      product: entry.product,
+      daysSinceLastPurchase: daysSince,
+      estimatedCycleDays: cycle,
+      reasonText: `حدود ${toPersianDigits(daysSince)} روز از خرید قبلی ${entry.product.name} گذشته است`,
+      score: daysSince / cycle,
+    });
+  }
+
+  return reminders
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, limit))
+    .map(({ score: _s, ...r }) => r);
+}
+
+// 6. Live 4-step dispatch progress timeline
+export const ORDER_PROGRESS_STEPS: ReadonlyArray<{
+  key: 'pending' | 'processing' | 'shipping' | 'completed';
+  label: string;
+}> = [
+  { key: 'pending', label: 'ثبت سفارش' },
+  { key: 'processing', label: 'آماده‌سازی' },
+  { key: 'shipping', label: 'ارسال با پیک' },
+  { key: 'completed', label: 'تحویل‌شده' },
+];
+
+export function getOrderTimelineState(status: OrderStatus): {
+  activeIndex: number;
+  isCancelled: boolean;
+  steps: Array<{
+    key: string;
+    label: string;
+    state: 'done' | 'current' | 'upcoming';
+  }>;
+} {
+  if (status === 'cancelled') {
+    return {
+      activeIndex: -1,
+      isCancelled: true,
+      steps: ORDER_PROGRESS_STEPS.map((step) => ({
+        ...step,
+        state: 'upcoming',
+      })),
+    };
+  }
+  const indexMap: Record<Exclude<OrderStatus, 'cancelled'>, number> = {
+    pending: 0,
+    on_hold: 1,
+    processing: 1,
+    shipping: 2,
+    completed: 3,
+  };
+  const activeIndex = indexMap[status] ?? 1;
+
+  return {
+    activeIndex,
+    isCancelled: false,
+    steps: ORDER_PROGRESS_STEPS.map((step, idx) => ({
+      ...step,
+      state:
+        idx < activeIndex || (status === 'completed' && idx === activeIndex)
+          ? 'done'
+          : idx === activeIndex
+            ? 'current'
+            : 'upcoming',
+    })),
+  };
+}
+
 
 
 

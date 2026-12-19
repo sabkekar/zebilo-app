@@ -306,8 +306,12 @@ function zabilo_assign_order_to_courier($order_id, $courier_user_id, $assigned_b
     }
   }
 
+  $courier_phone = sanitize_text_field((string) (get_user_meta($cid, '_zabilo_courier_phone', true) ?: get_user_meta($cid, 'billing_phone', true)));
   $order->update_meta_data('_zabilo_assigned_courier_id', (string) $cid);
   $order->update_meta_data('_zabilo_assigned_courier_name', $courier->display_name);
+  if ($courier_phone !== '') {
+    $order->update_meta_data('_zabilo_assigned_courier_phone', $courier_phone);
+  }
   $order->add_order_note('سفارش به پیک «' . $courier->display_name . '» محول شد.');
   $order->save();
 
@@ -335,6 +339,7 @@ function zabilo_unassign_order_courier($order_id) {
     if ($order instanceof WC_Order) {
       $order->delete_meta_data('_zabilo_assigned_courier_id');
       $order->delete_meta_data('_zabilo_assigned_courier_name');
+      $order->delete_meta_data('_zabilo_assigned_courier_phone');
       $order->save();
     }
   }

@@ -11,6 +11,8 @@ import {
   buildInviteMessage,
   buildWooOrderPayload,
   calculateCartSummary,
+  calculateOrderCashback,
+  canAddItemsToOrder,
   computeProductReviewSummary,
   computeWalletSplit,
   formatPersianDateLabel,
@@ -45,6 +47,7 @@ import {
   type ReferralConfig,
   type ReferralEntry,
   type ShippingMethodId,
+  type SubstitutionPolicy,
   type SupportTicket,
   type WalletSummary,
   type WalletTransaction,
@@ -633,6 +636,17 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
             ? raw.delivery.slots
             : SEED_REMOTE_CONFIG.delivery.slots,
       },
+      bundles:
+        Array.isArray(raw.bundles) && raw.bundles.length > 0
+          ? raw.bundles
+          : SEED_REMOTE_CONFIG.bundles,
+      cashback:
+        raw.cashback && typeof raw.cashback === 'object'
+          ? {
+              ...SEED_REMOTE_CONFIG.cashback!,
+              ...raw.cashback,
+            }
+          : SEED_REMOTE_CONFIG.cashback,
       appUpdate: normalizeAppUpdateConfig(raw.appUpdate),
     };
   } catch {
@@ -1502,6 +1516,7 @@ async function startServer() {
       useWallet?: boolean;
       customerNote?: string;
       couponCode?: string;
+      substitutionPolicy?: SubstitutionPolicy;
       items?: CartItem[];
     };
 
@@ -1565,6 +1580,12 @@ async function startServer() {
               useWallet: Boolean(body.useWallet),
               customerNote: body.customerNote,
               couponCode: body.couponCode,
+              substitutionPolicy:
+                body.substitutionPolicy === 'replace_similar' ||
+                body.substitutionPolicy === 'refund_wallet' ||
+                body.substitutionPolicy === 'call_first'
+                  ? body.substitutionPolicy
+                  : 'call_first',
               ...(typeof (bodyWithMeta as { paymentReturnUrl?: string }).paymentReturnUrl === 'string'
                 ? { paymentReturnUrl: (bodyWithMeta as { paymentReturnUrl?: string }).paymentReturnUrl }
                 : {}),
@@ -1764,8 +1785,16 @@ async function startServer() {
         {
           freeShippingThreshold: remoteDelivery.delivery.freeShippingThreshold,
           standardDeliveryFee: remoteDelivery.delivery.standardDeliveryFee,
+          bundles: remoteDelivery.bundles,
         }
       );
+      const safeSubPolicy: SubstitutionPolicy =
+        body.substitutionPolicy === 'replace_similar' ||
+        body.substitutionPolicy === 'refund_wallet' ||
+        body.substitutionPolicy === 'call_first'
+          ? body.substitutionPolicy
+          : 'call_first';
+      const cashbackEval = calculateOrderCashback(summary.subtotal, remoteDelivery.cashback);
 
       const requestedPaymentMethod: PaymentMethodId =
         body.paymentMethod === 'wallet' ? 'wallet' : 'online';
@@ -1802,6 +1831,7 @@ async function startServer() {
         paymentMethod: effectivePaymentMethod,
         customerNote: body.customerNote,
         couponCode: couponObj?.code,
+        substitutionPolicy: safeSubPolicy,
         items: body.items!,
         shippingFee: summary.shippingFee,
         discountAmount: summary.discountAmount,
@@ -1908,9 +1938,16 @@ async function startServer() {
         customerPhone,
         customerNote: body.customerNote,
         couponCode: couponObj?.code,
+        substitutionPolicy: safeSubPolicy,
         subtotal: summary.subtotal,
         shippingFee: summary.shippingFee,
         discountAmount: summary.discountAmount,
+        ...(summary.bundleDiscountAmount && summary.bundleDiscountAmount > 0
+          ? { bundleDiscountAmount: summary.bundleDiscountAmount }
+          : {}),
+        ...(cashbackEval.eligible && cashbackEval.amount > 0
+          ? { cashbackEarned: cashbackEval.amount }
+          : {}),
         ...(walletSplit.walletUsed > 0 ? { walletUsed: walletSplit.walletUsed } : {}),
         totalAmount: walletSplit.remainingPayable,
         items: body.items!.map((item) => ({
@@ -2184,6 +2221,132 @@ async function startServer() {
     }
 
     res.status(404).json({ ok: false, message: 'سفارش در انتظار پرداخت یافت نشد.' });
+  });
+
+  app.post('/api/store/orders/:id/add-items', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const orderIdParam = String(req.params.id || '').trim();
+    const rawItems = (req.body as { items?: CartItem[] })?.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      res.status(400).json({ ok: false, message: 'کالایی برای افزودن ارسال نشده است.' });
+      return;
+    }
+    const validItems = rawItems.filter(
+      (it) => it && it.product && it.product.inStock && Number(it.product.price) > 0 && Number(it.quantity) > 0
+    );
+    if (validItems.length === 0) {
+      res.status(422).json({ ok: false, message: 'کالاهای انتخابی ناموجود یا نامعتبر هستند.' });
+      return;
+    }
+
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    if (session.wpToken && /^\d+$/.test(orderIdParam)) {
+      try {
+        const remote = await fetch(
+          `${siteUrl}/wp-json/zabilo/v1/orders/${encodeURIComponent(orderIdParam)}/add-items`,
+          {
+            method: 'POST',
+            headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              items: validItems.map((it) => ({
+                productId: it.product.wpProductId || it.product.id,
+                quantity: Math.max(1, Math.min(50, Math.round(it.quantity))),
+              })),
+            }),
+            signal: AbortSignal.timeout(9000),
+          }
+        );
+        if (remote.status !== 404) {
+          const data = (await remote.json().catch(() => ({}))) as {
+            ok?: boolean;
+            order?: WooOrderRaw;
+            message?: string;
+          };
+          if (!remote.ok || !data.ok || !data.order) {
+            res.status(remote.status >= 400 ? remote.status : 400).json({
+              ok: false,
+              message: data.message || 'امکان افزودن کالا به این سفارش وجود نداشت.',
+            });
+            return;
+          }
+          const mapped = mapWooOrderToAppOrder(data.order);
+          localOrders = localOrders.map((o) =>
+            o.wpOrderId === mapped.wpOrderId || o.id === orderIdParam ? mapped : o
+          );
+          writeJsonSafe(ORDERS_FILE, localOrders);
+          res.json({ ok: true, order: mapped, message: data.message });
+          return;
+        }
+      } catch {
+        // Fallback to local order update below
+      }
+    }
+
+    const normPhone = normalizeIranPhone(session.phone);
+    const matched = localOrders.find(
+      (o) =>
+        (o.id === orderIdParam || String(o.wpOrderId || '') === orderIdParam || o.orderNumber === orderIdParam) &&
+        normalizeIranPhone(o.customerPhone) === normPhone
+    );
+    if (!matched) {
+      res.status(404).json({ ok: false, message: 'سفارش فعال مورد نظر یافت نشد.' });
+      return;
+    }
+    if (!canAddItemsToOrder(matched)) {
+      res.status(409).json({
+        ok: false,
+        message: 'این سفارش وارد مرحله ارسال شده و دیگر امکان افزودن کالا ندارد.',
+      });
+      return;
+    }
+
+    const mergedItems = [...matched.items];
+    for (const entry of validItems) {
+      const qty = Math.max(1, Math.min(50, Math.round(entry.quantity)));
+      const idx = mergedItems.findIndex(
+        (m) => m.productId === entry.product.id || (entry.product.wpProductId && m.wpProductId === entry.product.wpProductId)
+      );
+      if (idx >= 0) {
+        mergedItems[idx] = { ...mergedItems[idx], quantity: mergedItems[idx].quantity + qty };
+      } else {
+        mergedItems.push({
+          productId: entry.product.id,
+          wpProductId: entry.product.wpProductId,
+          name: entry.product.name,
+          quantity: qty,
+          unitPrice: entry.product.price,
+          image: entry.product.image,
+          visualKey: entry.product.visualKey,
+        });
+      }
+    }
+
+    const nextSubtotal = mergedItems.reduce((sum, it) => sum + it.unitPrice * it.quantity, 0);
+    const nextTotal = Math.max(
+      0,
+      nextSubtotal + matched.shippingFee - matched.discountAmount - (matched.walletUsed || 0)
+    );
+    const updatedOrder: AppOrder = {
+      ...matched,
+      items: mergedItems,
+      subtotal: nextSubtotal,
+      totalAmount: nextTotal,
+    };
+    localOrders = localOrders.map((o) => (o.id === matched.id ? updatedOrder : o));
+    writeJsonSafe(ORDERS_FILE, localOrders);
+    res.json({
+      ok: true,
+      order: updatedOrder,
+      message: `اقلام انتخاب‌شده به سفارش #${toPersianDigits(updatedOrder.orderNumber)} اضافه شدند.`,
+    });
   });
 
   app.post('/api/store/coupons/validate', async (req, res) => {

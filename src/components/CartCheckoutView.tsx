@@ -3,17 +3,21 @@ import {
   BookmarkPlus,
   AlertCircle,
   ArrowRight,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronLeft,
   Clock,
   CreditCard,
   ExternalLink,
+  Gift,
   Loader2,
   MapPin,
   MessageSquare,
   Minus,
+  Package,
   Plus,
+  PlusCircle,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -28,14 +32,19 @@ import {
 import {
   appendQuickOrderNote,
   calculateCartSummary,
+  calculateOrderCashback,
+  canAddItemsToOrder,
   computeWalletSplit,
   computeAvailableDeliverySlots,
   formatNumericFa,
   formatToman,
   getCartComplementSuggestions,
+  getSubstitutionPolicyLabel,
   isValidCoordinatePair,
   ORDER_NOTE_PRESETS,
   parseCheckoutPreferences,
+  SUBSCRIPTION_CADENCE_OPTIONS,
+  SUBSTITUTION_POLICY_OPTIONS,
   toPersianDigits,
   type AppOrder,
   type AppProduct,
@@ -45,6 +54,8 @@ import {
   type PaymentMethodId,
   type SavedShoppingList,
   type ShippingMethodId,
+  type SubscriptionCadenceDays,
+  type SubstitutionPolicy,
   type ZabiloRemoteConfig,
 } from '../lib/storeLogic';
 import {
@@ -86,6 +97,12 @@ interface CartCheckoutViewProps {
   onSaveCartAsList?: (name: string) => { ok: boolean; message?: string };
   onAddSavedListToCart?: (list: SavedShoppingList) => { ok: boolean; message?: string };
   onRepeatOrder?: (order: AppOrder) => { ok: boolean; message?: string };
+  activeAddableOrder?: AppOrder | null;
+  onAddCartToActiveOrder?: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
+  onCreateSubscriptionFromCart?: (
+    title: string,
+    cadenceDays: SubscriptionCadenceDays
+  ) => { ok: boolean; message?: string };
   onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
   onOrderUpdated?: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
@@ -118,6 +135,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   onSaveCartAsList,
   onAddSavedListToCart,
   onRepeatOrder,
+  activeAddableOrder = null,
+  onAddCartToActiveOrder,
+  onCreateSubscriptionFromCart,
   onOrderCreated,
   onOrderUpdated,
   onAddMoreProducts,
@@ -142,6 +162,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     null
   );
   const [emptyRecoveryNote, setEmptyRecoveryNote] = useState('');
+  const [subFormOpen, setSubFormOpen] = useState(false);
+  const [subTitle, setSubTitle] = useState('');
+  const [subCadence, setSubCadence] = useState<SubscriptionCadenceDays>(7);
+  const [subFeedback, setSubFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [addingToActiveOrder, setAddingToActiveOrder] = useState(false);
+  const [activeOrderFeedback, setActiveOrderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>(() => {
     if (
@@ -200,6 +226,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [useWallet, setUseWallet] = useState<boolean>(() =>
     Boolean(savedCheckoutPrefs.useWallet && walletBalance > 0)
   );
+  const [substitutionPolicy, setSubstitutionPolicy] = useState<SubstitutionPolicy>(
+    () => savedCheckoutPrefs.substitutionPolicy || 'call_first'
+  );
   const [orderNote, setOrderNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -242,8 +271,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     {
       freeShippingThreshold: remoteConfig.delivery.freeShippingThreshold,
       standardDeliveryFee: remoteConfig.delivery.standardDeliveryFee,
+      bundles: remoteConfig.bundles,
     }
   );
+  const cashbackEval = calculateOrderCashback(summary.subtotal, remoteConfig.cashback);
 
   const walletSplit = computeWalletSplit(walletBalance, summary.totalPayable, useWallet);
 
@@ -286,13 +317,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         JSON.stringify({
           shippingMethod,
           useWallet,
+          substitutionPolicy,
           ...(selectedAddressId ? { preferredAddressId: selectedAddressId } : {}),
         })
       );
     } catch {
       // Ignore quota error
     }
-  }, [selectedAddressId, shippingMethod, useWallet]);
+  }, [selectedAddressId, shippingMethod, substitutionPolicy, useWallet]);
 
   const lastEligibleOrder = useMemo(
     () =>
@@ -562,6 +594,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         useWallet,
         customerNote: orderNote.trim() || undefined,
         couponCode: appliedCoupon?.code,
+        substitutionPolicy,
         items,
       });
       if (!data.ok || !data.order) {
@@ -914,6 +947,30 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 </span>
               </div>
             )}
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500 shrink-0">سیاست جایگزینی کالا</span>
+              <span className="font-bold text-slate-800 text-left">
+                {getSubstitutionPolicyLabel(createdOrder.substitutionPolicy)}
+              </span>
+            </div>
+            {typeof createdOrder.bundleDiscountAmount === 'number' &&
+              createdOrder.bundleDiscountAmount > 0 && (
+                <div className="flex justify-between text-rose-600">
+                  <span>تخفیف ترکیبی پکیج</span>
+                  <span className="font-bold tabular-nums">
+                    - {formatToman(createdOrder.bundleDiscountAmount)}
+                  </span>
+                </div>
+              )}
+            {typeof createdOrder.cashbackEarned === 'number' &&
+              createdOrder.cashbackEarned > 0 && (
+                <div className="flex justify-between text-[#0F7B33]">
+                  <span>کش‌بک کیف پول این سفارش</span>
+                  <span className="font-bold tabular-nums">
+                    + {formatToman(createdOrder.cashbackEarned)}
+                  </span>
+                </div>
+              )}
             {typeof createdOrder.walletUsed === 'number' && createdOrder.walletUsed > 0 && (
               <div className="flex justify-between text-[#0F7B33]">
                 <span>کسر از کیف پول زبیلو</span>
@@ -1178,6 +1235,62 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 )}
               </div>
             )}
+
+            {/* Forgotten-item shortcut: add cart directly into active non-dispatched order */}
+            {activeAddableOrder &&
+              canAddItemsToOrder(activeAddableOrder) &&
+              onAddCartToActiveOrder && (
+                <div
+                  data-testid="cart-add-to-active-order"
+                  className="rounded-2xl bg-[#EEF6FF] border border-[#C6DDF8] p-3.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-[#154A8A]">
+                        سفارش فعال #{toPersianDigits(activeAddableOrder.orderNumber)} هنوز ارسال نشده است
+                      </p>
+                      <p className="text-[11px] text-[#1D5CA8]/90 mt-0.5">
+                        می‌توانید همین اقلام را بدون هزینه ارسال جدید به آن اضافه کنید.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={addingToActiveOrder || items.some((entry) => !entry.product.inStock)}
+                      onClick={async () => {
+                        setAddingToActiveOrder(true);
+                        setActiveOrderFeedback(null);
+                        try {
+                          const res = await onAddCartToActiveOrder(activeAddableOrder);
+                          setActiveOrderFeedback({
+                            ok: res.ok,
+                            text:
+                              res.message ||
+                              (res.ok
+                                ? `اقلام به سفارش #${toPersianDigits(activeAddableOrder.orderNumber)} اضافه شدند.`
+                                : 'امکان افزودن به سفارش فعال وجود نداشت.'),
+                          });
+                        } finally {
+                          setAddingToActiveOrder(false);
+                        }
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-[#1D63B8] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#175197] disabled:opacity-50 transition shrink-0"
+                    >
+                      <PlusCircle className="w-4 h-4" />
+                      <span>{addingToActiveOrder ? 'در حال افزودن...' : 'افزودن به سفارش فعال'}</span>
+                    </button>
+                  </div>
+                  {activeOrderFeedback && (
+                    <p
+                      role="status"
+                      className={`text-[11px] font-bold ${
+                        activeOrderFeedback.ok ? 'text-[#0F7B33]' : 'text-rose-600'
+                      }`}
+                    >
+                      {activeOrderFeedback.text}
+                    </p>
+                  )}
+                </div>
+              )}
 
             {/* Free Shipping Progress */}
             <div className="rounded-2xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex items-center justify-between gap-3">
@@ -1460,14 +1573,40 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       : formatToman(summary.shippingFee)}
                   </span>
                 </div>
-                {summary.discountAmount > 0 && (
+                {summary.bundleDiscountAmount && summary.bundleDiscountAmount > 0 ? (
+                  <div
+                    data-testid="cart-bundle-discount"
+                    className="flex justify-between text-[#0F7B33]"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <Package className="w-3.5 h-3.5" />
+                      <span>
+                        تخفیف پکیج
+                        {summary.appliedBundleTitles && summary.appliedBundleTitles[0]
+                          ? ` (${summary.appliedBundleTitles[0]})`
+                          : ''}
+                      </span>
+                    </span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.bundleDiscountAmount)}
+                    </span>
+                  </div>
+                ) : null}
+                {(summary.couponDiscountAmount ?? 0) > 0 ? (
+                  <div className="flex justify-between text-rose-600">
+                    <span>تخفیف کد</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.couponDiscountAmount || 0)}
+                    </span>
+                  </div>
+                ) : summary.discountAmount > 0 && !(summary.bundleDiscountAmount && summary.bundleDiscountAmount > 0) ? (
                   <div className="flex justify-between text-rose-600">
                     <span>تخفیف</span>
                     <span className="font-bold tabular-nums">
                       - {formatToman(summary.discountAmount)}
                     </span>
                   </div>
-                )}
+                ) : null}
                 <div className="pt-2.5 border-t border-slate-100 flex justify-between text-sm">
                   <span className="font-extrabold text-slate-900">مبلغ قابل پرداخت</span>
                   <span className="font-black text-[#0F7B33] tabular-nums">
@@ -1475,6 +1614,28 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   </span>
                 </div>
               </div>
+
+              {cashbackEval.enabled && (
+                <div
+                  data-testid="cart-cashback-banner"
+                  className={`rounded-2xl px-3 py-2.5 text-[11px] flex items-center gap-2 ${
+                    cashbackEval.eligible
+                      ? 'bg-[#EFF7F1] border border-[#CBE5D2] text-[#114222]'
+                      : 'bg-slate-50 border border-slate-200/80 text-slate-600'
+                  }`}
+                >
+                  <Gift
+                    className={`w-4 h-4 shrink-0 ${
+                      cashbackEval.eligible ? 'text-[#0F7B33]' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="leading-4 tabular-nums">
+                    {cashbackEval.eligible
+                      ? `پاداش این خرید: ${formatToman(cashbackEval.amount)} کش‌بک کیف پول (${toPersianDigits(cashbackEval.percent)}٪، اعتبار ${toPersianDigits(cashbackEval.expiryDays)} روز)`
+                      : `با افزودن ${formatToman(cashbackEval.remainingForMinOrder)} دیگر، ${toPersianDigits(cashbackEval.percent)}٪ کش‌بک کیف پول هدیه می‌گیرید.`}
+                  </span>
+                </div>
+              )}
 
               {items.some((entry) => !entry.product.inStock) && (
                 <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-medium text-rose-700">
@@ -1576,6 +1737,87 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       }`}
                     >
                       {saveListFeedback.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {onCreateSubscriptionFromCart && (
+                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <button
+                    type="button"
+                    data-testid="create-subscription-toggle"
+                    onClick={() => {
+                      setSubFormOpen((prev) => !prev);
+                      setSubFeedback(null);
+                    }}
+                    className="w-full h-10 rounded-xl bg-[#FFF8EB] border border-[#F2DAA8] text-amber-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#FEF1D4] transition"
+                  >
+                    <CalendarClock className="w-4 h-4" />
+                    <span>تبدیل این سبد به خرید دوره‌ای</span>
+                  </button>
+
+                  {subFormOpen && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const res = onCreateSubscriptionFromCart(subTitle, subCadence);
+                        if (res.ok) {
+                          setSubFeedback({
+                            ok: true,
+                            text: res.message || 'خرید دوره‌ای ثبت شد و در بخش خرید سریع فعال است.',
+                          });
+                          setSubTitle('');
+                          setSubFormOpen(false);
+                        } else {
+                          setSubFeedback({
+                            ok: false,
+                            text: res.message || 'ثبت خرید دوره‌ای ناموفق بود.',
+                          });
+                        }
+                      }}
+                      className="space-y-2.5 rounded-2xl bg-[#FFFBF2] border border-[#F2DAA8] p-3"
+                    >
+                      <input
+                        type="text"
+                        value={subTitle}
+                        onChange={(e) => setSubTitle(e.target.value)}
+                        placeholder="عنوان اشتراک (مثلاً شیر و نان هفتگی)"
+                        className="w-full h-9 rounded-xl bg-white border border-amber-200 px-3 text-xs focus:outline-none focus:border-[#0F7B33]"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {SUBSCRIPTION_CADENCE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.days}
+                            type="button"
+                            onClick={() => setSubCadence(opt.days)}
+                            className={`h-8 rounded-lg text-[11px] font-bold border transition ${
+                              subCadence === opt.days
+                                ? 'bg-[#0F7B33] text-white border-[#0F7B33]'
+                                : 'bg-white text-slate-700 border-amber-200 hover:border-[#0F7B33]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full h-9 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
+                      >
+                        فعال‌سازی خرید دوره‌ای
+                      </button>
+                    </form>
+                  )}
+
+                  {subFeedback && (
+                    <p
+                      role="status"
+                      className={`text-xs font-semibold ${
+                        subFeedback.ok ? 'text-[#0F7B33]' : 'text-rose-600'
+                      }`}
+                    >
+                      {subFeedback.text}
                     </p>
                   )}
                 </div>
@@ -1856,6 +2098,46 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Substitution Policy Selector */}
+            <div
+              data-testid="checkout-substitution-policy"
+              className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5"
+            >
+              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <RefreshCw className="w-4 h-4 text-[#0F7B33]" />
+                <span>اگر کالایی هنگام بسته‌بندی تمام شده بود چه کنیم؟</span>
+              </div>
+              <div className="space-y-2">
+                {SUBSTITUTION_POLICY_OPTIONS.map((opt) => {
+                  const active = substitutionPolicy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSubstitutionPolicy(opt.id)}
+                      className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
+                        active
+                          ? 'border-[#0F7B33] bg-[#F5FBF6]'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-extrabold text-slate-900">{opt.title}</p>
+                        <p className="text-[11px] text-slate-500 leading-4">{opt.subtitle}</p>
+                      </div>
+                      <span
+                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                          active ? 'border-[#0F7B33]' : 'border-slate-300'
+                        }`}
+                      >
+                        {active && <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* Payment & Summary Column */}
@@ -1878,11 +2160,34 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       : formatToman(summary.shippingFee)}
                   </span>
                 </div>
-                {summary.discountAmount > 0 && (
+                {summary.bundleDiscountAmount && summary.bundleDiscountAmount > 0 ? (
+                  <div className="flex justify-between text-[#0F7B33]">
+                    <span>تخفیف ترکیبی پکیج</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.bundleDiscountAmount)}
+                    </span>
+                  </div>
+                ) : null}
+                {(summary.couponDiscountAmount ?? 0) > 0 ? (
+                  <div className="flex justify-between text-rose-600">
+                    <span>تخفیف کد</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(summary.couponDiscountAmount || 0)}
+                    </span>
+                  </div>
+                ) : summary.discountAmount > 0 && !(summary.bundleDiscountAmount && summary.bundleDiscountAmount > 0) ? (
                   <div className="flex justify-between text-rose-600">
                     <span>تخفیف</span>
                     <span className="font-bold tabular-nums">
                       - {formatToman(summary.discountAmount)}
+                    </span>
+                  </div>
+                ) : null}
+                {cashbackEval.eligible && (
+                  <div className="flex justify-between text-[#0F7B33]">
+                    <span>کش‌بک کیف پول (پس از تحویل)</span>
+                    <span className="font-bold tabular-nums">
+                      + {formatToman(cashbackEval.amount)}
                     </span>
                   </div>
                 )}

@@ -8,15 +8,21 @@ import {
   Hourglass,
   MapPin,
   PhoneCall,
+  PlusCircle,
   RefreshCw,
   RotateCcw,
   Search,
   Truck,
+  UserRound,
   X,
   XCircle,
 } from 'lucide-react';
 import {
+  canAddItemsToOrder,
   formatToman,
+  getOrderTimelineState,
+  getSubstitutionPolicyLabel,
+  sanitizeSafeTelPhone,
   toEnglishDigits,
   toPersianDigits,
   type AppOrder,
@@ -36,6 +42,7 @@ interface OrdersViewProps {
   onCheckOrderPaymentStatus: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
   onCancelPendingOrder: (order: AppOrder) => Promise<{ ok: boolean; message?: string }>;
   onReorderOrder?: (order: AppOrder) => { ok: boolean; message?: string };
+  onAddMoreToOrder?: (order: AppOrder) => void;
   onRefreshOrders: () => void;
 }
 
@@ -102,6 +109,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onCheckOrderPaymentStatus,
   onCancelPendingOrder,
   onReorderOrder,
+  onAddMoreToOrder,
   onRefreshOrders,
 }) => {
   const [filter, setFilter] = useState<OrderStatus | 'all'>(initialFilter);
@@ -266,6 +274,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const StatusIcon = badge.Icon;
             const visibleThumbs = order.items.slice(0, 3);
             const extraCount = Math.max(0, order.items.length - 3);
+            const timeline = getOrderTimelineState(order.status);
+            const courierTel = sanitizeSafeTelPhone(order.courierPhone);
+            const canAddMore = Boolean(onAddMoreToOrder && canAddItemsToOrder(order));
 
             return (
               <article
@@ -385,9 +396,45 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   )
                 )}
 
-                {/* Footer row: Delivery time + Payment */}
+                {/* Footer row: Live Timeline + Delivery time + Payment + Courier + Delivery Code */}
                 {order.status !== 'cancelled' && (
-                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                  <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+                    {/* 4-step live progress timeline */}
+                    <div
+                      data-testid="order-live-timeline"
+                      aria-label="مراحل ارسال سفارش"
+                      className="grid grid-cols-4 gap-1"
+                    >
+                      {timeline.steps.map((step) => {
+                        const isDone = step.state === 'done';
+                        const isCurrent = step.state === 'current';
+                        return (
+                          <div key={step.key} className="space-y-1 text-center">
+                            <div
+                              className={`h-1.5 rounded-full transition ${
+                                isDone
+                                  ? 'bg-[#0F7B33]'
+                                  : isCurrent
+                                    ? 'bg-[#34A853]'
+                                    : 'bg-slate-200'
+                              }`}
+                            />
+                            <p
+                              className={`text-[10px] leading-tight truncate ${
+                                isCurrent
+                                  ? 'font-extrabold text-[#0F7B33]'
+                                  : isDone
+                                    ? 'font-bold text-slate-700'
+                                    : 'font-medium text-slate-400'
+                              }`}
+                            >
+                              {step.label}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
                       <div className="inline-flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5 text-[#0F7B33]" />
@@ -404,6 +451,40 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <span>{order.paymentMethodTitle}</span>
                       </div>
                     </div>
+
+                    {(order.courierName || courierTel) && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F2F7FF] border border-[#D4E4FC] px-3 py-1.5 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-[#1D4E89] min-w-0 truncate">
+                          <UserRound className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            پیک سفارش: {order.courierName || 'پیک زبیلو'}
+                          </span>
+                        </span>
+                        {courierTel && (
+                          <a
+                            href={`tel:${courierTel}`}
+                            data-testid="order-call-courier"
+                            aria-label={`تماس مستقیم با پیک ${order.courierName || 'زبیلو'}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-[#C6DCF9] font-extrabold text-[#1D63B8] hover:bg-[#EBF4FF] whitespace-nowrap shrink-0 transition"
+                          >
+                            <PhoneCall className="w-3 h-3" />
+                            <span>تماس با پیک</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    {canAddMore && onAddMoreToOrder && (
+                      <button
+                        type="button"
+                        data-testid="order-add-more-btn"
+                        onClick={() => onAddMoreToOrder(order)}
+                        className="w-full h-9 rounded-xl border border-dashed border-[#A7D3B4] bg-[#F7FBF8] text-[11px] font-bold text-[#0F7B33] inline-flex items-center justify-center gap-1.5 hover:bg-[#EFF7F1] transition"
+                      >
+                        <PlusCircle className="w-3.5 h-3.5" />
+                        <span>افزودن کالا به این سفارش</span>
+                      </button>
+                    )}
 
                     {order.deliveryCode && order.status !== 'completed' && (
                       <div className="flex items-center justify-between bg-[#EBF7EE] border border-[#CBE5D2] rounded-xl px-3 py-1.5 text-[11px]">
@@ -595,6 +676,36 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   {selectedOrder.paymentMethodTitle}
                 </span>
               </div>
+              {selectedOrder.substitutionPolicy && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">سیاست جایگزینی کالا</span>
+                  <span className="font-bold text-slate-800">
+                    {getSubstitutionPolicyLabel(selectedOrder.substitutionPolicy)}
+                  </span>
+                </div>
+              )}
+              {(selectedOrder.courierName || sanitizeSafeTelPhone(selectedOrder.courierPhone)) && (
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500">پیک سفارش</span>
+                  <div className="inline-flex items-center gap-2">
+                    <span className="font-bold text-slate-800">
+                      {selectedOrder.courierName || 'پیک زبیلو'}
+                    </span>
+                    {(() => {
+                      const tel = sanitizeSafeTelPhone(selectedOrder.courierPhone);
+                      return tel ? (
+                        <a
+                          href={`tel:${tel}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EBF4FF] text-[#1D63B8] font-bold hover:underline"
+                        >
+                          <PhoneCall className="w-3 h-3" />
+                          <span>تماس</span>
+                        </a>
+                      ) : null;
+                    })()}
+                  </div>
+                </div>
+              )}
               {selectedOrder.gatewayTrackingNumber && (
                 <div className="flex justify-between">
                   <span className="text-slate-500">کد رهگیری شاپرک</span>
@@ -627,6 +738,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </span>
                 </div>
               )}
+              {typeof selectedOrder.bundleDiscountAmount === 'number' &&
+                selectedOrder.bundleDiscountAmount > 0 && (
+                  <div className="flex justify-between text-[#0F7B33]">
+                    <span>تخفیف ترکیبی پکیج</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(selectedOrder.bundleDiscountAmount)}
+                    </span>
+                  </div>
+                )}
               {typeof selectedOrder.walletUsed === 'number' && selectedOrder.walletUsed > 0 && (
                 <div className="flex justify-between text-[#0F7B33]">
                   <span>کسر از کیف پول زبیلو</span>
@@ -635,6 +755,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </span>
                 </div>
               )}
+              {typeof selectedOrder.cashbackEarned === 'number' &&
+                selectedOrder.cashbackEarned > 0 && (
+                  <div className="flex justify-between text-[#0F7B33]">
+                    <span>کش‌بک پاداش این سفارش</span>
+                    <span className="font-bold tabular-nums">
+                      + {formatToman(selectedOrder.cashbackEarned)}
+                    </span>
+                  </div>
+                )}
               <div className="flex justify-between pt-2 border-t border-slate-100 text-sm">
                 <span className="font-extrabold text-slate-900">مبلغ کل</span>
                 <span className="font-black text-[#0F7B33] tabular-nums">

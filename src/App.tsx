@@ -55,15 +55,21 @@ import {
   buildSavedListCartPlan,
   calculateCartSummary,
   createSavedShoppingList,
+  createSubscriptionFromCart,
   deleteSavedShoppingList,
+  deleteSubscription,
   evaluateAppUpdate,
   findNewlyRestockedWatchedProducts,
   formatToman,
+  getActiveAddableOrder,
+  getDueSubscriptions,
+  markSubscriptionOrdered,
   mergeCatalogProducts,
   normalizeIranPhone,
   parseRecentSearchList,
   parseRestockWatchIds,
   parseSavedShoppingLists,
+  parseSubscriptions,
   popNavigationStack,
   pushNavigationStack,
   recordRecentSearchQuery,
@@ -73,6 +79,7 @@ import {
   sanitizeSafeUpdateUrl,
   shouldTriggerHorizontalSwipeBack,
   toggleRestockWatchId,
+  toggleSubscriptionPause,
   toPersianDigits,
   type ActiveAppRoute,
   type AppCategory,
@@ -86,10 +93,14 @@ import {
   type OrderStatus,
   type PushNotificationData,
   type PushNotificationItem,
+  type RecurringSubscription,
+  type ResolvedBundle,
   type SavedShoppingList,
+  type SubscriptionCadenceDays,
   type ZabiloRemoteConfig,
 } from './lib/storeLogic';
 import {
+  addItemsToActiveOrder,
   cancelPendingOrder,
   fetchPushNotifications,
   fetchStoreProductsByFilter,
@@ -246,6 +257,12 @@ export default function App() {
         window.localStorage.getItem('zabilo_saved_lists_v1'),
         12
       );
+    }
+    return [];
+  });
+  const [subscriptions, setSubscriptions] = useState<RecurringSubscription[]>(() => {
+    if (typeof window !== 'undefined') {
+      return parseSubscriptions(window.localStorage.getItem('zabilo_subscriptions_v1'), 15);
     }
     return [];
   });
@@ -787,8 +804,19 @@ export default function App() {
       calculateCartSummary(cartItems, appliedCoupon, 0, {
         freeShippingThreshold: remoteConfig.delivery.freeShippingThreshold,
         standardDeliveryFee: remoteConfig.delivery.standardDeliveryFee,
+        bundles: remoteConfig.bundles,
       }),
-    [cartItems, appliedCoupon, remoteConfig.delivery]
+    [cartItems, appliedCoupon, remoteConfig.delivery, remoteConfig.bundles]
+  );
+
+  const dueSubscriptions = useMemo(
+    () => getDueSubscriptions(subscriptions),
+    [subscriptions]
+  );
+
+  const activeAddableOrder = useMemo(
+    () => getActiveAddableOrder(orders),
+    [orders]
   );
 
   const handleUpdateCartQty = (product: AppProduct, delta: number) => {
@@ -899,6 +927,140 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const persistSubscriptions = (next: RecurringSubscription[]) => {
+    setSubscriptions(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('zabilo_subscriptions_v1', JSON.stringify(next));
+      } catch {
+        // Ignore quota error
+      }
+    }
+  };
+
+  const handleAddBundleToCart = (resolved: ResolvedBundle) => {
+    const addable = resolved.matchedItems.filter(
+      (entry) => entry.product.inStock && entry.product.price > 0 && entry.quantity > 0
+    );
+    if (addable.length === 0) return;
+
+    setCartItems((prev) => {
+      let next = prev;
+      for (const entry of addable) {
+        next = applyCartQuantityDelta(next, entry.product, entry.quantity);
+      }
+      return next;
+    });
+
+    setReorderBannerMessage(
+      `پکیج «${resolved.bundle.title}» با ${toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف ترکیبی به سبد خرید اضافه شد.`
+    );
+    navigateTo('cart');
+  };
+
+  const handleCreateSubscriptionFromCart = (
+    title: string,
+    cadenceDays: SubscriptionCadenceDays
+  ): { ok: boolean; message?: string } => {
+    const res = createSubscriptionFromCart(subscriptions, title, cadenceDays, cartItems);
+    if (!res.ok) {
+      return { ok: false, message: res.message };
+    }
+    persistSubscriptions(res.subscriptions);
+    return {
+      ok: true,
+      message: `خرید دوره‌ای «${res.created.title}» فعال شد و در بخش خرید سریع در دسترس است.`,
+    };
+  };
+
+  const handleOrderSubscriptionNow = (
+    sub: RecurringSubscription
+  ): { ok: boolean; message?: string } => {
+    const byId = new Map<number, AppProduct>();
+    for (const p of products) {
+      byId.set(p.id, p);
+      if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+        byId.set(p.wpProductId, p);
+      }
+    }
+
+    const addable: Array<{ product: AppProduct; quantity: number }> = [];
+    const unavailableNames: string[] = [];
+
+    for (const item of sub.items) {
+      const matched =
+        byId.get(item.productId) ||
+        (item.wpProductId ? byId.get(item.wpProductId) : undefined) ||
+        products.find((p) => p.name === item.name);
+      if (!matched || !matched.inStock || matched.price <= 0) {
+        unavailableNames.push(item.name);
+        continue;
+      }
+      addable.push({ product: matched, quantity: Math.max(1, Math.min(99, item.quantity)) });
+    }
+
+    if (addable.length === 0) {
+      return {
+        ok: false,
+        message: 'متأسفانه اقلام این خرید دوره‌ای در حال حاضر ناموجود هستند.',
+      };
+    }
+
+    setCartItems((prev) => {
+      let next = prev;
+      for (const entry of addable) {
+        next = applyCartQuantityDelta(next, entry.product, entry.quantity);
+      }
+      return next;
+    });
+
+    persistSubscriptions(markSubscriptionOrdered(subscriptions, sub.id));
+
+    if (unavailableNames.length > 0) {
+      setReorderBannerMessage(
+        `اقلام موجود اشتراک «${sub.title}» به سبد اضافه شد (${toPersianDigits(unavailableNames.length)} مورد ناموجود بود).`
+      );
+    } else {
+      setReorderBannerMessage(
+        `همه اقلام اشتراک دوره‌ای «${sub.title}» به سبد خرید اضافه شد.`
+      );
+    }
+    navigateTo('cart');
+    return { ok: true };
+  };
+
+  const handleToggleSubscriptionPause = (subId: string) => {
+    persistSubscriptions(toggleSubscriptionPause(subscriptions, subId));
+  };
+
+  const handleDeleteSubscription = (subId: string) => {
+    persistSubscriptions(deleteSubscription(subscriptions, subId));
+  };
+
+  const handleAddCartToActiveOrder = async (
+    order: AppOrder
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const res = await addItemsToActiveOrder(String(order.wpOrderId || order.id), cartItems);
+    if (!res.ok) {
+      return { ok: false, message: res.message || 'خطا در افزودن کالا به سفارش فعال.' };
+    }
+    if (res.order) {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id || (res.order?.wpOrderId && o.wpOrderId === res.order.wpOrderId)
+            ? res.order!
+            : o
+        )
+      );
+    }
+    setCartItems([]);
+    setAppliedCoupon(null);
+    setReorderBannerMessage(null);
+    setOrdersFilter('all');
+    navigateTo('orders');
+    return { ok: true, message: res.message };
   };
 
   const handleBulkAddFavoritesToCart = (productsToAdd: AppProduct[]) => {
@@ -1689,7 +1851,13 @@ export default function App() {
             unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
             onOpenBanner={handleOpenBanner}
             lastOrder={lastEligibleOrder}
+            orders={orders}
+            bundles={remoteConfig.bundles}
+            dueSubscriptions={dueSubscriptions}
             onReorderOrder={handleReorderOrder}
+            onAddBundle={handleAddBundleToCart}
+            onOrderDueSubscription={handleOrderSubscriptionNow}
+            onOpenQuickBuy={() => navigateTo('quick-buy')}
             recentSearches={recentSearches}
             onRecordRecentSearch={handleRecordRecentSearch}
             onRemoveRecentSearch={handleRemoveRecentSearch}
@@ -1780,6 +1948,7 @@ export default function App() {
             products={products}
             orders={orders}
             savedLists={savedLists}
+            subscriptions={subscriptions}
             cartQuantities={cartQuantities}
             cartSubtotal={cartSummary.subtotal}
             cartUnits={cartSummary.totalUnits}
@@ -1790,6 +1959,9 @@ export default function App() {
             onUpdateCartQty={handleUpdateCartQty}
             onApplySavedList={handleApplySavedList}
             onDeleteSavedList={handleDeleteSavedList}
+            onOrderSubscriptionNow={handleOrderSubscriptionNow}
+            onToggleSubscriptionPause={handleToggleSubscriptionPause}
+            onDeleteSubscription={handleDeleteSubscription}
             onQuickCheckout={() => navigateTo('checkout')}
             onOpenCart={() => navigateTo('cart')}
           />
@@ -1836,6 +2008,9 @@ export default function App() {
             onSaveCartAsList={handleSaveCartAsList}
             onAddSavedListToCart={handleApplySavedList}
             onRepeatOrder={handleReorderOrder}
+            activeAddableOrder={activeAddableOrder}
+            onAddCartToActiveOrder={handleAddCartToActiveOrder}
+            onCreateSubscriptionFromCart={handleCreateSubscriptionFromCart}
             onOrderCreated={(order, newWalletBalance) => {
               setOrders((prev) => [order, ...prev]);
               setReorderBannerMessage(null);
@@ -1880,6 +2055,7 @@ export default function App() {
             onCheckOrderPaymentStatus={handleCheckOrderPaymentStatus}
             onCancelPendingOrder={handleCancelPendingOrder}
             onReorderOrder={handleReorderOrder}
+            onAddMoreToOrder={() => navigateTo('home')}
             onRefreshOrders={() => void loadCatalogAndOrders(true)}
           />
         )}

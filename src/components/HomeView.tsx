@@ -2,30 +2,38 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  CalendarClock,
   Clock,
   Heart,
   Mic,
   Minus,
+  Package,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   ShoppingBasket,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   buildReorderCartPlan,
+  findConsumptionReorderReminders,
   formatToman,
   productMatchesCategory,
   resolveBannerAction,
+  resolveBundleProducts,
   searchCatalogProducts,
   toPersianDigits,
   type AppCategory,
   type AppOrder,
   type AppProduct,
   type AppPromoBanner,
+  type PromoBundle,
+  type RecurringSubscription,
+  type ResolvedBundle,
 } from '../lib/storeLogic';
 import {
   CategoryVisual,
@@ -56,7 +64,13 @@ interface HomeViewProps {
   unreadNotificationsCount?: number;
   onOpenBanner?: (banner: AppPromoBanner) => void;
   lastOrder?: AppOrder;
+  orders?: AppOrder[];
+  bundles?: PromoBundle[];
+  dueSubscriptions?: RecurringSubscription[];
   onReorderOrder?: (order: AppOrder) => { ok: boolean; message?: string };
+  onAddBundle?: (resolved: ResolvedBundle) => void;
+  onOrderDueSubscription?: (sub: RecurringSubscription) => void;
+  onOpenQuickBuy?: () => void;
   recentSearches?: string[];
   onRecordRecentSearch?: (query: string) => void;
   onRemoveRecentSearch?: (query: string) => void;
@@ -95,7 +109,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   unreadNotificationsCount = 0,
   onOpenBanner,
   lastOrder,
+  orders = [],
+  bundles = [],
+  dueSubscriptions = [],
   onReorderOrder,
+  onAddBundle,
+  onOrderDueSubscription,
+  onOpenQuickBuy,
   recentSearches = [],
   onRecordRecentSearch,
   onRemoveRecentSearch,
@@ -142,6 +162,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const lastOrderPlan =
     lastOrder && onReorderOrder ? buildReorderCartPlan(lastOrder, products) : null;
   const canRepeatLastOrder = Boolean(lastOrder && lastOrderPlan && lastOrderPlan.addableItems.length > 0);
+  const resolvedBundles = useMemo(
+    () =>
+      bundles
+        .map((bundle) => resolveBundleProducts(bundle, products))
+        .filter((resolved) => resolved.available),
+    [bundles, products]
+  );
+  const consumptionReminders = useMemo(
+    () => findConsumptionReorderReminders(orders, products, { cartQuantities, limit: 4 }),
+    [cartQuantities, orders, products]
+  );
   const safeSlideIdx = ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length;
   const currentSlide = activeBanners[safeSlideIdx];
 
@@ -842,6 +873,194 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <RotateCcw className="w-4 h-4" />
             <span>خرید مجدد یکجا</span>
           </button>
+        </section>
+      )}
+
+      {/* Due Recurring Subscription Reminder */}
+      {dueSubscriptions.length > 0 && onOrderDueSubscription && (
+        <section
+          aria-label="یادآور خرید دوره‌ای"
+          data-testid="home-due-subscriptions"
+          className="rounded-3xl bg-[#FFF8EB] border border-[#F5DCB0] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <CalendarClock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-amber-950 truncate">
+                زمان سفارش دوره‌ای «{dueSubscriptions[0].title}» رسیده است
+              </p>
+              <p className="text-[11px] text-amber-800/90 mt-0.5 tabular-nums truncate">
+                {toPersianDigits(dueSubscriptions[0].items.length)} قلم کالا · هر{' '}
+                {toPersianDigits(dueSubscriptions[0].cadenceDays)} روز یک‌بار
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOrderDueSubscription(dueSubscriptions[0])}
+              className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
+            >
+              افزودن به سبد
+            </button>
+            {onOpenQuickBuy && (
+              <button
+                type="button"
+                onClick={onOpenQuickBuy}
+                className="h-9 px-3 rounded-xl bg-white border border-[#E9D1A1] text-amber-900 text-xs font-bold hover:bg-amber-50 transition"
+              >
+                مدیریت
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Ready-Made Promo Bundles Carousel */}
+      {resolvedBundles.length > 0 && onAddBundle && (
+        <section
+          aria-label="پکیج‌های آماده با تخفیف ترکیبی"
+          data-testid="home-promo-bundles"
+          className="space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-[#0F7B33]" />
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                پکیج‌های اقتصادی آماده
+              </h2>
+            </div>
+            <span className="text-[11px] font-bold text-[#0F7B33]">
+              تخفیف ترکیبی خودکار
+            </span>
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+            {resolvedBundles.map((resolved) => (
+              <article
+                key={resolved.bundle.id}
+                className="w-[272px] sm:w-[292px] shrink-0 rounded-3xl bg-white border border-[#D4EAD9] p-4 flex flex-col justify-between gap-3 shadow-2xs"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-extrabold text-slate-900 line-clamp-1">
+                        {resolved.bundle.title}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                        {resolved.bundle.subtitle}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
+                      {toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {resolved.matchedItems.slice(0, 4).map(({ product, quantity }) => (
+                      <div
+                        key={product.id}
+                        title={`${product.name} (×${quantity})`}
+                        className="relative w-12 h-12 rounded-xl bg-[#FAFDFB] border border-slate-100 p-0.5 flex items-center justify-center overflow-hidden"
+                      >
+                        <ProductVisual
+                          image={product.image}
+                          visualKey={product.visualKey}
+                          name={product.name}
+                        />
+                        {quantity > 1 && (
+                          <span className="absolute bottom-0 left-0 px-1 rounded-tr-md bg-[#0F7B33] text-white text-[9px] font-bold tabular-nums">
+                            ×{toPersianDigits(quantity)}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-slate-400 line-through tabular-nums">
+                      {formatToman(resolved.originalTotal)}
+                    </p>
+                    <p className="text-sm font-black text-[#0F7B33] tabular-nums">
+                      {formatToman(resolved.finalPrice)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`add-bundle-${resolved.bundle.id}`}
+                    onClick={() => onAddBundle(resolved)}
+                    className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>افزودن پکیج</span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Smart Consumption-Cycle Reorder Reminders */}
+      {consumptionReminders.length > 0 && (
+        <section
+          aria-label="یادآور هوشمند مصرف روزانه"
+          data-testid="home-consumption-reminders"
+          className="space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#0F7B33]" />
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+              احتمالاً دوباره نیاز دارید
+            </h2>
+          </div>
+
+          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1">
+            {consumptionReminders.map((reminder) => (
+              <div
+                key={reminder.product.id}
+                className="w-[186px] shrink-0 rounded-2xl bg-white border border-slate-200/80 p-3 flex flex-col justify-between gap-2.5 shadow-2xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenProduct(reminder.product)}
+                  className="text-right space-y-1.5"
+                >
+                  <div className="w-full h-24 rounded-xl bg-[#FAFDFB] overflow-hidden flex items-center justify-center">
+                    <ProductVisual
+                      image={reminder.product.image}
+                      visualKey={reminder.product.visualKey}
+                      name={reminder.product.name}
+                    />
+                  </div>
+                  <p className="text-xs font-extrabold text-slate-900 line-clamp-1">
+                    {reminder.product.name}
+                  </p>
+                  <p className="text-[10px] font-semibold text-amber-700 leading-4 line-clamp-2">
+                    {reminder.reasonText}
+                  </p>
+                </button>
+                <div className="flex items-center justify-between gap-1.5 pt-1">
+                  <span className="text-xs font-black text-[#0F7B33] tabular-nums">
+                    {formatToman(reminder.product.price)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`افزودن سریع ${reminder.product.name}`}
+                    onClick={() => onUpdateCartQty(reminder.product, 1)}
+                    className="w-8 h-8 rounded-lg bg-[#EBF7EE] text-[#0F7B33] flex items-center justify-center hover:bg-[#0F7B33] hover:text-white transition shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

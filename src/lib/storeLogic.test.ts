@@ -14,20 +14,30 @@ import {
   buildSavedListCartPlan,
   buildWooOrderPayload,
   calculateCartSummary,
+  calculateOrderCashback,
+  canAddItemsToOrder,
   canPayWithWallet,
   computeAvailableDeliverySlots,
   computeWalletSplit,
   createSavedShoppingList,
+  createSubscriptionFromCart,
   deleteSavedShoppingList,
+  deleteSubscription,
   deriveFrequentProductIdsFromOrders,
+  evaluateCartBundleDiscount,
   extractOtpDigits,
+  findConsumptionReorderReminders,
   findNewlyRestockedWatchedProducts,
   formatJalaliDateLabel,
   formatJalaliSlash,
   formatToman,
+  getActiveAddableOrder,
   getCartComplementSuggestions,
+  getDueSubscriptions,
+  getOrderTimelineState,
   getProductDisplaySpecs,
   getRelatedInStockProducts,
+  getSubstitutionPolicyLabel,
   getTehranClockParts,
   gregorianToJalali,
   inferCategoryVisualKey,
@@ -38,14 +48,17 @@ import {
   mapWooProductToAppProduct,
   mapWooStatusToAppStatus,
   mapWooStoreProductToAppProduct,
+  markSubscriptionOrdered,
   mergeCatalogProducts,
   normalizeIranPhone,
   normalizeSearchText,
   ORDER_NOTE_PRESETS,
+  ORDER_PROGRESS_STEPS,
   parseCheckoutPreferences,
   parseRecentSearchList,
   parseRestockWatchIds,
   parseSavedShoppingLists,
+  parseSubscriptions,
   popNavigationStack,
   productMatchesCategory,
   productMatchesSearchQuery,
@@ -53,12 +66,16 @@ import {
   recordRecentSearchQuery,
   removeRecentSearchQuery,
   resolveBannerAction,
+  resolveBundleProducts,
   safeDecodeSlug,
   sanitizeAvatarValue,
   sanitizeIranMobileLocalInput,
+  sanitizeSafeTelPhone,
   searchCatalogProducts,
   shouldTriggerHorizontalSwipeBack,
+  SUBSTITUTION_POLICY_OPTIONS,
   toggleRestockWatchId,
+  toggleSubscriptionPause,
   toPersianDigits,
   validateReferralPhone,
   type AppOrder,
@@ -66,6 +83,7 @@ import {
   type AppPromoBanner,
   type CouponInfo,
   type DeliveryRuleConfig,
+  type PromoBundle,
 } from './storeLogic';
 
 const milk: AppProduct = {
@@ -535,8 +553,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.7'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.5'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.8'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.6'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -849,9 +867,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.5');
-  assert.equal(compareSemVer('2.9.5', '2.9.5'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.5'), 1);
+  assert.equal(APP_VERSION, '2.9.6');
+  assert.equal(compareSemVer('2.9.6', '2.9.6'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.6'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1303,8 +1321,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.5');
-  assert.ok(swSrc.includes('zabilo-pwa-v19'));
+  assert.equal(pkgJson.version, '2.9.6');
+  assert.ok(swSrc.includes('zabilo-pwa-v20'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1520,7 +1538,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
   assert.ok(homeViewSrc.includes('productMatchesCategory'));
-  assert.ok(mainPhp.includes('* Version: 2.2.7'));
+  assert.ok(mainPhp.includes('* Version: 2.2.8'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
   assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
@@ -2064,4 +2082,293 @@ test('Smart checkout defaults, saved shopping lists, bulk favorites add, and res
   assert.ok(appSrc.includes('zabilo_restock_watch_v1'));
   assert.ok(appSrc.includes('findNewlyRestockedWatchedProducts'));
 });
+
+test('v2.9.6 growth features: active order add-items, substitution policy, subscriptions, promo bundles, cashback/reminders, and live timeline/courier contact', () => {
+  const nowMs = Date.parse('2026-12-18T12:00:00Z');
+  const cheese: AppProduct = {
+    ...milk,
+    id: 401,
+    wpProductId: 901,
+    name: 'پنیر سفید پگاه',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    price: 56000,
+    inStock: true,
+    stockQuantity: 12,
+  };
+  const bread: AppProduct = {
+    ...milk,
+    id: 402,
+    wpProductId: 902,
+    name: 'نان تست سبوس‌دار',
+    categoryId: 'bread',
+    categoryName: 'نان و غلات',
+    price: 40000,
+    inStock: true,
+    stockQuantity: 8,
+  };
+  const catalog = [milk, rice, cheese, bread];
+
+  const makeOrder = (overrides: Partial<AppOrder>): AppOrder => ({
+    id: 'ord-base',
+    orderNumber: '9001',
+    wpSynced: true,
+    createdAtLabel: 'امروز',
+    createdAtIso: new Date(nowMs - 8 * 86_400_000).toISOString(),
+    status: 'processing',
+    deliveryWindowLabel: 'امروز ۱۸ تا ۲۰',
+    paymentMethod: 'online',
+    paymentMethodTitle: 'پرداخت آنلاین',
+    addressLabel: 'منزل',
+    addressLine: 'تهران، ولیعصر',
+    customerName: 'علی رضایی',
+    customerPhone: '09123456789',
+    subtotal: 100000,
+    shippingFee: 0,
+    discountAmount: 0,
+    totalAmount: 100000,
+    items: [
+      { productId: milk.id, wpProductId: milk.wpProductId, name: milk.name, quantity: 2, unitPrice: milk.price, visualKey: milk.visualKey },
+    ],
+    ...overrides,
+  });
+
+  // 1. Add forgotten items to active order
+  assert.equal(canAddItemsToOrder({ status: 'pending' }), true);
+  assert.equal(canAddItemsToOrder({ status: 'on_hold' }), true);
+  assert.equal(canAddItemsToOrder({ status: 'processing' }), true);
+  assert.equal(canAddItemsToOrder({ status: 'shipping' }), false);
+  assert.equal(canAddItemsToOrder({ status: 'completed' }), false);
+  assert.equal(canAddItemsToOrder({ status: 'cancelled' }), false);
+  assert.equal(
+    getActiveAddableOrder([
+      makeOrder({ id: 'ship-1', status: 'shipping' }),
+      makeOrder({ id: 'proc-1', status: 'processing' }),
+      makeOrder({ id: 'done-1', status: 'completed' }),
+    ])?.id,
+    'proc-1'
+  );
+
+  // 2. Substitution policy options, preferences parsing & Woo payload meta
+  assert.equal(SUBSTITUTION_POLICY_OPTIONS.length, 3);
+  assert.equal(getSubstitutionPolicyLabel('call_first'), 'تماس و هماهنگی با مشتری');
+  assert.equal(getSubstitutionPolicyLabel('replace_similar'), 'جایگزینی با کالای مشابه');
+  assert.equal(getSubstitutionPolicyLabel('refund_wallet'), 'حذف و برگشت به کیف پول');
+  assert.deepEqual(
+    parseCheckoutPreferences(JSON.stringify({ substitutionPolicy: 'refund_wallet' })),
+    { substitutionPolicy: 'refund_wallet' }
+  );
+  assert.deepEqual(
+    parseCheckoutPreferences(JSON.stringify({ substitutionPolicy: 'invalid_policy' })),
+    {}
+  );
+  const subPayload = buildWooOrderPayload({
+    customerName: 'علی رضایی',
+    customerPhone: '09123456789',
+    address: { id: 'a1', label: 'خانه', addressLine: 'تهران', city: 'تهران' },
+    deliverySlot: { id: 's1', dayLabel: 'امروز', timeLabel: '۱۸ تا ۲۰' },
+    paymentMethod: 'online',
+    substitutionPolicy: 'replace_similar',
+    items: [{ product: milk, quantity: 1 }],
+    shippingFee: 0,
+    discountAmount: 0,
+  });
+  assert.equal(
+    subPayload.meta_data.find((m) => m.key === '_zabilo_substitution_policy')?.value,
+    'replace_similar'
+  );
+
+  // 3. Recurring grocery subscriptions lifecycle
+  const createdSub = createSubscriptionFromCart(
+    [],
+    'صبحانه هفتگی',
+    7,
+    [
+      { product: milk, quantity: 2 },
+      { product: cheese, quantity: 1 },
+    ],
+    nowMs
+  );
+  assert.equal(createdSub.ok, true);
+  if (!createdSub.ok) return;
+  const parsedSubs = parseSubscriptions(JSON.stringify(createdSub.subscriptions));
+  assert.equal(parsedSubs.length, 1);
+  assert.equal(parsedSubs[0]?.title, 'صبحانه هفتگی');
+  assert.equal(getDueSubscriptions(parsedSubs, nowMs + 6 * 86_400_000).length, 0);
+  assert.equal(getDueSubscriptions(parsedSubs, nowMs + 8 * 86_400_000).length, 1);
+
+  const pausedSubs = toggleSubscriptionPause(parsedSubs, createdSub.created.id);
+  assert.equal(pausedSubs[0]?.paused, true);
+  assert.equal(getDueSubscriptions(pausedSubs, nowMs + 10 * 86_400_000).length, 0);
+
+  const orderedSubs = markSubscriptionOrdered(parsedSubs, createdSub.created.id, nowMs + 8 * 86_400_000);
+  assert.equal(getDueSubscriptions(orderedSubs, nowMs + 10 * 86_400_000).length, 0);
+  assert.equal(deleteSubscription(orderedSubs, createdSub.created.id).length, 0);
+
+  // 4. Promo bundles resolution & automatic cart summary discount
+  const bundle: PromoBundle = {
+    id: 'bundle-test',
+    title: 'پکیج صبحانه',
+    subtitle: 'شیر + پنیر + نان',
+    discountPercent: 10,
+    items: [
+      { productId: milk.id, quantity: 1 },
+      { productId: cheese.id, quantity: 1 },
+      { productId: bread.id, quantity: 1 },
+    ],
+  };
+  const resolved = resolveBundleProducts(bundle, catalog);
+  assert.equal(resolved.available, true);
+  assert.equal(resolved.originalTotal, 120000);
+  assert.equal(resolved.discountAmount, 12000);
+  assert.equal(resolved.finalPrice, 108000);
+
+  const bundleDiscountEval = evaluateCartBundleDiscount(
+    [
+      { product: milk, quantity: 1 },
+      { product: cheese, quantity: 1 },
+      { product: bread, quantity: 1 },
+    ],
+    [bundle]
+  );
+  assert.equal(bundleDiscountEval.discountAmount, 12000);
+
+  const bundleCartSummary = calculateCartSummary(
+    [
+      { product: milk, quantity: 1 },
+      { product: cheese, quantity: 1 },
+      { product: bread, quantity: 1 },
+    ],
+    null,
+    0,
+    { bundles: [bundle] }
+  );
+  assert.equal(bundleCartSummary.bundleDiscountAmount, 12000);
+  assert.equal(bundleCartSummary.discountAmount, 12000);
+
+  // 5. Cashback evaluation & smart consumption reminders
+  const belowMinCashback = calculateOrderCashback(150000, {
+    enabled: true,
+    percent: 5,
+    minOrderAmount: 200000,
+    maxPerOrder: 40000,
+    expiryDays: 14,
+  });
+  assert.equal(belowMinCashback.eligible, false);
+  assert.equal(belowMinCashback.remainingForMinOrder, 50000);
+
+  const cappedCashback = calculateOrderCashback(1_000_000, {
+    enabled: true,
+    percent: 5,
+    minOrderAmount: 200000,
+    maxPerOrder: 30000,
+    expiryDays: 14,
+  });
+  assert.equal(cappedCashback.eligible, true);
+  assert.equal(cappedCashback.amount, 30000);
+
+  const pantryRice: AppProduct = {
+    ...rice,
+    categoryId: 'canned',
+    categoryName: 'خواربار و برنج',
+  };
+
+  const reminders = findConsumptionReorderReminders(
+    [
+      makeOrder({
+        status: 'completed',
+        createdAtIso: new Date(nowMs - 6 * 86_400_000).toISOString(),
+        items: [{ productId: milk.id, name: milk.name, quantity: 1, unitPrice: milk.price, visualKey: milk.visualKey }],
+      }),
+      makeOrder({
+        id: 'ord-rice',
+        status: 'completed',
+        createdAtIso: new Date(nowMs - 6 * 86_400_000).toISOString(),
+        items: [{ productId: pantryRice.id, name: pantryRice.name, quantity: 1, unitPrice: pantryRice.price, visualKey: pantryRice.visualKey }],
+      }),
+    ],
+    [milk, pantryRice, cheese, bread],
+    { nowMs, cartQuantities: {} }
+  );
+  assert.deepEqual(
+    reminders.map((r) => r.product.id),
+    [milk.id]
+  );
+
+  // 6. Live 4-step progress timeline, safe tel: sanitization & courier security check
+  assert.equal(ORDER_PROGRESS_STEPS.length, 4);
+  const shippingTimeline = getOrderTimelineState('shipping');
+  assert.equal(shippingTimeline.activeIndex, 2);
+  assert.equal(shippingTimeline.steps[0]?.state, 'done');
+  assert.equal(shippingTimeline.steps[1]?.state, 'done');
+  assert.equal(shippingTimeline.steps[2]?.state, 'current');
+  assert.equal(shippingTimeline.steps[3]?.state, 'upcoming');
+  assert.equal(getOrderTimelineState('cancelled').isCancelled, true);
+
+  assert.equal(sanitizeSafeTelPhone('۰۹۱۲-۳۴۵-۶۷۸۹'), '09123456789');
+  assert.equal(sanitizeSafeTelPhone('javascript:alert(1)'), undefined);
+  assert.equal(sanitizeSafeTelPhone('02100000000'), undefined);
+
+  const mappedCourierOrder = mapWooOrderToAppOrder({
+    id: 9501,
+    status: 'out-for-delivery',
+    total: '120000',
+    meta_data: [
+      { key: '_zabilo_assigned_courier_name', value: 'رضا محمدی' },
+      { key: '_zabilo_assigned_courier_phone', value: '۰۹۳۵۱۲۳۴۵۶۷' },
+      { key: '_zabilo_substitution_policy', value: 'refund_wallet' },
+      { key: '_zabilo_bundle_discount', value: '12000' },
+      { key: '_zabilo_cashback_amount', value: '6000' },
+    ],
+    line_items: [],
+  });
+  assert.equal(mappedCourierOrder.courierName, 'رضا محمدی');
+  assert.equal(mappedCourierOrder.courierPhone, '09351234567');
+  assert.equal(mappedCourierOrder.substitutionPolicy, 'refund_wallet');
+  assert.equal(mappedCourierOrder.bundleDiscountAmount, 12000);
+  assert.equal(mappedCourierOrder.cashbackEarned, 6000);
+
+  // Wiring & security invariants across client, server, and WP bridge
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  const cartSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  const quickBuySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/QuickBuyView.tsx'), 'utf-8');
+  const ordersSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OrdersView.tsx'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const courierPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
+    'utf-8'
+  );
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(homeSrc.includes('home-due-subscriptions'));
+  assert.ok(homeSrc.includes('home-promo-bundles'));
+  assert.ok(homeSrc.includes('home-consumption-reminders'));
+  assert.ok(cartSrc.includes('cart-add-to-active-order'));
+  assert.ok(cartSrc.includes('cart-bundle-discount'));
+  assert.ok(cartSrc.includes('cart-cashback-banner'));
+  assert.ok(cartSrc.includes('create-subscription-toggle'));
+  assert.ok(cartSrc.includes('checkout-substitution-policy'));
+  assert.ok(quickBuySrc.includes('quickbuy-subscriptions'));
+  assert.ok(quickBuySrc.includes('سفارش همین الان'));
+  assert.ok(ordersSrc.includes('order-live-timeline'));
+  assert.ok(ordersSrc.includes('order-call-courier'));
+  assert.ok(ordersSrc.includes('order-add-more-btn'));
+  assert.ok(ordersSrc.includes('sanitizeSafeTelPhone'));
+  assert.ok(appSrc.includes('zabilo_subscriptions_v1'));
+  assert.ok(appSrc.includes('handleAddBundleToCart'));
+  assert.ok(appSrc.includes('handleAddCartToActiveOrder'));
+  assert.ok(appSrc.includes('handleOrderSubscriptionNow'));
+  assert.ok(serverSrc.includes("app.post('/api/store/orders/:id/add-items'"));
+  assert.ok(mainPhp.includes("'/orders/(?P<id>\\d+)/add-items'"));
+  assert.ok(courierPhp.includes('_zabilo_assigned_courier_phone'));
+  const formatMissionStart = courierPhp.indexOf('function zabilo_format_mission_for_courier');
+  const formatMissionBody = courierPhp.slice(formatMissionStart, formatMissionStart + 3500);
+  assert.equal(formatMissionBody.includes("get_meta('_zabilo_delivery_code')"), false);
+  assert.equal(formatMissionBody.includes("'deliveryCode'"), false);
+});
+
 

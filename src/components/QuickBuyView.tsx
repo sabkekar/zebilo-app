@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   BookmarkCheck,
+  CalendarClock,
   Clock,
   Minus,
   MoreVertical,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   Settings,
@@ -17,9 +20,12 @@ import {
 import {
   deriveFrequentProductIdsFromOrders,
   formatToman,
+  getDueSubscriptions,
+  SUBSCRIPTION_CADENCE_OPTIONS,
   toPersianDigits,
   type AppOrder,
   type AppProduct,
+  type RecurringSubscription,
   type SavedShoppingList,
 } from '../lib/storeLogic';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
@@ -28,6 +34,7 @@ interface QuickBuyViewProps {
   products: AppProduct[];
   orders?: AppOrder[];
   savedLists?: SavedShoppingList[];
+  subscriptions?: RecurringSubscription[];
   cartQuantities: Record<number, number>;
   cartSubtotal: number;
   cartUnits: number;
@@ -36,6 +43,9 @@ interface QuickBuyViewProps {
   onUpdateCartQty: (product: AppProduct, delta: number) => void;
   onApplySavedList?: (list: SavedShoppingList) => { ok: boolean; message?: string };
   onDeleteSavedList?: (listId: string) => void;
+  onOrderSubscriptionNow?: (sub: RecurringSubscription) => { ok: boolean; message?: string };
+  onToggleSubscriptionPause?: (subId: string) => void;
+  onDeleteSubscription?: (subId: string) => void;
   onQuickCheckout: () => void;
   onOpenCart: () => void;
 }
@@ -44,6 +54,7 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   products,
   orders = [],
   savedLists = [],
+  subscriptions = [],
   cartQuantities,
   cartSubtotal,
   cartUnits,
@@ -52,6 +63,9 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   onUpdateCartQty,
   onApplySavedList,
   onDeleteSavedList,
+  onOrderSubscriptionNow,
+  onToggleSubscriptionPause,
+  onDeleteSubscription,
   onQuickCheckout,
   onOpenCart,
 }) => {
@@ -69,6 +83,24 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   const [manageMode, setManageMode] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savedListNotice, setSavedListNotice] = useState('');
+  const [subscriptionNotice, setSubscriptionNotice] = useState('');
+
+  const dueSubscriptionIds = useMemo(
+    () => new Set(getDueSubscriptions(subscriptions).map((s) => s.id)),
+    [subscriptions]
+  );
+
+  const formatSubscriptionDate = (iso: string): string => {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '—';
+    try {
+      return new Intl.DateTimeFormat('fa-IR', { month: 'short', day: 'numeric' }).format(
+        new Date(ms)
+      );
+    } catch {
+      return '—';
+    }
+  };
 
   const historyFrequentIds = useMemo(
     () => deriveFrequentProductIdsFromOrders(orders, products, 8),
@@ -267,6 +299,132 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                         aria-label={`حذف لیست ${list.name}`}
                         onClick={() => onDeleteSavedList(list.id)}
                         className="w-9 h-9 rounded-xl bg-slate-50 text-slate-500 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Recurring Subscriptions */}
+      {subscriptions.length > 0 && onOrderSubscriptionNow && (
+        <section
+          aria-label="خریدهای دوره‌ای من"
+          data-testid="quickbuy-subscriptions"
+          className="space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              خریدهای دوره‌ای من
+            </h2>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {toPersianDigits(subscriptions.length)} اشتراک
+            </span>
+          </div>
+
+          {subscriptionNotice && (
+            <p
+              role="status"
+              className="rounded-2xl bg-[#EFF7F1] border border-[#CBE5D2] px-3.5 py-2 text-xs font-semibold text-[#114222]"
+            >
+              {subscriptionNotice}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {subscriptions.map((sub) => {
+              const isDue = dueSubscriptionIds.has(sub.id);
+              const cadenceLabel =
+                SUBSCRIPTION_CADENCE_OPTIONS.find((opt) => opt.days === sub.cadenceDays)?.label ||
+                `هر ${toPersianDigits(sub.cadenceDays)} روز`;
+              const previewText = sub.items
+                .slice(0, 3)
+                .map((it) => `${it.name}${it.quantity > 1 ? ` (×${toPersianDigits(it.quantity)})` : ''}`)
+                .join(' · ');
+
+              return (
+                <div
+                  key={sub.id}
+                  data-testid={`subscription-card-${sub.id}`}
+                  className={`rounded-2xl border p-3.5 space-y-2.5 ${
+                    isDue
+                      ? 'bg-[#FFFDF5] border-[#F0D48A]'
+                      : sub.paused
+                        ? 'bg-slate-50/80 border-slate-200'
+                        : 'bg-white border-slate-200/80'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <CalendarClock
+                          className={`w-4 h-4 shrink-0 ${
+                            isDue ? 'text-[#B7791F]' : sub.paused ? 'text-slate-400' : 'text-[#0F7B33]'
+                          }`}
+                        />
+                        <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                          {sub.title}
+                        </h3>
+                      </div>
+                      <p className="text-[11px] text-slate-500 truncate tabular-nums">
+                        {cadenceLabel} · {toPersianDigits(sub.items.length)} کالا · {previewText}
+                      </p>
+                    </div>
+
+                    {isDue ? (
+                      <span className="px-2 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[10px] font-extrabold shrink-0 whitespace-nowrap">
+                        موعد خرید رسیده
+                      </span>
+                    ) : sub.paused ? (
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-200/80 text-slate-600 text-[10px] font-bold shrink-0 whitespace-nowrap">
+                        متوقف‌شده
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-[#0F7B33] shrink-0 whitespace-nowrap tabular-nums">
+                        بعدی: {formatSubscriptionDate(sub.nextOrderAtIso)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      data-testid={`order-subscription-${sub.id}`}
+                      onClick={() => {
+                        const res = onOrderSubscriptionNow(sub);
+                        if (res.message) setSubscriptionNotice(res.message);
+                      }}
+                      className="flex-1 h-9 px-3 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
+                    >
+                      سفارش همین الان
+                    </button>
+                    {onToggleSubscriptionPause && (
+                      <button
+                        type="button"
+                        data-testid={`toggle-subscription-${sub.id}`}
+                        aria-label={sub.paused ? `ازسرگیری ${sub.title}` : `توقف موقت ${sub.title}`}
+                        onClick={() => onToggleSubscriptionPause(sub.id)}
+                        className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-[#0F7B33] hover:border-[#CBE5D2] flex items-center justify-center transition shrink-0"
+                      >
+                        {sub.paused ? (
+                          <Play className="w-4 h-4" />
+                        ) : (
+                          <Pause className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                    {onDeleteSubscription && (
+                      <button
+                        type="button"
+                        data-testid={`delete-subscription-${sub.id}`}
+                        aria-label={`حذف اشتراک ${sub.title}`}
+                        onClick={() => onDeleteSubscription(sub.id)}
+                        className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center transition shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
