@@ -770,7 +770,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           {paymentSession.sandbox && (
             <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-bold text-amber-800">
               درگاه در حالت آزمایشی (Sandbox) است — صفحه تست{' '}
-              {paymentSession.provider === 'zarinpal' ? 'زرین‌پال' : 'آقای پرداخت'} گزینه‌های شبیه‌سازی پرداخت موفق/ناموفق را نمایش می‌دهد.
+              {paymentSession.provider === 'zarinpal'
+                ? 'زرین‌پال'
+                : paymentSession.provider === 'behpardakht'
+                  ? 'به‌پرداخت ملت'
+                  : 'آقای پرداخت'}{' '}
+              گزینه‌های شبیه‌سازی پرداخت موفق/ناموفق را نمایش می‌دهد.
             </div>
           )}
 
@@ -2333,7 +2338,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         ? `پرداخت آنلاین مبلغ ${formatToman(walletSplit.remainingPayable)} با کارت بانکی شتاب`
                         : gw.id === 'zarinpal'
                           ? 'پرداخت سریع و امن با کلیه کارت‌های شتاب از طریق زرین‌پال'
-                          : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب';
+                          : gw.id === 'behpardakht'
+                            ? 'پرداخت مستقیم بانکی با کلیه کارت‌های عضو شتاب از طریق به‌پرداخت ملت'
+                            : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب';
                     return (
                       <button
                         key={gw.id}

@@ -1638,7 +1638,9 @@ export async function createStoreOrder(
           deliverySlot: payload.deliverySlot,
           shippingMethod,
           paymentMethod: payload.paymentMethod,
-          ...(payload.paymentGateway === 'zarinpal' || payload.paymentGateway === 'aqayepardakht'
+          ...(payload.paymentGateway === 'zarinpal' ||
+          payload.paymentGateway === 'aqayepardakht' ||
+          payload.paymentGateway === 'behpardakht'
             ? { paymentGateway: payload.paymentGateway }
             : {}),
           useWallet: Boolean(payload.useWallet),
@@ -3046,7 +3048,9 @@ export async function retryAqayepardakhtPayment(
   }
   const paymentReturnUrl = getPaymentReturnUrl();
   const safeGateway =
-    paymentGateway === 'zarinpal' || paymentGateway === 'aqayepardakht'
+    paymentGateway === 'zarinpal' ||
+    paymentGateway === 'aqayepardakht' ||
+    paymentGateway === 'behpardakht'
       ? paymentGateway
       : undefined;
 

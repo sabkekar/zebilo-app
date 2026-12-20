@@ -37,6 +37,11 @@ function zabilo_default_settings() {
     'zarinpal_sandbox'         => false,
     'zarinpal_merchant_id'     => '',
     'zarinpal_title'           => 'درگاه پرداخت آنلاین زرین‌پال',
+    'behpardakht_enabled'      => false,
+    'behpardakht_terminal_id'  => '',
+    'behpardakht_username'     => '',
+    'behpardakht_password'     => '',
+    'behpardakht_title'        => 'درگاه پرداخت آنلاین به‌پرداخت ملت',
     'support_phone'            => '02100000000',
     'express_banner_title'     => 'ارسال سریع و مطمئن',
     'express_banner_subtitle'  => 'سفارش خود را در سریع‌ترین زمان و با بسته‌بندی مطمئن درب منزل دریافت کنید.',
@@ -1095,6 +1100,22 @@ function zabilo_expire_abandoned_pending_orders($force = false) {
       $fresh_provider = (string) $fresh->get_meta('_zabilo_gateway_provider');
       if ($fresh_provider === 'zarinpal' && (string) $fresh->get_meta('_zabilo_zp_authority') !== '') {
         $verify_res = zabilo_zarinpal_verify_order($fresh, '', 'OK');
+        if (is_wp_error($verify_res) || !empty($verify_res['ok'])) {
+          continue;
+        }
+        $fresh = wc_get_order($oid);
+        if (!($fresh instanceof WC_Order) || $fresh->is_paid() || (string) $fresh->get_status() !== 'pending') {
+          continue;
+        }
+      } elseif ($fresh_provider === 'behpardakht' && (string) $fresh->get_meta('_zabilo_bp_sale_reference_id') !== '') {
+        $verify_res = zabilo_behpardakht_verify_order(
+          $fresh,
+          '0',
+          (string) $fresh->get_meta('_zabilo_bp_ref_id'),
+          (string) $fresh->get_meta('_zabilo_bp_sale_order_id'),
+          (string) $fresh->get_meta('_zabilo_bp_sale_reference_id'),
+          ''
+        );
         if (is_wp_error($verify_res) || !empty($verify_res['ok'])) {
           continue;
         }
@@ -2375,6 +2396,115 @@ add_action('template_redirect', function () {
       $return_url
     );
   }
+
+  if (!empty($_GET['zabilo_bp_start'])) {
+    if (!function_exists('wc_get_order')) {
+      wp_die('ووکامرس فعال نیست.');
+    }
+    $oid = absint($_GET['oid'] ?? 0);
+    $sig = sanitize_text_field(wp_unslash((string) ($_GET['sig'] ?? '')));
+    $order = $oid > 0 ? wc_get_order($oid) : null;
+    $nonce = ($order instanceof WC_Order) ? (string) $order->get_meta('_zabilo_bp_nonce') : '';
+    $expected = $nonce !== '' ? zabilo_behpardakht_sign($oid, $nonce, 'start') : '';
+    if (!$order || $expected === '' || !hash_equals($expected, $sig)) {
+      zabilo_render_aqayepardakht_result_html(false, 'لینک پرداخت نامعتبر است', 'امضای امنیتی انتقال به درگاه به‌پرداخت ملت معتبر نیست.');
+    }
+    if ($order->is_paid() || in_array($order->get_status(), array('processing', 'completed'), true)) {
+      zabilo_render_aqayepardakht_result_html(true, 'این سفارش قبلاً پرداخت شده است', 'سفارش شما با موفقیت ثبت و تایید شده است.', $order, (string) $order->get_meta('_zabilo_ap_return_url'));
+    }
+    if ($order->get_status() !== 'pending') {
+      zabilo_render_aqayepardakht_result_html(false, 'امکان پرداخت وجود ندارد', 'وضعیت فعلی این سفارش اجازه انتقال به درگاه را نمی‌دهد.', $order, (string) $order->get_meta('_zabilo_ap_return_url'));
+    }
+    $ref_id = trim((string) $order->get_meta('_zabilo_bp_ref_id'));
+    if ($ref_id === '' || !preg_match('/^[A-Za-z0-9_-]{6,80}$/', $ref_id)) {
+      zabilo_render_aqayepardakht_result_html(false, 'شناسه پرداخت یافت نشد', 'لطفاً از بخش سفارش‌ها مجدداً تلاش کنید.', $order, (string) $order->get_meta('_zabilo_ap_return_url'));
+    }
+    $startpay_url = 'https://bpm.shaparak.ir/pgwchannel/startpay.mellat';
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Referrer-Policy: no-referrer');
+    ?><!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>انتقال به درگاه به‌پرداخت ملت - زبیلو</title>
+  <style>
+    body{font-family:tahoma,system-ui,sans-serif;background:#F5F7F6;color:#0F172A;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}
+    .box{background:#fff;border:1px solid #E2E8F0;border-radius:20px;padding:28px 22px;max-width:360px;width:100%;text-align:center;box-shadow:0 12px 32px rgba(15,23,42,.06);}
+    .spin{width:38px;height:38px;border:3px solid #E2E8F0;border-top-color:#0F7B33;border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 14px;}
+    @keyframes sp{to{transform:rotate(360deg)}}
+    .btn{display:none;margin-top:14px;background:#0F7B33;color:#fff;border:0;cursor:pointer;padding:12px 18px;border-radius:12px;font-weight:700;font-size:13px;font-family:inherit;}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="spin"></div>
+    <h1 style="font-size:17px;margin:0 0 8px;">در حال انتقال ایمن به درگاه به‌پرداخت ملت...</h1>
+    <p style="font-size:12px;color:#475569;margin:0;">سفارش #<?php echo esc_html($order->get_order_number()); ?> — لطفاً چند لحظه صبر کنید.</p>
+    <form id="zabilo-bp-form" method="POST" action="<?php echo esc_url($startpay_url); ?>">
+      <input type="hidden" name="RefId" value="<?php echo esc_attr($ref_id); ?>" />
+      <button type="submit" class="btn" id="zabilo-bp-fallback-btn">ورود به صفحه پرداخت به‌پرداخت ملت</button>
+      <noscript><button type="submit" class="btn" style="display:inline-block">ورود به صفحه پرداخت به‌پرداخت ملت</button></noscript>
+    </form>
+  </div>
+  <script>
+    setTimeout(function () {
+      var btn = document.getElementById('zabilo-bp-fallback-btn');
+      if (btn) btn.style.display = 'inline-block';
+    }, 4500);
+    var form = document.getElementById('zabilo-bp-form');
+    if (form) form.submit();
+  </script>
+</body>
+</html><?php
+    exit;
+  }
+
+  if (!empty($_GET['zabilo_bp_callback'])) {
+    if (!function_exists('wc_get_order')) {
+      wp_die('ووکامرس فعال نیست.');
+    }
+    $oid = absint($_GET['oid'] ?? 0);
+    $sig = sanitize_text_field(wp_unslash((string) ($_GET['sig'] ?? '')));
+    $order = $oid > 0 ? wc_get_order($oid) : null;
+    $nonce = ($order instanceof WC_Order) ? (string) $order->get_meta('_zabilo_bp_nonce') : '';
+    $expected = $nonce !== '' ? zabilo_behpardakht_sign($oid, $nonce, 'callback') : '';
+    if (!$order || $expected === '' || !hash_equals($expected, $sig)) {
+      zabilo_render_aqayepardakht_result_html(false, 'تراکنش نامعتبر است', 'امضای امنیتی بازگشت از درگاه به‌پرداخت ملت معتبر نیست.');
+    }
+
+    $return_url = (string) $order->get_meta('_zabilo_ap_return_url');
+    $res_code = isset($_POST['ResCode']) ? sanitize_text_field(wp_unslash((string) $_POST['ResCode'])) : '';
+    $ref_id = isset($_POST['RefId']) ? sanitize_text_field(wp_unslash((string) $_POST['RefId'])) : '';
+    $sale_order_id = isset($_POST['SaleOrderId']) ? sanitize_text_field(wp_unslash((string) $_POST['SaleOrderId'])) : '';
+    $sale_ref_id = isset($_POST['SaleReferenceId']) ? sanitize_text_field(wp_unslash((string) $_POST['SaleReferenceId'])) : '';
+    $card_pan = isset($_POST['CardHolderPan']) ? sanitize_text_field(wp_unslash((string) $_POST['CardHolderPan'])) : '';
+
+    $res = zabilo_behpardakht_verify_order($order, $res_code, $ref_id, $sale_order_id, $sale_ref_id, $card_pan);
+    if (is_wp_error($res)) {
+      zabilo_render_aqayepardakht_result_html(false, 'خطا در تایید پرداخت', $res->get_error_message(), $order, $return_url);
+    }
+
+    $verified_order = $res['order'] instanceof WC_Order ? $res['order'] : $order;
+    if (!empty($res['ok'])) {
+      zabilo_render_aqayepardakht_result_html(
+        true,
+        'پرداخت با موفقیت انجام شد',
+        (string) ($res['message'] ?? 'سفارش شما با موفقیت از طریق به‌پرداخت ملت تایید شد.'),
+        $verified_order,
+        $return_url
+      );
+    }
+
+    zabilo_render_aqayepardakht_result_html(
+      false,
+      'پرداخت ناموفق بود',
+      (string) ($res['message'] ?? 'پرداخت در به‌پرداخت ملت انجام نشد. می‌توانید مجدداً از بخش سفارش‌ها اقدام کنید.'),
+      $verified_order,
+      $return_url
+    );
+  }
 }, 1);
 
 // ---------------------------------------------------------------------------
@@ -2650,6 +2780,372 @@ function zabilo_zarinpal_verify_order(WC_Order $order, $incoming_authority = '',
   }
 }
 
+// ---------------------------------------------------------------------------
+// Behpardakht Mellat (Bank Mellat) SOAP 1.1 Integration
+// Uses wp_remote_post over HTTPS (no ext-soap dependency), Toman -> Rial (* 10),
+// HMAC-signed start/callback URLs, and atomic bpVerifyRequest + bpSettleRequest
+// ---------------------------------------------------------------------------
+function zabilo_behpardakht_is_ready($s = null) {
+  $cfg = is_array($s) ? $s : zabilo_get_settings();
+  if (empty($cfg['behpardakht_enabled'])) {
+    return false;
+  }
+  $terminal_id = trim((string) ($cfg['behpardakht_terminal_id'] ?? ''));
+  $username = trim((string) ($cfg['behpardakht_username'] ?? ''));
+  $password = (string) ($cfg['behpardakht_password'] ?? '');
+  return $terminal_id !== '' && $username !== '' && $password !== '';
+}
+
+function zabilo_behpardakht_error_message($code) {
+  $c = trim((string) $code);
+  $map = array(
+    '11'  => 'شماره کارت نامعتبر است.',
+    '12'  => 'موجودی حساب کافی نیست.',
+    '13'  => 'رمز دوم کارت اشتباه است.',
+    '14'  => 'تعداد دفعات وارد کردن رمز بیش از حد مجاز است.',
+    '15'  => 'کارت نامعتبر است.',
+    '16'  => 'دفعات برداشت وجه بیش از حد مجاز است.',
+    '17'  => 'کاربر از انجام تراکنش منصرف شده است.',
+    '18'  => 'تاریخ انقضای کارت گذشته است.',
+    '19'  => 'مبلغ برداشت وجه بیش از حد مجاز است.',
+    '21'  => 'پذیرنده به‌پرداخت ملت نامعتبر است.',
+    '23'  => 'خطای امنیتی در درگاه رخ داده است.',
+    '24'  => 'اطلاعات کاربری پذیرنده به‌پرداخت ملت نامعتبر است.',
+    '25'  => 'مبلغ تراکنش نامعتبر است.',
+    '31'  => 'پاسخ بانک نامعتبر است.',
+    '32'  => 'فرمت اطلاعات وارد شده صحیح نمی‌باشد.',
+    '33'  => 'حساب بانکی نامعتبر است.',
+    '34'  => 'خطای سیستمی در درگاه بانکی رخ داده است.',
+    '35'  => 'تاریخ نامعتبر است.',
+    '41'  => 'شماره درخواست تکراری است. لطفاً مجدداً تلاش کنید.',
+    '42'  => 'تراکنش فروش یافت نشد.',
+    '43'  => 'قبلاً درخواست تایید این تراکنش ثبت شده است.',
+    '44'  => 'درخواست تایید تراکنش یافت نشد.',
+    '45'  => 'تراکنش قبلاً تسویه شده است.',
+    '46'  => 'تراکنش تسویه نشده است.',
+    '47'  => 'تراکنش تسویه یافت نشد.',
+    '48'  => 'تراکنش برگشت داده شده است.',
+    '49'  => 'تراکنش بازپرداخت یافت نشد.',
+    '51'  => 'تراکنش تکراری است.',
+    '54'  => 'تراکنش مرجع موجود نیست.',
+    '55'  => 'تراکنش نامعتبر است.',
+    '61'  => 'خطا در واریز وجه رخ داده است.',
+    '111' => 'صادرکننده کارت نامعتبر است.',
+    '112' => 'خطای سوئیچ صادرکننده کارت.',
+    '113' => 'پاسخی از صادرکننده کارت دریافت نشد.',
+    '114' => 'دارنده کارت مجاز به انجام این تراکنش نیست.',
+    '412' => 'شناسه قبض نادرست است.',
+    '413' => 'شناسه پرداخت نادرست است.',
+    '414' => 'سازمان صادرکننده قبض نامعتبر است.',
+    '415' => 'زمان جلسه کاری درگاه به پایان رسیده است.',
+    '416' => 'خطا در ثبت اطلاعات.',
+    '417' => 'شناسه پرداخت‌کننده نامعتبر است.',
+    '418' => 'اشکال در تعریف اطلاعات مشتری.',
+    '419' => 'تعداد دفعات ورود اطلاعات از حد مجاز گذشته است.',
+    '421' => 'آدرس IP سرور فروشگاه در پنل به‌پرداخت ملت مجاز نیست.',
+  );
+  if (isset($map[$c])) {
+    return $map[$c];
+  }
+  return $c !== '' ? ('خطا در ارتباط با درگاه به‌پرداخت ملت (کد ' . $c . ').') : 'خطا در ارتباط با درگاه پرداخت به‌پرداخت ملت.';
+}
+
+function zabilo_behpardakht_sign($order_id, $nonce, $purpose) {
+  return hash_hmac('sha256', 'bp|' . $purpose . '|' . absint($order_id) . '|' . (string) $nonce, zabilo_get_signing_secret());
+}
+
+function zabilo_behpardakht_start_url($order_id, $nonce) {
+  return add_query_arg(array(
+    'zabilo_bp_start' => '1',
+    'oid'             => absint($order_id),
+    'sig'             => zabilo_behpardakht_sign($order_id, $nonce, 'start'),
+  ), home_url('/'));
+}
+
+function zabilo_behpardakht_callback_url($order_id, $nonce) {
+  return add_query_arg(array(
+    'zabilo_bp_callback' => '1',
+    'oid'                => absint($order_id),
+    'sig'                => zabilo_behpardakht_sign($order_id, $nonce, 'callback'),
+  ), home_url('/'));
+}
+
+function zabilo_behpardakht_xml_escape($value) {
+  return htmlspecialchars((string) $value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+}
+
+function zabilo_behpardakht_soap_call($method, array $params) {
+  $allowed_methods = array('bpPayRequest', 'bpVerifyRequest', 'bpSettleRequest', 'bpReversalRequest');
+  if (!in_array($method, $allowed_methods, true)) {
+    return new WP_Error('bp_invalid_method', 'متد درخواستی به‌پرداخت ملت نامعتبر است.', array('status' => 500));
+  }
+
+  $param_xml = '';
+  foreach ($params as $key => $val) {
+    $safe_key = preg_replace('/[^A-Za-z0-9_]/', '', (string) $key);
+    if ($safe_key === '') {
+      continue;
+    }
+    $param_xml .= '<' . $safe_key . '>' . zabilo_behpardakht_xml_escape($val) . '</' . $safe_key . '>';
+  }
+
+  $envelope = '<?xml version="1.0" encoding="utf-8"?>'
+    . '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:int="http://interfaces.core.sw.bps.com/">'
+    . '<soapenv:Header/>'
+    . '<soapenv:Body>'
+    . '<int:' . $method . '>' . $param_xml . '</int:' . $method . '>'
+    . '</soapenv:Body>'
+    . '</soapenv:Envelope>';
+
+  $resp = wp_remote_post('https://bpm.shaparak.ir/pgwchannel/services/pgw', array(
+    'timeout'     => 15,
+    'sslverify'   => true,
+    'headers'     => array(
+      'Content-Type' => 'text/xml; charset=utf-8',
+      'SOAPAction'   => '""',
+    ),
+    'body'        => $envelope,
+    'data_format' => 'body',
+  ));
+
+  if (is_wp_error($resp)) {
+    return new WP_Error('bp_network_error', 'عدم دسترسی به سرور درگاه به‌پرداخت ملت. لطفاً دقایقی دیگر تلاش کنید.', array('status' => 502));
+  }
+
+  $raw_body = (string) wp_remote_retrieve_body($resp);
+  if (preg_match('/<return[^>]*>(.*?)<\/return>/s', $raw_body, $matches)) {
+    return trim(html_entity_decode($matches[1], ENT_XML1 | ENT_QUOTES, 'UTF-8'));
+  }
+
+  return new WP_Error('bp_parse_error', 'پاسخ دریافتی از درگاه به‌پرداخت ملت نامعتبر بود.', array('status' => 502));
+}
+
+function zabilo_behpardakht_create_transaction(WC_Order $order, $amount_toman, $raw_return_url = '') {
+  $s = zabilo_get_settings();
+  if (!zabilo_behpardakht_is_ready($s)) {
+    return new WP_Error('bp_not_ready', 'درگاه پرداخت آنلاین به‌پرداخت ملت فعال نیست.', array('status' => 422));
+  }
+
+  $amount = (int) round((float) $amount_toman);
+  if ($amount < 1000 || $amount > 400000000) {
+    return new WP_Error('bp_amount_range', 'مبلغ پرداخت آنلاین باید بین ۱,۰۰۰ تا ۴۰۰,۰۰۰,۰۰۰ تومان باشد.', array('status' => 422));
+  }
+  $amount_rial = $amount * 10;
+
+  $nonce = (string) $order->get_meta('_zabilo_bp_nonce');
+  if (strlen($nonce) < 16) {
+    $nonce = wp_generate_password(24, false, false);
+    $order->update_meta_data('_zabilo_bp_nonce', $nonce);
+  }
+
+  $clean_return = zabilo_aqayepardakht_sanitize_return_url($raw_return_url);
+  if ($clean_return !== '') {
+    $order->update_meta_data('_zabilo_ap_return_url', $clean_return);
+  }
+
+  $prev_sale_oid = (int) $order->get_meta('_zabilo_bp_sale_order_id');
+  $sale_order_id = (absint($order->get_id()) * 100000) + (time() % 100000);
+  if ($prev_sale_oid > 0 && $sale_order_id <= $prev_sale_oid) {
+    $sale_order_id = $prev_sale_oid + 1;
+  }
+
+  try {
+    $tehran_dt = new \DateTime('now', new \DateTimeZone('Asia/Tehran'));
+    $local_date = $tehran_dt->format('Ymd');
+    $local_time = $tehran_dt->format('His');
+  } catch (\Throwable $e) {
+    $local_date = gmdate('Ymd');
+    $local_time = gmdate('His');
+  }
+
+  $callback_url = zabilo_behpardakht_callback_url($order->get_id(), $nonce);
+  $pay_res = zabilo_behpardakht_soap_call('bpPayRequest', array(
+    'terminalId'     => trim((string) ($s['behpardakht_terminal_id'] ?? '')),
+    'userName'       => trim((string) ($s['behpardakht_username'] ?? '')),
+    'userPassword'   => (string) ($s['behpardakht_password'] ?? ''),
+    'orderId'        => (string) $sale_order_id,
+    'amount'         => (string) $amount_rial,
+    'localDate'      => $local_date,
+    'localTime'      => $local_time,
+    'additionalData' => 'Zabilo Order #' . $order->get_order_number(),
+    'callBackUrl'    => $callback_url,
+    'payerId'        => '0',
+  ));
+
+  if (is_wp_error($pay_res)) {
+    return $pay_res;
+  }
+
+  $parts = explode(',', $pay_res, 2);
+  $res_code = trim((string) ($parts[0] ?? ''));
+  $ref_id = isset($parts[1]) ? sanitize_text_field(trim((string) $parts[1])) : '';
+
+  if ($res_code !== '0' || $ref_id === '') {
+    return new WP_Error('bp_create_failed', zabilo_behpardakht_error_message($res_code), array('status' => 422));
+  }
+
+  $start_url = zabilo_behpardakht_start_url($order->get_id(), $nonce);
+
+  $order->update_meta_data('_zabilo_gateway_provider', 'behpardakht');
+  $order->update_meta_data('_zabilo_bp_ref_id', $ref_id);
+  $order->update_meta_data('_zabilo_bp_sale_order_id', (string) $sale_order_id);
+  $order->update_meta_data('_zabilo_bp_amount_toman', (string) $amount);
+  $order->update_meta_data('_zabilo_bp_amount_rial', (string) $amount_rial);
+  $order->update_meta_data('_zabilo_payment_url', $start_url);
+  $order->update_meta_data('_zabilo_ap_last_attempt_ts', (string) time());
+  $order->set_transaction_id($ref_id);
+  $order->save();
+
+  return array(
+    'required'   => true,
+    'provider'   => 'behpardakht',
+    'transid'    => $ref_id,
+    'amount'     => $amount,
+    'sandbox'    => false,
+    'paymentUrl' => $start_url,
+  );
+}
+
+function zabilo_behpardakht_verify_order(
+  WC_Order $order,
+  $incoming_res_code = '',
+  $incoming_ref_id = '',
+  $incoming_sale_order_id = '',
+  $incoming_sale_ref_id = '',
+  $incoming_card_pan = ''
+) {
+  global $wpdb;
+  $oid = (int) $order->get_id();
+  $lock_name = 'zabilo_bp_verify_' . $oid;
+  $got_lock = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock_name));
+  if ((string) $got_lock !== '1') {
+    return new WP_Error('bp_verify_busy', 'تراکنش این سفارش در حال بررسی است. لطفاً چند ثانیه صبر کنید.', array('status' => 409));
+  }
+
+  try {
+    $fresh = wc_get_order($oid);
+    if (!($fresh instanceof WC_Order)) {
+      return new WP_Error('bp_order_missing', 'سفارش مورد نظر یافت نشد.', array('status' => 404));
+    }
+
+    if ($fresh->is_paid() || in_array($fresh->get_status(), array('processing', 'completed'), true)) {
+      return array(
+        'ok'      => true,
+        'paid'    => true,
+        'message' => 'این سفارش قبلاً با موفقیت پرداخت و تایید شده است.',
+        'order'   => $fresh,
+      );
+    }
+
+    $stored_ref_id = trim((string) $fresh->get_meta('_zabilo_bp_ref_id'));
+    $stored_sale_oid = trim((string) $fresh->get_meta('_zabilo_bp_sale_order_id'));
+    if ($stored_ref_id === '' || $stored_sale_oid === '') {
+      return new WP_Error('bp_missing_ref', 'شناسه پرداخت به‌پرداخت ملت برای این سفارش ثبت نشده است.', array('status' => 404));
+    }
+
+    $clean_in_ref = trim((string) $incoming_ref_id);
+    if ($clean_in_ref !== '' && !hash_equals($stored_ref_id, $clean_in_ref)) {
+      return new WP_Error('bp_ref_mismatch', 'شناسه RefId بازگشتی با تراکنش ثبت‌شده سفارش مطابقت ندارد.', array('status' => 400));
+    }
+
+    $clean_in_soid = trim((string) $incoming_sale_order_id);
+    if ($clean_in_soid !== '' && !hash_equals($stored_sale_oid, $clean_in_soid)) {
+      return new WP_Error('bp_order_mismatch', 'شماره سفارش بازگشتی با تراکنش ثبت‌شده مطابقت ندارد.', array('status' => 400));
+    }
+
+    $clean_sale_ref = preg_replace('/\D+/', '', trim((string) $incoming_sale_ref_id));
+    if ($clean_sale_ref === '') {
+      $clean_sale_ref = preg_replace('/\D+/', '', trim((string) $fresh->get_meta('_zabilo_bp_sale_reference_id')));
+    }
+    $clean_card_pan = sanitize_text_field(trim((string) $incoming_card_pan));
+    if ($clean_card_pan !== '') {
+      $fresh->update_meta_data('_zabilo_bp_card_pan', $clean_card_pan);
+      $fresh->update_meta_data('_zabilo_ap_cardnumber', $clean_card_pan);
+    }
+    if ($clean_sale_ref !== '') {
+      $fresh->update_meta_data('_zabilo_bp_sale_reference_id', $clean_sale_ref);
+      $fresh->save();
+    }
+
+    $res_code = trim((string) $incoming_res_code);
+    if ($res_code !== '' && $res_code !== '0') {
+      return array(
+        'ok'      => false,
+        'paid'    => false,
+        'message' => zabilo_behpardakht_error_message($res_code),
+        'order'   => $fresh,
+      );
+    }
+
+    if ($clean_sale_ref === '') {
+      return array(
+        'ok'      => false,
+        'paid'    => false,
+        'message' => 'شماره مرجع بانکی (SaleReferenceId) از درگاه به‌پرداخت ملت دریافت نشد.',
+        'order'   => $fresh,
+      );
+    }
+
+    $s = zabilo_get_settings();
+    if (!zabilo_behpardakht_is_ready($s)) {
+      return new WP_Error('bp_verify_gateway_error', 'تنظیمات درگاه به‌پرداخت ملت در سرور کامل نیست.', array('status' => 502));
+    }
+
+    $common_params = array(
+      'terminalId'      => trim((string) ($s['behpardakht_terminal_id'] ?? '')),
+      'userName'        => trim((string) ($s['behpardakht_username'] ?? '')),
+      'userPassword'    => (string) ($s['behpardakht_password'] ?? ''),
+      'orderId'         => $stored_sale_oid,
+      'saleOrderId'     => $stored_sale_oid,
+      'saleReferenceId' => $clean_sale_ref,
+    );
+
+    $verify_res = zabilo_behpardakht_soap_call('bpVerifyRequest', $common_params);
+    if (is_wp_error($verify_res)) {
+      return new WP_Error('bp_verify_gateway_error', 'عدم دسترسی موقت به به‌پرداخت ملت برای تایید پرداخت.', array('status' => 502));
+    }
+
+    $v_code = trim((string) $verify_res);
+    if ($v_code !== '0' && $v_code !== '43') {
+      return array(
+        'ok'      => false,
+        'paid'    => false,
+        'message' => zabilo_behpardakht_error_message($v_code),
+        'order'   => $fresh,
+      );
+    }
+
+    $settle_res = zabilo_behpardakht_soap_call('bpSettleRequest', $common_params);
+    if (is_wp_error($settle_res)) {
+      return new WP_Error('bp_verify_gateway_error', 'تراکنش تایید شد اما ارتباط برای تسویه نهایی موقتاً برقرار نشد. لطفاً چند لحظه دیگر وضعیت پرداخت را بررسی کنید.', array('status' => 502));
+    }
+
+    $s_code = trim((string) $settle_res);
+    if ($s_code !== '0' && $s_code !== '45') {
+      zabilo_behpardakht_soap_call('bpReversalRequest', $common_params);
+      return new WP_Error('bp_verify_gateway_error', zabilo_behpardakht_error_message($s_code), array('status' => 502));
+    }
+
+    $fresh->update_meta_data('_zabilo_bp_sale_reference_id', $clean_sale_ref);
+    $fresh->update_meta_data('_zabilo_ap_tracking_number', $clean_sale_ref);
+    $fresh->update_meta_data('_zabilo_gateway_verified_at', gmdate('c'));
+    $fresh->payment_complete($clean_sale_ref);
+    $fresh->update_status('processing', 'پرداخت آنلاین با موفقیت از طریق به‌پرداخت ملت تایید و تسویه شد. کد مرجع: ' . $clean_sale_ref);
+    $fresh->save();
+
+    zabilo_maybe_reward_referral_on_first_order($fresh);
+
+    return array(
+      'ok'      => true,
+      'paid'    => true,
+      'message' => 'پرداخت شما با موفقیت تایید شد و سفارش وارد مرحله آماده‌سازی گردید.',
+      'order'   => $fresh,
+    );
+  } finally {
+    $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+  }
+}
+
 // 1. Scoped CORS headers for Zabilo Mobile App & Capacitor WebView
 add_action('rest_api_init', function () {
   remove_filter('rest_pre_serve_request', 'rest_send_cors_headers');
@@ -2826,13 +3322,15 @@ add_action('rest_api_init', function () {
         'payment'               => call_user_func(function () use ($s) {
           $ap_ready = zabilo_aqayepardakht_is_ready($s);
           $zp_ready = zabilo_zarinpal_is_ready($s);
+          $bp_ready = zabilo_behpardakht_is_ready($s);
           $ap_title = sanitize_text_field((string) ($s['aqayepardakht_title'] ?? 'درگاه پرداخت آنلاین آقای پرداخت')) ?: 'درگاه پرداخت آنلاین آقای پرداخت';
           $zp_title = sanitize_text_field((string) ($s['zarinpal_title'] ?? 'درگاه پرداخت آنلاین زرین‌پال')) ?: 'درگاه پرداخت آنلاین زرین‌پال';
-          $default_provider = $ap_ready ? 'aqayepardakht' : ($zp_ready ? 'zarinpal' : 'aqayepardakht');
-          $default_title = $default_provider === 'zarinpal' ? $zp_title : $ap_title;
-          $default_sandbox = $default_provider === 'zarinpal' ? !empty($s['zarinpal_sandbox']) : !empty($s['aqayepardakht_sandbox']);
+          $bp_title = sanitize_text_field((string) ($s['behpardakht_title'] ?? 'درگاه پرداخت آنلاین به‌پرداخت ملت')) ?: 'درگاه پرداخت آنلاین به‌پرداخت ملت';
+          $default_provider = $ap_ready ? 'aqayepardakht' : ($zp_ready ? 'zarinpal' : ($bp_ready ? 'behpardakht' : 'aqayepardakht'));
+          $default_title = $default_provider === 'zarinpal' ? $zp_title : ($default_provider === 'behpardakht' ? $bp_title : $ap_title);
+          $default_sandbox = $default_provider === 'zarinpal' ? !empty($s['zarinpal_sandbox']) : ($default_provider === 'behpardakht' ? false : !empty($s['aqayepardakht_sandbox']));
           return array(
-            'onlineEnabled' => ($ap_ready || $zp_ready),
+            'onlineEnabled' => ($ap_ready || $zp_ready || $bp_ready),
             'provider'      => $default_provider,
             'title'         => $default_title,
             'sandbox'       => $default_sandbox,
@@ -2848,6 +3346,12 @@ add_action('rest_api_init', function () {
                 'enabled' => $zp_ready,
                 'title'   => $zp_title,
                 'sandbox' => !empty($s['zarinpal_sandbox']),
+              ),
+              array(
+                'id'      => 'behpardakht',
+                'enabled' => $bp_ready,
+                'title'   => $bp_title,
+                'sandbox' => false,
               ),
             ),
           );
@@ -3670,7 +4174,7 @@ add_action('rest_api_init', function () {
           $payment_method = 'online';
         }
         $requested_gateway = strtolower(trim(sanitize_text_field((string) ($req->get_param('paymentGateway') ?: ''))));
-        if (!in_array($requested_gateway, array('aqayepardakht', 'zarinpal'), true)) {
+        if (!in_array($requested_gateway, array('aqayepardakht', 'zarinpal', 'behpardakht'), true)) {
           $requested_gateway = '';
         }
         $use_wallet = !empty($req->get_param('useWallet')) || $payment_method === 'wallet';
@@ -3825,12 +4329,19 @@ add_action('rest_api_init', function () {
           if ($needs_online_gateway) {
             $ap_ready = zabilo_aqayepardakht_is_ready($s);
             $zp_ready = zabilo_zarinpal_is_ready($s);
+            $bp_ready = zabilo_behpardakht_is_ready($s);
             if ($requested_gateway === 'zarinpal') {
               if (!$zp_ready) {
                 $order->delete(true);
                 return new WP_REST_Response(array('ok' => false, 'message' => 'درگاه پرداخت آنلاین زرین‌پال در حال حاضر غیرفعال است.'), 422);
               }
               $selected_gateway = 'zarinpal';
+            } elseif ($requested_gateway === 'behpardakht') {
+              if (!$bp_ready) {
+                $order->delete(true);
+                return new WP_REST_Response(array('ok' => false, 'message' => 'درگاه پرداخت آنلاین به‌پرداخت ملت در حال حاضر غیرفعال است.'), 422);
+              }
+              $selected_gateway = 'behpardakht';
             } elseif ($requested_gateway === 'aqayepardakht') {
               if (!$ap_ready) {
                 $order->delete(true);
@@ -3841,6 +4352,8 @@ add_action('rest_api_init', function () {
               $selected_gateway = 'aqayepardakht';
             } elseif ($zp_ready) {
               $selected_gateway = 'zarinpal';
+            } elseif ($bp_ready) {
+              $selected_gateway = 'behpardakht';
             } else {
               $order->delete(true);
               return new WP_REST_Response(array('ok' => false, 'message' => 'درگاه پرداخت آنلاین در حال حاضر غیرفعال است.'), 422);
@@ -3903,6 +4416,10 @@ add_action('rest_api_init', function () {
                 $zp_title = sanitize_text_field((string) ($s['zarinpal_title'] ?? 'درگاه پرداخت آنلاین زرین‌پال'));
                 $order->set_payment_method('online');
                 $order->set_payment_method_title($zp_title ?: 'درگاه پرداخت آنلاین زرین‌پال');
+              } elseif ($selected_gateway === 'behpardakht') {
+                $bp_title = sanitize_text_field((string) ($s['behpardakht_title'] ?? 'درگاه پرداخت آنلاین به‌پرداخت ملت'));
+                $order->set_payment_method('online');
+                $order->set_payment_method_title($bp_title ?: 'درگاه پرداخت آنلاین به‌پرداخت ملت');
               } else {
                 $ap_title = sanitize_text_field((string) ($s['aqayepardakht_title'] ?? 'درگاه پرداخت آنلاین آقای پرداخت'));
                 $order->set_payment_method('online');
@@ -3926,6 +4443,19 @@ add_action('rest_api_init', function () {
                 throw new \RuntimeException($zp_create->get_error_message(), 422);
               }
               $payment_session = $zp_create;
+            } elseif ($selected_gateway === 'behpardakht') {
+              $order->update_status('pending', 'در انتظار پرداخت آنلاین از طریق درگاه به‌پرداخت ملت');
+              $order->save();
+
+              $bp_create = zabilo_behpardakht_create_transaction(
+                $order,
+                $remaining_after_wallet,
+                (string) ($req->get_param('paymentReturnUrl') ?: '')
+              );
+              if (is_wp_error($bp_create)) {
+                throw new \RuntimeException($bp_create->get_error_message(), 422);
+              }
+              $payment_session = $bp_create;
             } else {
               $order->update_status('pending', 'در انتظار پرداخت آنلاین از طریق درگاه آقای پرداخت');
               $order->save();
@@ -4062,6 +4592,18 @@ add_action('rest_api_init', function () {
           if (!is_wp_error($v_res) && ($v_res['order'] instanceof WC_Order)) {
             $order = $v_res['order'];
           }
+        } elseif ($gw_provider === 'behpardakht' && (string) $order->get_meta('_zabilo_bp_sale_reference_id') !== '') {
+          $v_res = zabilo_behpardakht_verify_order(
+            $order,
+            '0',
+            (string) $order->get_meta('_zabilo_bp_ref_id'),
+            (string) $order->get_meta('_zabilo_bp_sale_order_id'),
+            (string) $order->get_meta('_zabilo_bp_sale_reference_id'),
+            ''
+          );
+          if (!is_wp_error($v_res) && ($v_res['order'] instanceof WC_Order)) {
+            $order = $v_res['order'];
+          }
         } elseif ((string) $order->get_meta('_zabilo_ap_transid') !== '') {
           $v_res = zabilo_aqayepardakht_verify_order($order, '', '1', array());
           if (!is_wp_error($v_res) && ($v_res['order'] instanceof WC_Order)) {
@@ -4115,6 +4657,41 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  register_rest_route('zabilo/v1', '/payment/behpardakht/callback', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $oid = absint($req->get_param('oid'));
+      $sig = sanitize_text_field((string) $req->get_param('sig'));
+      $order = $oid > 0 ? wc_get_order($oid) : null;
+      $nonce = ($order instanceof WC_Order) ? (string) $order->get_meta('_zabilo_bp_nonce') : '';
+      $expected = $nonce !== '' ? zabilo_behpardakht_sign($oid, $nonce, 'callback') : '';
+      if (!$order || $expected === '' || !hash_equals($expected, $sig)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'امضای بازگشت پرداخت نامعتبر است.'), 403);
+      }
+      $res = zabilo_behpardakht_verify_order(
+        $order,
+        (string) $req->get_param('ResCode'),
+        (string) $req->get_param('RefId'),
+        (string) $req->get_param('SaleOrderId'),
+        (string) $req->get_param('SaleReferenceId'),
+        (string) $req->get_param('CardHolderPan')
+      );
+      if (is_wp_error($res)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => $res->get_error_message()), 400);
+      }
+      $verified_order = $res['order'] instanceof WC_Order ? $res['order'] : $order;
+      return rest_ensure_response(array(
+        'ok'      => !empty($res['ok']),
+        'message' => (string) ($res['message'] ?? ''),
+        'order'   => zabilo_format_wc_order_for_app($verified_order),
+      ));
+    },
+  ));
+
   register_rest_route('zabilo/v1', '/payment/aqayepardakht/retry', array(
     'methods'             => 'POST',
     'permission_callback' => 'zabilo_rest_require_customer_token',
@@ -4145,13 +4722,19 @@ add_action('rest_api_init', function () {
       $amount = max(0, (int) round((float) $order->get_total()));
       $req_gw = strtolower(trim(sanitize_text_field((string) ($req->get_param('paymentGateway') ?: ''))));
       $order_gw = (string) $order->get_meta('_zabilo_gateway_provider');
-      $target_gw = in_array($req_gw, array('aqayepardakht', 'zarinpal'), true)
+      $target_gw = in_array($req_gw, array('aqayepardakht', 'zarinpal', 'behpardakht'), true)
         ? $req_gw
-        : ($order_gw === 'zarinpal' ? 'zarinpal' : 'aqayepardakht');
+        : ($order_gw === 'zarinpal' ? 'zarinpal' : ($order_gw === 'behpardakht' ? 'behpardakht' : 'aqayepardakht'));
 
       $s = zabilo_get_settings();
       if ($target_gw === 'zarinpal' && zabilo_zarinpal_is_ready($s)) {
         $gw_create = zabilo_zarinpal_create_transaction(
+          $order,
+          $amount,
+          (string) ($req->get_param('paymentReturnUrl') ?: '')
+        );
+      } elseif ($target_gw === 'behpardakht' && zabilo_behpardakht_is_ready($s)) {
+        $gw_create = zabilo_behpardakht_create_transaction(
           $order,
           $amount,
           (string) ($req->get_param('paymentReturnUrl') ?: '')
@@ -4164,6 +4747,12 @@ add_action('rest_api_init', function () {
         );
       } elseif (zabilo_zarinpal_is_ready($s)) {
         $gw_create = zabilo_zarinpal_create_transaction(
+          $order,
+          $amount,
+          (string) ($req->get_param('paymentReturnUrl') ?: '')
+        );
+      } elseif (zabilo_behpardakht_is_ready($s)) {
+        $gw_create = zabilo_behpardakht_create_transaction(
           $order,
           $amount,
           (string) ($req->get_param('paymentReturnUrl') ?: '')
@@ -5576,6 +6165,10 @@ function zabilo_render_admin_page() {
     $ap_title_raw = sanitize_text_field(wp_unslash((string) ($_POST['aqayepardakht_title'] ?? '')));
     $new_zp_merchant = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['zarinpal_merchant_id'] ?? ''))));
     $zp_title_raw = sanitize_text_field(wp_unslash((string) ($_POST['zarinpal_title'] ?? '')));
+    $new_bp_terminal = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['behpardakht_terminal_id'] ?? ''))));
+    $new_bp_username = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['behpardakht_username'] ?? ''))));
+    $new_bp_password = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['behpardakht_password'] ?? ''))));
+    $bp_title_raw = sanitize_text_field(wp_unslash((string) ($_POST['behpardakht_title'] ?? '')));
     $updated = array(
       'otp_enabled'               => !empty($_POST['otp_enabled']),
       'faraz_api_key'             => $new_key !== '' ? $new_key : $current['faraz_api_key'],
@@ -5590,6 +6183,11 @@ function zabilo_render_admin_page() {
       'zarinpal_sandbox'          => !empty($_POST['zarinpal_sandbox']),
       'zarinpal_merchant_id'      => $new_zp_merchant !== '' ? $new_zp_merchant : ($current['zarinpal_merchant_id'] ?? ''),
       'zarinpal_title'            => $zp_title_raw !== '' ? $zp_title_raw : 'درگاه پرداخت آنلاین زرین‌پال',
+      'behpardakht_enabled'       => !empty($_POST['behpardakht_enabled']),
+      'behpardakht_terminal_id'   => $new_bp_terminal !== '' ? $new_bp_terminal : ($current['behpardakht_terminal_id'] ?? ''),
+      'behpardakht_username'      => $new_bp_username !== '' ? $new_bp_username : ($current['behpardakht_username'] ?? ''),
+      'behpardakht_password'      => $new_bp_password !== '' ? $new_bp_password : ($current['behpardakht_password'] ?? ''),
+      'behpardakht_title'         => $bp_title_raw !== '' ? $bp_title_raw : 'درگاه پرداخت آنلاین به‌پرداخت ملت',
       'support_phone'             => sanitize_text_field($_POST['support_phone'] ?? ''),
       'express_banner_title'      => sanitize_text_field($_POST['express_banner_title'] ?? ''),
       'express_banner_subtitle'   => sanitize_text_field($_POST['express_banner_subtitle'] ?? ''),
@@ -5623,7 +6221,7 @@ function zabilo_render_admin_page() {
     ? wc_get_products(array('status' => 'publish', 'limit' => 80, 'orderby' => 'title', 'order' => 'ASC'))
     : array();
 
-  $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal');
+  $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal', 'behpardakht');
   $zabilo_tabs_meta = array(
     'otp'           => '۱. سامانه پیامک',
     'banners'       => '۲. بنرها و عمومی',
@@ -5631,6 +6229,7 @@ function zabilo_render_admin_page() {
     'version'       => '۴. نسخه و آپدیت',
     'aqayepardakht' => '۵. آقای پرداخت',
     'zarinpal'      => '۶. زرین‌پال',
+    'behpardakht'   => '۷. به‌پرداخت ملت',
   );
   $zabilo_has_post_tab = isset($_POST['zabilo_active_tab']);
   $zabilo_active_tab = $zabilo_has_post_tab
@@ -6001,6 +6600,51 @@ function zabilo_render_admin_page() {
             <td>
               <input type="text" dir="ltr" readonly onclick="this.select();" class="large-text" value="<?php echo esc_attr(add_query_arg('zabilo_zp_callback', '1', home_url('/'))); ?>" />
               <p class="description">در پنل زرین‌پال دامنه سایت شما (<code dir="ltr"><?php echo esc_html(wp_parse_url(home_url(), PHP_URL_HOST)); ?></code>) باید تایید شده باشد.</p>
+            </td>
+          </tr>
+        </table>
+      </div>
+
+      <div id="zabilo-panel-behpardakht" class="zabilo-tab-panel<?php echo $zabilo_active_tab === 'behpardakht' ? ' is-active' : ''; ?>" data-zabilo-panel="behpardakht" role="tabpanel">
+        <h2>۷. درگاه پرداخت آنلاین به‌پرداخت ملت</h2>
+        <p class="description">در صورت فعال‌سازی، به‌پرداخت ملت در کنار آقای پرداخت و زرین‌پال در صفحه تسویه حساب اپلیکیشن نمایش داده می‌شود. مبالغ به‌صورت خودکار از تومان به ریال تبدیل شده و تایید و تسویه (<code dir="ltr">bpVerifyRequest</code> + <code dir="ltr">bpSettleRequest</code>) روی سرور وردپرس انجام می‌شود.</p>
+        <table class="form-table">
+          <tr>
+            <th>وضعیت درگاه به‌پرداخت ملت</th>
+            <td>
+              <label><input type="checkbox" name="behpardakht_enabled" value="1" <?php checked(!empty($s['behpardakht_enabled'])); ?> /> فعال‌سازی درگاه پرداخت آنلاین به‌پرداخت ملت</label>
+            </td>
+          </tr>
+          <tr>
+            <th>شماره ترمینال (Terminal ID)</th>
+            <td>
+              <input type="password" dir="ltr" class="regular-text" name="behpardakht_terminal_id" value="" placeholder="<?php echo !empty($s['behpardakht_terminal_id']) ? '•••••••• (ذخیره شده - برای تغییر وارد کنید)' : 'شماره ترمینال دریافتی از به‌پرداخت ملت'; ?>" />
+              <p class="description">اطلاعات پذیرنده صرفاً در سرور وردپرس نگهداری می‌شود و هرگز به اپلیکیشن یا مرورگر ارسال نمی‌شود.</p>
+            </td>
+          </tr>
+          <tr>
+            <th>نام کاربری (User Name)</th>
+            <td>
+              <input type="password" dir="ltr" class="regular-text" name="behpardakht_username" value="" placeholder="<?php echo !empty($s['behpardakht_username']) ? '•••••••• (ذخیره شده - برای تغییر وارد کنید)' : 'نام کاربری وب‌سرویس به‌پرداخت ملت'; ?>" />
+            </td>
+          </tr>
+          <tr>
+            <th>کلمه عبور (User Password)</th>
+            <td>
+              <input type="password" dir="ltr" class="regular-text" name="behpardakht_password" value="" placeholder="<?php echo !empty($s['behpardakht_password']) ? '•••••••• (ذخیره شده - برای تغییر وارد کنید)' : 'کلمه عبور وب‌سرویس به‌پرداخت ملت'; ?>" />
+            </td>
+          </tr>
+          <tr>
+            <th>عنوان نمایشی درگاه در اپلیکیشن</th>
+            <td>
+              <input type="text" class="regular-text" name="behpardakht_title" value="<?php echo esc_attr($s['behpardakht_title'] ?? 'درگاه پرداخت آنلاین به‌پرداخت ملت'); ?>" placeholder="درگاه پرداخت آنلاین به‌پرداخت ملت" />
+            </td>
+          </tr>
+          <tr>
+            <th>آدرس بازگشت (Callback) به‌پرداخت ملت</th>
+            <td>
+              <input type="text" dir="ltr" readonly onclick="this.select();" class="large-text" value="<?php echo esc_attr(add_query_arg('zabilo_bp_callback', '1', home_url('/'))); ?>" />
+              <p class="description">آدرس وب‌سایت (<code dir="ltr"><?php echo esc_html(wp_parse_url(home_url(), PHP_URL_HOST)); ?></code>) و آدرس IP سرور باید در پنل به‌پرداخت ملت ثبت و تایید شده باشند.</p>
             </td>
           </tr>
         </table>

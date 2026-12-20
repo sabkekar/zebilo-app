@@ -2714,7 +2714,15 @@ test('WP plugin main settings page organizes all 6 sections into allowlisted RTL
 
   const fnStart = mainPhp.indexOf('function zabilo_render_admin_page()');
   assert.ok(fnStart > -1, 'Expected zabilo_render_admin_page function');
-  const expectedTabs = ['otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal'];
+  const expectedTabs = [
+    'otp',
+    'banners',
+    'delivery',
+    'version',
+    'aqayepardakht',
+    'zarinpal',
+    'behpardakht',
+  ];
   const formStart = mainPhp.indexOf('<form method="post">', fnStart);
   const formEnd = mainPhp.indexOf('</form>', formStart);
   assert.ok(formStart > -1 && formEnd > formStart, 'Expected single settings <form method="post">');
@@ -2730,6 +2738,107 @@ test('WP plugin main settings page organizes all 6 sections into allowlisted RTL
       `Expected tab panel ${key} inside single settings form`
     );
   }
+});
+
+test('Behpardakht Mellat SOAP 1.1 gateway integrates safely alongside Aqayepardakht and ZarinPal without leaking credentials', async () => {
+  const { getOnlineGatewayTitle, resolveAvailableOnlineGateways } = await import('./storeLogic');
+
+  assert.equal(getOnlineGatewayTitle('behpardakht'), 'درگاه پرداخت آنلاین به‌پرداخت ملت');
+
+  // 1. Multi-gateway config preserves all 3 providers, deduplicates, and fills fallback title
+  const allThree = resolveAvailableOnlineGateways({
+    onlineEnabled: true,
+    provider: 'behpardakht',
+    title: '',
+    gateways: [
+      { id: 'aqayepardakht', enabled: true, title: 'درگاه آقای پرداخت', sandbox: false },
+      { id: 'zarinpal', enabled: true, title: 'درگاه زرین‌پال', sandbox: true },
+      { id: 'behpardakht', enabled: true, title: '', sandbox: false },
+      { id: 'behpardakht', enabled: false, title: 'Duplicate' },
+    ],
+  });
+  assert.equal(allThree.length, 3);
+  assert.equal(allThree[0]?.id, 'aqayepardakht');
+  assert.equal(allThree[1]?.id, 'zarinpal');
+  assert.equal(allThree[2]?.id, 'behpardakht');
+  assert.equal(allThree[2]?.title, 'درگاه پرداخت آنلاین به‌پرداخت ملت');
+  assert.equal(allThree[2]?.sandbox, false);
+
+  // Legacy single-gateway fallback supports behpardakht
+  const legacyBp = resolveAvailableOnlineGateways({
+    onlineEnabled: true,
+    provider: 'behpardakht',
+    title: 'به‌پرداخت ملت',
+    sandbox: false,
+  });
+  assert.equal(legacyBp.length, 1);
+  assert.equal(legacyBp[0]?.id, 'behpardakht');
+
+  // 2. Behpardakht order metadata maps cleanly (RefId, SaleReferenceId, CardHolderPan)
+  const bpOrder = mapWooOrderToAppOrder({
+    id: 9702,
+    status: 'processing',
+    payment_method: 'online',
+    payment_method_title: 'درگاه پرداخت آنلاین به‌پرداخت ملت',
+    total: '245000',
+    meta_data: [
+      { key: '_zabilo_gateway_provider', value: 'behpardakht' },
+      { key: '_zabilo_bp_ref_id', value: '4E4A1B2C3D5E6F78' },
+      { key: '_zabilo_bp_sale_reference_id', value: '123456789012' },
+      { key: '_zabilo_bp_card_pan', value: '6104-33**-****-9876' },
+    ],
+    line_items: [],
+  });
+  assert.equal(bpOrder.gatewayProvider, 'behpardakht');
+  assert.equal(bpOrder.gatewayTransId, '4E4A1B2C3D5E6F78');
+  assert.equal(bpOrder.gatewayTrackingNumber, '123456789012');
+  assert.equal(bpOrder.gatewayCardNumber, '6104-33**-****-9876');
+
+  // 3. Cross-layer wiring & security invariants
+  const checkoutSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
+    'utf-8'
+  );
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(checkoutSrc.includes("gw.id === 'behpardakht'"));
+  assert.ok(apiSrc.includes("payload.paymentGateway === 'behpardakht'"));
+  assert.ok(apiSrc.includes("paymentGateway === 'behpardakht'"));
+  assert.ok(serverSrc.includes("gw.id === 'behpardakht'"));
+  assert.ok(serverSrc.includes("body.paymentGateway === 'behpardakht'"));
+
+  assert.ok(mainPhp.includes('behpardakht_enabled'));
+  assert.ok(mainPhp.includes('behpardakht_terminal_id'));
+  assert.ok(mainPhp.includes('behpardakht_username'));
+  assert.ok(mainPhp.includes('behpardakht_password'));
+  assert.ok(mainPhp.includes('https://bpm.shaparak.ir/pgwchannel/services/pgw'));
+  assert.ok(mainPhp.includes('https://bpm.shaparak.ir/pgwchannel/startpay.mellat'));
+  assert.ok(mainPhp.includes('bpPayRequest'));
+  assert.ok(mainPhp.includes('bpVerifyRequest'));
+  assert.ok(mainPhp.includes('bpSettleRequest'));
+  assert.ok(mainPhp.includes('bpReversalRequest'));
+  assert.ok(mainPhp.includes('$amount_rial = $amount * 10;'));
+  assert.ok(mainPhp.includes('zabilo_bp_verify_'));
+  assert.ok(mainPhp.includes('zabilo_behpardakht_sign'));
+  assert.ok(mainPhp.includes("'/payment/behpardakht/callback'"));
+  assert.ok(mainPhp.includes('zabilo_behpardakht_verify_order('));
+  assert.ok(mainPhp.includes('name="behpardakht_terminal_id"'));
+  assert.ok(mainPhp.includes('name="behpardakht_username"'));
+  assert.ok(mainPhp.includes('name="behpardakht_password"'));
+
+  // Behpardakht credentials must NEVER appear in public /config JSON
+  const configStart = mainPhp.indexOf("'payment'               => call_user_func");
+  const configSlice = mainPhp.slice(configStart, configStart + 2000);
+  assert.equal(configSlice.includes('behpardakht_terminal_id'), false);
+  assert.equal(configSlice.includes('behpardakht_username'), false);
+  assert.equal(configSlice.includes('behpardakht_password'), false);
+  assert.equal(configSlice.includes('zarinpal_merchant_id'), false);
+  assert.ok(configSlice.includes("'id'      => 'behpardakht'"));
 });
 
 test('Myket store compliance: strips REQUEST_INSTALL_PACKAGES, redirects Android updates solely to Myket, and hardens checkout submit UX', async () => {

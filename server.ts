@@ -631,13 +631,31 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
                 ? {
                     gateways: raw.payment.gateways
                       .filter(
-                        (gw): gw is { id: 'aqayepardakht' | 'zarinpal'; enabled: boolean; title: string; sandbox?: boolean } =>
-                          Boolean(gw && (gw.id === 'aqayepardakht' || gw.id === 'zarinpal'))
+                        (
+                          gw
+                        ): gw is {
+                          id: 'aqayepardakht' | 'zarinpal' | 'behpardakht';
+                          enabled: boolean;
+                          title: string;
+                          sandbox?: boolean;
+                        } =>
+                          Boolean(
+                            gw &&
+                              (gw.id === 'aqayepardakht' ||
+                                gw.id === 'zarinpal' ||
+                                gw.id === 'behpardakht')
+                          )
                       )
                       .map((gw) => ({
                         id: gw.id,
                         enabled: Boolean(gw.enabled),
-                        title: String(gw.title || '').trim() || (gw.id === 'zarinpal' ? 'درگاه پرداخت آنلاین زرین‌پال' : 'درگاه پرداخت آنلاین آقای پرداخت'),
+                        title:
+                          String(gw.title || '').trim() ||
+                          (gw.id === 'zarinpal'
+                            ? 'درگاه پرداخت آنلاین زرین‌پال'
+                            : gw.id === 'behpardakht'
+                              ? 'درگاه پرداخت آنلاین به‌پرداخت ملت'
+                              : 'درگاه پرداخت آنلاین آقای پرداخت'),
                         sandbox: Boolean(gw.sandbox),
                       })),
                   }
@@ -1562,7 +1580,7 @@ async function startServer() {
       deliverySlot?: DeliverySlot;
       shippingMethod?: ShippingMethodId;
       paymentMethod?: PaymentMethodId | string;
-      paymentGateway?: 'aqayepardakht' | 'zarinpal' | string;
+      paymentGateway?: 'aqayepardakht' | 'zarinpal' | 'behpardakht' | string;
       useWallet?: boolean;
       customerNote?: string;
       couponCode?: string;
@@ -1627,7 +1645,9 @@ async function startServer() {
               deliverySlot: body.deliverySlot,
               shippingMethod: body.shippingMethod || 'standard',
               paymentMethod: body.paymentMethod || 'online',
-              ...(body.paymentGateway === 'zarinpal' || body.paymentGateway === 'aqayepardakht'
+              ...(body.paymentGateway === 'zarinpal' ||
+              body.paymentGateway === 'aqayepardakht' ||
+              body.paymentGateway === 'behpardakht'
                 ? { paymentGateway: body.paymentGateway }
                 : {}),
               useWallet: Boolean(body.useWallet),
@@ -2178,7 +2198,9 @@ async function startServer() {
       paymentGateway?: string;
     };
     const safeGateway =
-      body.paymentGateway === 'zarinpal' || body.paymentGateway === 'aqayepardakht'
+      body.paymentGateway === 'zarinpal' ||
+      body.paymentGateway === 'aqayepardakht' ||
+      body.paymentGateway === 'behpardakht'
         ? body.paymentGateway
         : undefined;
     try {

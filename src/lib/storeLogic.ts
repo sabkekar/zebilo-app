@@ -208,7 +208,7 @@ export interface AppUpdateConfig {
   updatedAt?: string;
 }
 
-export type OnlineGatewayProvider = 'aqayepardakht' | 'zarinpal';
+export type OnlineGatewayProvider = 'aqayepardakht' | 'zarinpal' | 'behpardakht';
 
 export interface RemotePaymentGatewayOption {
   id: OnlineGatewayProvider;
@@ -229,6 +229,8 @@ export function getOnlineGatewayTitle(provider: OnlineGatewayProvider | string |
   switch (provider) {
     case 'zarinpal':
       return 'درگاه پرداخت آنلاین زرین‌پال';
+    case 'behpardakht':
+      return 'درگاه پرداخت آنلاین به‌پرداخت ملت';
     case 'aqayepardakht':
     default:
       return 'درگاه پرداخت آنلاین آقای پرداخت';
@@ -242,7 +244,12 @@ export function resolveAvailableOnlineGateways(
     const seen = new Set<OnlineGatewayProvider>();
     const out: RemotePaymentGatewayOption[] = [];
     for (const gw of payment.gateways) {
-      if (!gw || (gw.id !== 'aqayepardakht' && gw.id !== 'zarinpal')) continue;
+      if (
+        !gw ||
+        (gw.id !== 'aqayepardakht' && gw.id !== 'zarinpal' && gw.id !== 'behpardakht')
+      ) {
+        continue;
+      }
       if (seen.has(gw.id)) continue;
       seen.add(gw.id);
       out.push({
@@ -255,9 +262,16 @@ export function resolveAvailableOnlineGateways(
     if (out.length > 0) return out;
   }
 
+  const fallbackProvider: OnlineGatewayProvider =
+    payment?.provider === 'zarinpal'
+      ? 'zarinpal'
+      : payment?.provider === 'behpardakht'
+        ? 'behpardakht'
+        : 'aqayepardakht';
+
   return [
     {
-      id: payment?.provider === 'zarinpal' ? 'zarinpal' : 'aqayepardakht',
+      id: fallbackProvider,
       enabled: payment ? Boolean(payment.onlineEnabled) : true,
       title: String(payment?.title || '').trim() || getOnlineGatewayTitle(payment?.provider),
       sandbox: Boolean(payment?.sandbox),
@@ -1842,13 +1856,16 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   )?.value;
   const gatewayTransIdMeta =
     wc.meta_data?.find((m) => m.key === '_zabilo_ap_transid')?.value ||
-    wc.meta_data?.find((m) => m.key === '_zabilo_zp_authority')?.value;
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_authority')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_bp_ref_id')?.value;
   const gatewayTrackingMeta =
     wc.meta_data?.find((m) => m.key === '_zabilo_ap_tracking_number')?.value ||
-    wc.meta_data?.find((m) => m.key === '_zabilo_zp_ref_id')?.value;
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_ref_id')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_bp_sale_reference_id')?.value;
   const gatewayCardMeta =
     wc.meta_data?.find((m) => m.key === '_zabilo_ap_cardnumber')?.value ||
-    wc.meta_data?.find((m) => m.key === '_zabilo_zp_card_pan')?.value;
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_card_pan')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_bp_card_pan')?.value;
   const gatewayBankMeta = wc.meta_data?.find((m) => m.key === '_zabilo_ap_bank')?.value;
   const paymentUrlMeta = sanitizeSafeAssetUrl(
     wc.meta_data?.find((m) => m.key === '_zabilo_payment_url')?.value
