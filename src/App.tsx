@@ -572,7 +572,7 @@ export default function App() {
       return updated;
     });
     if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo(0, 0);
     }
   }, []);
 
@@ -1172,7 +1172,7 @@ export default function App() {
         setRouteStack(popped.nextStack);
         setBackExitNotice(false);
         if (typeof window !== 'undefined') {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          window.scrollTo(0, 0);
         }
         return 'handled';
       }
@@ -1733,7 +1733,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => navigateTo(item.id)}
-                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition ${
+                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 touch-manipulation transition-colors duration-100 ${
                     active
                       ? 'border-[#0F7B33] text-[#0F7B33]'
                       : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1838,8 +1838,12 @@ export default function App() {
           </div>
         )}
 
-        {route === 'home' && (
+        <div
+          className={route === 'home' ? '' : 'hidden'}
+          aria-hidden={route !== 'home'}
+        >
           <HomeView
+            isActive={route === 'home'}
             userName={userName}
             userAvatar={userAvatar}
             products={products}
@@ -1876,7 +1880,7 @@ export default function App() {
             onRemoveRecentSearch={handleRemoveRecentSearch}
             onClearRecentSearches={handleClearRecentSearches}
           />
-        )}
+        </div>
 
         {route === 'categories' && (
           <CategoriesView
@@ -2185,7 +2189,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => navigateTo(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-2xl transition ${
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-2xl touch-manipulation transition-colors duration-100 ${
                 active ? 'text-[#0F7B33] bg-[#EBF7EE]' : 'text-slate-500'
               }`}
             >

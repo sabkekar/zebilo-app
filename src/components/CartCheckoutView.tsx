@@ -39,10 +39,12 @@ import {
   formatNumericFa,
   formatToman,
   getCartComplementSuggestions,
+  getOnlineGatewayTitle,
   getSubstitutionPolicyLabel,
   isValidCoordinatePair,
   ORDER_NOTE_PRESETS,
   parseCheckoutPreferences,
+  resolveAvailableOnlineGateways,
   SUBSCRIPTION_CADENCE_OPTIONS,
   SUBSTITUTION_POLICY_OPTIONS,
   toPersianDigits,
@@ -51,6 +53,7 @@ import {
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
+  type OnlineGatewayProvider,
   type PaymentMethodId,
   type SavedShoppingList,
   type ShippingMethodId,
@@ -223,6 +226,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   }, [deliveryEval.slots, selectedSlotId]);
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('online');
+  const [selectedGateway, setSelectedGateway] = useState<OnlineGatewayProvider>('aqayepardakht');
   const [useWallet, setUseWallet] = useState<boolean>(() =>
     Boolean(savedCheckoutPrefs.useWallet && walletBalance > 0)
   );
@@ -341,12 +345,30 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   }, [products]);
 
   const remotePayment = remoteConfig.payment;
+  const availableGateways = useMemo(
+    () => resolveAvailableOnlineGateways(remotePayment),
+    [remotePayment]
+  );
+  const enabledGateways = useMemo(
+    () => availableGateways.filter((gw) => gw.enabled),
+    [availableGateways]
+  );
+  const activeGatewayOption =
+    enabledGateways.find((gw) => gw.id === selectedGateway) ||
+    enabledGateways[0] ||
+    availableGateways.find((gw) => gw.id === selectedGateway) ||
+    availableGateways[0];
   const onlineGatewayDisabled = Boolean(
-    remoteConfig.pluginDetected && remotePayment && remotePayment.onlineEnabled === false
+    remoteConfig.pluginDetected && remotePayment && enabledGateways.length === 0
   );
   const onlineGatewayTitle =
-    remotePayment?.title?.trim() || 'درگاه پرداخت آنلاین آقای پرداخت';
-  const onlineGatewaySandbox = Boolean(remotePayment?.sandbox);
+    activeGatewayOption?.title || getOnlineGatewayTitle(activeGatewayOption?.id);
+
+  useEffect(() => {
+    if (enabledGateways.length > 0 && !enabledGateways.some((gw) => gw.id === selectedGateway)) {
+      setSelectedGateway(enabledGateways[0].id);
+    }
+  }, [enabledGateways, selectedGateway]);
 
   useEffect(() => {
     if (paymentMethod === 'wallet' && !walletSplit.coveredByWalletFull) {
@@ -591,6 +613,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         deliverySlot: activeSlot,
         shippingMethod,
         paymentMethod: submittedMethod,
+        paymentGateway: submittedMethod === 'online' ? activeGatewayOption?.id || selectedGateway : undefined,
         useWallet,
         customerNote: orderNote.trim() || undefined,
         couponCode: appliedCoupon?.code,
@@ -741,7 +764,8 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
           {paymentSession.sandbox && (
             <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-bold text-amber-800">
-              درگاه در حالت آزمایشی (Sandbox) است — صفحه تست آقای پرداخت گزینه‌های شبیه‌سازی پرداخت موفق/ناموفق را نمایش می‌دهد.
+              درگاه در حالت آزمایشی (Sandbox) است — صفحه تست{' '}
+              {paymentSession.provider === 'zarinpal' ? 'زرین‌پال' : 'آقای پرداخت'} گزینه‌های شبیه‌سازی پرداخت موفق/ناموفق را نمایش می‌دهد.
             </div>
           )}
 
@@ -2277,34 +2301,31 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       روش پرداخت مبلغ باقی‌مانده ({formatToman(walletSplit.remainingPayable)}):
                     </p>
                   )}
-                  {[
-                    {
-                      id: 'online' as PaymentMethodId,
-                      title:
-                        walletSplit.walletUsed > 0
-                          ? `${onlineGatewayTitle} (مابقی مبلغ)`
-                          : onlineGatewayTitle,
-                      sub: onlineGatewayDisabled
-                        ? 'درگاه پرداخت آنلاین در پیشخوان وردپرس غیرفعال است'
-                        : walletSplit.walletUsed > 0
-                          ? `پرداخت آنلاین مبلغ ${formatToman(
-                              walletSplit.remainingPayable
-                            )} با کارت بانکی شتاب`
-                          : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب',
-                      icon: CreditCard,
-                      disabled: onlineGatewayDisabled,
-                      badge: onlineGatewaySandbox && !onlineGatewayDisabled ? 'آزمایشی' : '',
-                    },
-                  ].map((method) => {
-                    const selected = paymentMethod === method.id;
+                  {availableGateways.map((gw) => {
+                    const isDisabled = Boolean(remoteConfig.pluginDetected && remotePayment && !gw.enabled);
+                    const selected = !isDisabled && paymentMethod === 'online' && activeGatewayOption?.id === gw.id;
+                    const displayTitle =
+                      walletSplit.walletUsed > 0 ? `${gw.title} (مابقی مبلغ)` : gw.title;
+                    const subtitle = isDisabled
+                      ? 'این درگاه در پیشخوان وردپرس غیرفعال است'
+                      : walletSplit.walletUsed > 0
+                        ? `پرداخت آنلاین مبلغ ${formatToman(walletSplit.remainingPayable)} با کارت بانکی شتاب`
+                        : gw.id === 'zarinpal'
+                          ? 'پرداخت سریع و امن با کلیه کارت‌های شتاب از طریق زرین‌پال'
+                          : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب';
                     return (
                       <button
-                        key={method.id}
+                        key={gw.id}
                         type="button"
-                        disabled={method.disabled}
-                        onClick={() => !method.disabled && setPaymentMethod(method.id)}
+                        data-testid={`payment-gateway-${gw.id}`}
+                        disabled={isDisabled}
+                        onClick={() => {
+                          if (isDisabled) return;
+                          setPaymentMethod('online');
+                          setSelectedGateway(gw.id);
+                        }}
                         className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
-                          method.disabled
+                          isDisabled
                             ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
                             : selected
                               ? 'border-[#0F7B33] bg-[#F5FBF6]'
@@ -2312,17 +2333,17 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         }`}
                       >
                         <div className="flex items-center gap-3">
-                          <method.icon className="w-5 h-5 text-[#0F7B33] shrink-0" />
+                          <CreditCard className="w-5 h-5 text-[#0F7B33] shrink-0" />
                           <div>
                             <div className="flex items-center gap-2">
-                              <p className="text-xs font-bold text-slate-900">{method.title}</p>
-                              {method.badge && (
+                              <p className="text-xs font-bold text-slate-900">{displayTitle}</p>
+                              {gw.sandbox && !isDisabled && (
                                 <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                  {method.badge}
+                                  آزمایشی
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-500">{method.sub}</p>
+                            <p className="text-[11px] text-slate-500">{subtitle}</p>
                           </div>
                         </div>
                         <span

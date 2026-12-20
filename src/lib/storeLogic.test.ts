@@ -2534,4 +2534,165 @@ test('Catalog caching, thumbnail sanitization, lazy loading, and popular horizon
   assert.ok(mainPhp.includes('woocommerce_thumbnail'));
 });
 
+test('Home tab switching keeps HomeView mounted, uses instant scroll, and indexes large catalogs in O(P+C)', async () => {
+  const { buildHomeCategoryShelves } = await import('./storeLogic');
+
+  // 1. safeDecodeSlug fast-path matches plain & percent-encoded slugs identically
+  assert.equal(safeDecodeSlug('Dairy'), 'dairy');
+  assert.equal(safeDecodeSlug('%D8%B4%DB%8C%D8%B1'), 'شیر');
+
+  // 2. Multi-category percent-encoded matching & deduplication + large-catalog speed
+  const largeCats: Parameters<typeof buildHomeCategoryShelves>[0] = Array.from(
+    { length: 40 },
+    (_, i) => ({
+      id: i === 0 ? '%d8%b4%db%8c%d8%b1' : `cat-${i}`,
+      slug: i === 0 ? '%d8%b4%db%8c%d8%b1' : `cat-${i}`,
+      name: i === 0 ? 'شیر' : `دسته ${i}`,
+      productCount: 40,
+      visualKey: 'canned',
+      wpCategoryId: 100 + i,
+    })
+  );
+  const largeProducts: AppProduct[] = Array.from({ length: 1500 }, (_, i) => {
+    const catIdx = i % 40;
+    const isPersian = catIdx === 0;
+    return {
+      ...milk,
+      id: i + 1,
+      name: `کالا ${i + 1}`,
+      categoryId: isPersian ? 'شیر' : `cat-${catIdx}`,
+      categoryIds: isPersian
+        ? ['شیر', '%d8%b4%db%8c%d8%b1', '100']
+        : [`cat-${catIdx}`, String(100 + catIdx)],
+      categoryName: isPersian ? 'شیر' : `دسته ${catIdx}`,
+      categoryNames: isPersian ? ['شیر'] : [`دسته ${catIdx}`],
+      salesCount: (i * 7) % 100,
+      inStock: Math.floor(i / 40) % 5 !== 0,
+    };
+  });
+
+  const t0 = Date.now();
+  const shelves = buildHomeCategoryShelves(largeCats, largeProducts, [], {
+    maxShelves: 8,
+    itemsPerShelf: 10,
+  });
+  const elapsedMs = Date.now() - t0;
+
+  assert.equal(shelves.length, 8);
+  assert.ok(elapsedMs < 250, `Expected buildHomeCategoryShelves to be fast, got ${elapsedMs}ms`);
+
+  // Verify the percent-encoded Persian category is matched without duplicate items
+  const allPersianShelf = buildHomeCategoryShelves([largeCats[0]], largeProducts, [], {
+    maxShelves: 1,
+    itemsPerShelf: 10,
+  });
+  assert.equal(allPersianShelf[0]?.totalCount, Math.ceil(1500 / 40));
+  const ids = allPersianShelf[0]?.products.map((p) => p.id) || [];
+  assert.equal(new Set(ids).size, ids.length);
+
+  // 3. App.tsx & HomeView.tsx wiring checks for instant tab switching
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+
+  assert.ok(appSrc.includes('isActive={route === \'home\'}'));
+  assert.ok(appSrc.includes('aria-hidden={route !== \'home\'}'));
+  assert.ok(appSrc.includes('window.scrollTo(0, 0)'));
+  assert.equal(appSrc.includes("window.scrollTo({ top: 0, behavior: 'smooth' })"), false);
+  assert.ok(appSrc.includes('touch-manipulation'));
+  assert.ok(homeSrc.includes('if (!isActive || (!hasMoreShelves && !hasMoreGridItems)) return;'));
+  assert.ok(homeSrc.includes('if (!isActive || activeBanners.length <= 1 || isDraggingBanner) return;'));
+  assert.ok(homeSrc.includes('searchInput.trim().length < 2'));
+});
+
+test('ZarinPal REST v4 gateway integrates safely alongside Aqayepardakht across storeLogic, CartCheckoutView, zabiloApi, server.ts, and WP plugin', async () => {
+  const { getOnlineGatewayTitle, resolveAvailableOnlineGateways } = await import('./storeLogic');
+
+  assert.equal(getOnlineGatewayTitle('zarinpal'), 'درگاه پرداخت آنلاین زرین‌پال');
+  assert.equal(getOnlineGatewayTitle('aqayepardakht'), 'درگاه پرداخت آنلاین آقای پرداخت');
+
+  // 1. Multi-gateway config preserves both options, deduplicates, and fills fallback titles
+  const both = resolveAvailableOnlineGateways({
+    onlineEnabled: true,
+    provider: 'aqayepardakht',
+    title: 'آقای پرداخت',
+    gateways: [
+      { id: 'aqayepardakht', enabled: true, title: 'درگاه آقای پرداخت', sandbox: false },
+      { id: 'zarinpal', enabled: true, title: '', sandbox: true },
+      { id: 'zarinpal', enabled: false, title: 'Duplicate' },
+    ],
+  });
+  assert.equal(both.length, 2);
+  assert.equal(both[0]?.id, 'aqayepardakht');
+  assert.equal(both[1]?.id, 'zarinpal');
+  assert.equal(both[1]?.title, 'درگاه پرداخت آنلاین زرین‌پال');
+  assert.equal(both[1]?.sandbox, true);
+
+  // Legacy single-gateway config falls back cleanly
+  const legacy = resolveAvailableOnlineGateways({
+    onlineEnabled: true,
+    provider: 'aqayepardakht',
+    title: 'درگاه پرداخت آنلاین آقای پرداخت',
+    sandbox: false,
+  });
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0]?.id, 'aqayepardakht');
+
+  // 2. ZarinPal order metadata maps cleanly (authority, ref_id, card_pan)
+  const zpOrder = mapWooOrderToAppOrder({
+    id: 9701,
+    status: 'processing',
+    payment_method: 'online',
+    payment_method_title: 'درگاه پرداخت آنلاین زرین‌پال',
+    total: '185000',
+    meta_data: [
+      { key: '_zabilo_gateway_provider', value: 'zarinpal' },
+      { key: '_zabilo_zp_authority', value: 'A00000000000000000000000000012345678' },
+      { key: '_zabilo_zp_ref_id', value: '987654321' },
+      { key: '_zabilo_zp_card_pan', value: '6037-99**-****-1234' },
+    ],
+    line_items: [],
+  });
+  assert.equal(zpOrder.gatewayProvider, 'zarinpal');
+  assert.equal(zpOrder.gatewayTransId, 'A00000000000000000000000000012345678');
+  assert.equal(zpOrder.gatewayTrackingNumber, '987654321');
+  assert.equal(zpOrder.gatewayCardNumber, '6037-99**-****-1234');
+
+  // 3. Wiring & security invariants across UI, API, server, and WP plugin
+  const checkoutSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
+    'utf-8'
+  );
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(checkoutSrc.includes('resolveAvailableOnlineGateways'));
+  assert.ok(checkoutSrc.includes('payment-gateway-${gw.id}'));
+  assert.ok(checkoutSrc.includes('paymentGateway:'));
+  assert.ok(apiSrc.includes('paymentGateway?: OnlineGatewayProvider'));
+  assert.ok(serverSrc.includes('paymentGateway'));
+  assert.ok(serverSrc.includes('raw.payment.gateways'));
+  assert.ok(mainPhp.includes('zarinpal_enabled'));
+  assert.ok(mainPhp.includes('zarinpal_merchant_id'));
+  assert.ok(mainPhp.includes('zarinpal_sandbox'));
+  assert.ok(mainPhp.includes('https://payment.zarinpal.com'));
+  assert.ok(mainPhp.includes('https://sandbox.zarinpal.com'));
+  assert.ok(mainPhp.includes('/pg/v4/payment/request.json'));
+  assert.ok(mainPhp.includes('/pg/v4/payment/verify.json'));
+  assert.ok(mainPhp.includes("'currency'     => 'IRT'"));
+  assert.ok(mainPhp.includes('zabilo_zp_verify_'));
+  assert.ok(mainPhp.includes('zabilo_zarinpal_sign'));
+  assert.ok(mainPhp.includes("'/payment/zarinpal/callback'"));
+  assert.ok(mainPhp.includes('zabilo_zarinpal_verify_order($fresh'));
+  assert.ok(mainPhp.includes('name="zarinpal_merchant_id"'));
+
+  // Merchant ID must NEVER be returned in public /config JSON
+  const configStart = mainPhp.indexOf("'payment'               => call_user_func");
+  const configSlice = mainPhp.slice(configStart, configStart + 1600);
+  assert.equal(configSlice.includes('zarinpal_merchant_id'), false);
+});
+
 

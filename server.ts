@@ -621,6 +621,21 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
               provider: String(raw.payment.provider || 'aqayepardakht'),
               title: String(raw.payment.title || 'درگاه پرداخت آنلاین آقای پرداخت'),
               sandbox: Boolean(raw.payment.sandbox),
+              ...(Array.isArray(raw.payment.gateways)
+                ? {
+                    gateways: raw.payment.gateways
+                      .filter(
+                        (gw): gw is { id: 'aqayepardakht' | 'zarinpal'; enabled: boolean; title: string; sandbox?: boolean } =>
+                          Boolean(gw && (gw.id === 'aqayepardakht' || gw.id === 'zarinpal'))
+                      )
+                      .map((gw) => ({
+                        id: gw.id,
+                        enabled: Boolean(gw.enabled),
+                        title: String(gw.title || '').trim() || (gw.id === 'zarinpal' ? 'درگاه پرداخت آنلاین زرین‌پال' : 'درگاه پرداخت آنلاین آقای پرداخت'),
+                        sandbox: Boolean(gw.sandbox),
+                      })),
+                  }
+                : {}),
             },
           }
         : {}),
@@ -1541,6 +1556,7 @@ async function startServer() {
       deliverySlot?: DeliverySlot;
       shippingMethod?: ShippingMethodId;
       paymentMethod?: PaymentMethodId | string;
+      paymentGateway?: 'aqayepardakht' | 'zarinpal' | string;
       useWallet?: boolean;
       customerNote?: string;
       couponCode?: string;
@@ -1605,6 +1621,9 @@ async function startServer() {
               deliverySlot: body.deliverySlot,
               shippingMethod: body.shippingMethod || 'standard',
               paymentMethod: body.paymentMethod || 'online',
+              ...(body.paymentGateway === 'zarinpal' || body.paymentGateway === 'aqayepardakht'
+                ? { paymentGateway: body.paymentGateway }
+                : {}),
               useWallet: Boolean(body.useWallet),
               customerNote: body.customerNote,
               couponCode: body.couponCode,
@@ -2147,7 +2166,15 @@ async function startServer() {
       res.status(401).json({ ok: false, message: 'احراز هویت الزامی است.' });
       return;
     }
-    const body = (req.body || {}) as { orderId?: number; paymentReturnUrl?: string };
+    const body = (req.body || {}) as {
+      orderId?: number;
+      paymentReturnUrl?: string;
+      paymentGateway?: string;
+    };
+    const safeGateway =
+      body.paymentGateway === 'zarinpal' || body.paymentGateway === 'aqayepardakht'
+        ? body.paymentGateway
+        : undefined;
     try {
       const bridgeRes = await fetch(
         `${sanitizeSiteUrl(wpConfig.siteUrl)}/wp-json/zabilo/v1/payment/aqayepardakht/retry`,
@@ -2157,6 +2184,7 @@ async function startServer() {
           body: JSON.stringify({
             orderId: body.orderId,
             paymentReturnUrl: body.paymentReturnUrl || '',
+            ...(safeGateway ? { paymentGateway: safeGateway } : {}),
           }),
           signal: AbortSignal.timeout(10000),
         }

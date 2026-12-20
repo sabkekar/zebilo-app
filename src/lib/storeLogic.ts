@@ -207,11 +207,61 @@ export interface AppUpdateConfig {
   updatedAt?: string;
 }
 
+export type OnlineGatewayProvider = 'aqayepardakht' | 'zarinpal';
+
+export interface RemotePaymentGatewayOption {
+  id: OnlineGatewayProvider;
+  enabled: boolean;
+  title: string;
+  sandbox?: boolean;
+}
+
 export interface RemotePaymentConfig {
   onlineEnabled: boolean;
   provider: string;
   title: string;
   sandbox?: boolean;
+  gateways?: RemotePaymentGatewayOption[];
+}
+
+export function getOnlineGatewayTitle(provider: OnlineGatewayProvider | string | undefined): string {
+  switch (provider) {
+    case 'zarinpal':
+      return 'درگاه پرداخت آنلاین زرین‌پال';
+    case 'aqayepardakht':
+    default:
+      return 'درگاه پرداخت آنلاین آقای پرداخت';
+  }
+}
+
+export function resolveAvailableOnlineGateways(
+  payment?: RemotePaymentConfig
+): RemotePaymentGatewayOption[] {
+  if (payment?.gateways && Array.isArray(payment.gateways) && payment.gateways.length > 0) {
+    const seen = new Set<OnlineGatewayProvider>();
+    const out: RemotePaymentGatewayOption[] = [];
+    for (const gw of payment.gateways) {
+      if (!gw || (gw.id !== 'aqayepardakht' && gw.id !== 'zarinpal')) continue;
+      if (seen.has(gw.id)) continue;
+      seen.add(gw.id);
+      out.push({
+        id: gw.id,
+        enabled: Boolean(gw.enabled),
+        title: String(gw.title || '').trim() || getOnlineGatewayTitle(gw.id),
+        sandbox: Boolean(gw.sandbox),
+      });
+    }
+    if (out.length > 0) return out;
+  }
+
+  return [
+    {
+      id: payment?.provider === 'zarinpal' ? 'zarinpal' : 'aqayepardakht',
+      enabled: payment ? Boolean(payment.onlineEnabled) : true,
+      title: String(payment?.title || '').trim() || getOnlineGatewayTitle(payment?.provider),
+      sandbox: Boolean(payment?.sandbox),
+    },
+  ];
 }
 
 export type SubstitutionPolicy = 'replace_similar' | 'call_first' | 'refund_wallet';
@@ -1393,6 +1443,7 @@ export function inferCategoryVisualKey(
 export function safeDecodeSlug(raw: string | undefined | null): string {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
+  if (!trimmed.includes('%')) return trimmed.toLowerCase();
   try {
     return decodeURIComponent(trimmed).trim().toLowerCase();
   } catch {
@@ -1788,15 +1839,15 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   const gatewayProviderMeta = wc.meta_data?.find(
     (m) => m.key === '_zabilo_gateway_provider'
   )?.value;
-  const gatewayTransIdMeta = wc.meta_data?.find(
-    (m) => m.key === '_zabilo_ap_transid'
-  )?.value;
-  const gatewayTrackingMeta = wc.meta_data?.find(
-    (m) => m.key === '_zabilo_ap_tracking_number'
-  )?.value;
-  const gatewayCardMeta = wc.meta_data?.find(
-    (m) => m.key === '_zabilo_ap_cardnumber'
-  )?.value;
+  const gatewayTransIdMeta =
+    wc.meta_data?.find((m) => m.key === '_zabilo_ap_transid')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_authority')?.value;
+  const gatewayTrackingMeta =
+    wc.meta_data?.find((m) => m.key === '_zabilo_ap_tracking_number')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_ref_id')?.value;
+  const gatewayCardMeta =
+    wc.meta_data?.find((m) => m.key === '_zabilo_ap_cardnumber')?.value ||
+    wc.meta_data?.find((m) => m.key === '_zabilo_zp_card_pan')?.value;
   const gatewayBankMeta = wc.meta_data?.find((m) => m.key === '_zabilo_ap_bank')?.value;
   const paymentUrlMeta = sanitizeSafeAssetUrl(
     wc.meta_data?.find((m) => m.key === '_zabilo_payment_url')?.value
@@ -3695,9 +3746,22 @@ export function buildHomeCategoryShelves(
   const maxShelves = Math.max(1, options?.maxShelves ?? 8);
   const itemsPerShelf = Math.max(1, options?.itemsPerShelf ?? 10);
 
-  // Build product lookup to boost categories from customer order history
+  // Build product lookup + inverted category index once (O(P + C) instead of O(C * P))
   const prodById = new Map<number, AppProduct>();
   const prodByName = new Map<string, AppProduct>();
+  const productsByToken = new Map<string, AppProduct[]>();
+  const productsByCatName = new Map<string, AppProduct[]>();
+
+  const pushToIndex = (map: Map<string, AppProduct[]>, key: string, prod: AppProduct) => {
+    if (!key) return;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = [];
+      map.set(key, bucket);
+    }
+    bucket.push(prod);
+  };
+
   for (const p of products) {
     if (!p) continue;
     prodById.set(p.id, p);
@@ -3706,6 +3770,29 @@ export function buildHomeCategoryShelves(
     }
     const norm = normalizeSearchText(p.name);
     if (norm && !prodByName.has(norm)) prodByName.set(norm, p);
+
+    const tokenSet = new Set<string>();
+    const rawTokens = [p.categoryId, ...(Array.isArray(p.categoryIds) ? p.categoryIds : [])];
+    for (const rawTok of rawTokens) {
+      const clean = String(rawTok || '').trim();
+      if (!clean) continue;
+      tokenSet.add(clean.toLowerCase());
+      const decoded = safeDecodeSlug(clean);
+      if (decoded) tokenSet.add(decoded);
+    }
+    for (const tok of tokenSet) {
+      pushToIndex(productsByToken, tok, p);
+    }
+
+    const nameSet = new Set<string>();
+    const rawNames = [p.categoryName, ...(Array.isArray(p.categoryNames) ? p.categoryNames : [])];
+    for (const rawName of rawNames) {
+      const cleanName = String(rawName || '').trim().toLowerCase();
+      if (cleanName) nameSet.add(cleanName);
+    }
+    for (const catName of nameSet) {
+      pushToIndex(productsByCatName, catName, p);
+    }
   }
 
   const orderHitsByCategory = new Map<string, number>();
@@ -3732,8 +3819,39 @@ export function buildHomeCategoryShelves(
   const shelves: HomeCategoryShelf[] = [];
   for (const cat of categories) {
     if (!cat || !cat.id || isGenericProductCategory(cat)) continue;
-    const matched = products.filter((p) => productMatchesCategory(p, cat));
-    const inStockCount = matched.filter((p) => p.inStock).length;
+
+    const seenProdIds = new Set<number>();
+    const matched: AppProduct[] = [];
+    const addMatches = (list: AppProduct[] | undefined) => {
+      if (!list) return;
+      for (const prod of list) {
+        if (seenProdIds.has(prod.id)) continue;
+        seenProdIds.add(prod.id);
+        matched.push(prod);
+      }
+    };
+
+    const catTokenSet = new Set<string>();
+    for (const raw of [
+      cat.id,
+      cat.slug,
+      cat.wpCategoryId !== undefined ? String(cat.wpCategoryId) : '',
+    ]) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      catTokenSet.add(clean.toLowerCase());
+      const decoded = safeDecodeSlug(clean);
+      if (decoded) catTokenSet.add(decoded);
+    }
+    for (const tok of catTokenSet) {
+      addMatches(productsByToken.get(tok));
+    }
+    const targetName = String(cat.name || '').trim().toLowerCase();
+    if (targetName) {
+      addMatches(productsByCatName.get(targetName));
+    }
+
+    const inStockCount = matched.reduce((cnt, p) => cnt + (p.inStock ? 1 : 0), 0);
     if (matched.length === 0 || inStockCount === 0) continue;
 
     // Sort in-stock first, then best-selling, then discounted

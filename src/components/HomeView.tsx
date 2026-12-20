@@ -76,6 +76,7 @@ interface HomeViewProps {
   onRecordRecentSearch?: (query: string) => void;
   onRemoveRecentSearch?: (query: string) => void;
   onClearRecentSearches?: () => void;
+  isActive?: boolean;
 }
 
 const FALLBACK_BANNER: AppPromoBanner = {
@@ -121,6 +122,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onRecordRecentSearch,
   onRemoveRecentSearch,
   onClearRecentSearches,
+  isActive = true,
 }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
@@ -154,17 +156,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
       ? undefined
       : categories.find((c) => c.id === activeCategory);
 
-  const visibleProducts =
-    activeCategory === 'all'
-      ? products
-      : products.filter((p) =>
-          productMatchesCategory(p, activeCategoryObj || activeCategory)
-        );
+  const visibleProducts = useMemo(
+    () =>
+      activeCategory === 'all'
+        ? products
+        : products.filter((p) =>
+            productMatchesCategory(p, activeCategoryObj || activeCategory)
+          ),
+    [activeCategory, activeCategoryObj, products]
+  );
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
   const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
-  const lastOrderPlan =
-    lastOrder && onReorderOrder ? buildReorderCartPlan(lastOrder, products) : null;
+  const lastOrderPlan = useMemo(
+    () => (lastOrder && onReorderOrder ? buildReorderCartPlan(lastOrder, products) : null),
+    [lastOrder, onReorderOrder, products]
+  );
   const canRepeatLastOrder = Boolean(lastOrder && lastOrderPlan && lastOrderPlan.addableItems.length > 0);
   const resolvedBundles = useMemo(
     () =>
@@ -200,7 +207,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }, [activeCategory]);
 
   useEffect(() => {
-    if (!hasMoreShelves && !hasMoreGridItems) return;
+    if (!isActive) {
+      setSearchFocused(false);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive || (!hasMoreShelves && !hasMoreGridItems)) return;
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel || typeof IntersectionObserver === 'undefined') return;
 
@@ -217,15 +230,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMoreShelves, hasMoreGridItems, categoryShelves.length, visibleProducts.length]);
+  }, [isActive, hasMoreShelves, hasMoreGridItems, categoryShelves.length, visibleProducts.length]);
 
   useEffect(() => {
-    if (activeBanners.length <= 1 || isDraggingBanner) return;
+    if (!isActive || activeBanners.length <= 1 || isDraggingBanner) return;
     const timer = window.setInterval(() => {
       setSlideIdx((prev) => (prev + 1) % activeBanners.length);
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [activeBanners.length, isDraggingBanner]);
+  }, [isActive, activeBanners.length, isDraggingBanner]);
 
   const handleBannerTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (activeBanners.length <= 1 || e.touches.length !== 1) return;
@@ -309,7 +322,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   const instantMatches = useMemo(
-    () => searchCatalogProducts(products, searchInput, { limit: 6 }),
+    () =>
+      searchInput.trim().length < 2
+        ? []
+        : searchCatalogProducts(products, searchInput, { limit: 6 }),
     [products, searchInput]
   );
 

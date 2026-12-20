@@ -34,6 +34,7 @@ import {
   type DeliveryAddress,
   type DeliverySlot,
   type FaqItem,
+  type OnlineGatewayProvider,
   type PaymentMethodId,
   type ProductReview,
   type ProductReviewSummary,
@@ -83,6 +84,7 @@ export interface CreateOrderPayload {
   deliverySlot: DeliverySlot;
   shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
+  paymentGateway?: OnlineGatewayProvider;
   useWallet?: boolean;
   customerNote?: string;
   couponCode?: string;
@@ -1636,6 +1638,9 @@ export async function createStoreOrder(
           deliverySlot: payload.deliverySlot,
           shippingMethod,
           paymentMethod: payload.paymentMethod,
+          ...(payload.paymentGateway === 'zarinpal' || payload.paymentGateway === 'aqayepardakht'
+            ? { paymentGateway: payload.paymentGateway }
+            : {}),
           useWallet: Boolean(payload.useWallet),
           customerNote: payload.customerNote,
           couponCode: coupon?.code,
@@ -3027,7 +3032,10 @@ export async function getAqayepardakhtPaymentStatus(wpOrderId: number): Promise<
   }
 }
 
-export async function retryAqayepardakhtPayment(wpOrderId: number): Promise<{
+export async function retryAqayepardakhtPayment(
+  wpOrderId: number,
+  paymentGateway?: OnlineGatewayProvider
+): Promise<{
   ok: boolean;
   order?: AppOrder;
   payment?: PaymentSessionInfo;
@@ -3037,6 +3045,10 @@ export async function retryAqayepardakhtPayment(wpOrderId: number): Promise<{
     return { ok: false, message: 'شناسه سفارش نامعتبر است.' };
   }
   const paymentReturnUrl = getPaymentReturnUrl();
+  const safeGateway =
+    paymentGateway === 'zarinpal' || paymentGateway === 'aqayepardakht'
+      ? paymentGateway
+      : undefined;
 
   if (await hasBackendServer()) {
     try {
@@ -3047,7 +3059,11 @@ export async function retryAqayepardakhtPayment(wpOrderId: number): Promise<{
           'X-Requested-With': 'XMLHttpRequest',
         },
         credentials: 'include',
-        body: JSON.stringify({ orderId: wpOrderId, paymentReturnUrl }),
+        body: JSON.stringify({
+          orderId: wpOrderId,
+          paymentReturnUrl,
+          ...(safeGateway ? { paymentGateway: safeGateway } : {}),
+        }),
       });
       return (await res.json()) as {
         ok: boolean;
@@ -3070,7 +3086,11 @@ export async function retryAqayepardakhtPayment(wpOrderId: number): Promise<{
       {
         method: 'POST',
         headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ orderId: wpOrderId, paymentReturnUrl }),
+        body: JSON.stringify({
+          orderId: wpOrderId,
+          paymentReturnUrl,
+          ...(safeGateway ? { paymentGateway: safeGateway } : {}),
+        }),
       }
     );
     const data = (await res.json()) as {
@@ -3088,7 +3108,7 @@ export async function retryAqayepardakhtPayment(wpOrderId: number): Promise<{
       );
       return { ok: true, order: mapped, payment: data.payment };
     }
-    return { ok: false, message: data.message || 'خطا در ایجاد تراکنش جدید آقای پرداخت.' };
+    return { ok: false, message: data.message || 'خطا در ایجاد تراکنش جدید درگاه پرداخت.' };
   } catch {
     return { ok: false, message: 'عدم دسترسی به سرور پرداخت آنلاین.' };
   }
