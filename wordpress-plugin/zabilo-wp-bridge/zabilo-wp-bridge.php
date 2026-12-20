@@ -3,7 +3,7 @@
  * Plugin Name: Zabilo App & FarazSMS Bridge
  * Plugin URI: https://zebilo.ir
  * Description: مدیریت بنرها، زمان تحویل هوشمند، کنترل نسخه و آپدیت درون‌برنامه‌ای، کیف پول و دعوت از دوستان، تیکت پشتیبانی، سوالات متداول و ارسال پیامک تایید برای اپلیکیشن موبایل زبیلو.
- * Version: 2.2.8
+ * Version: 2.2.9
  * Author: Zabilo
  * Text Domain: zabilo-wp-bridge
  */
@@ -49,11 +49,12 @@ function zabilo_default_settings() {
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
     'auto_assign_single_courier' => false,
-    'app_latest_version'       => '2.9.6',
+    'app_latest_version'       => '2.9.7',
     'app_min_version'          => '1.0.0',
     'app_force_update'         => false,
     'app_update_title'         => 'نسخه جدید اپلیکیشن زبیلو آماده است',
-    'app_release_notes'        => 'بهبود لغو خودکار سفارش‌های معلق، مدیریت آدرس‌های قبلی، نمایش کامل دسته‌بندی‌ها و همگام‌سازی پیک',
+    'app_release_notes'        => 'بروزرسانی امن از طریق مایکت، حذف دسترسی‌های اضافی، پشتیبانی از درگاه زرین‌پال و بهبود سرعت صفحه اصلی و تسویه حساب',
+    'app_myket_url'            => 'https://myket.ir/app/ir.zabilo.shop',
     'app_apk_url'              => '',
     'banners' => array(
       array(
@@ -2739,15 +2740,46 @@ function zabilo_build_product_review_summary(array $reviews, $product = null) {
   );
 }
 
+function zabilo_sanitize_myket_store_url($raw_url) {
+  $default = 'https://myket.ir/app/ir.zabilo.shop';
+  $trimmed = trim((string) $raw_url);
+  if ($trimmed === '') {
+    return $default;
+  }
+  $lower = strtolower($trimmed);
+  if (strpos($lower, 'myket://details?id=') === 0) {
+    $parts = wp_parse_url($trimmed);
+    $query = array();
+    if (!empty($parts['query'])) {
+      parse_str($parts['query'], $query);
+    }
+    $pkg = isset($query['id']) ? trim((string) $query['id']) : '';
+    if ($pkg !== '' && preg_match('/^[a-zA-Z0-9._-]+$/', $pkg) && strpos($pkg, '.') !== false) {
+      return 'https://myket.ir/app/' . $pkg;
+    }
+    return $default;
+  }
+  $clean = esc_url_raw($trimmed, array('https'));
+  if (!is_string($clean) || $clean === '') {
+    return $default;
+  }
+  $host = strtolower((string) wp_parse_url($clean, PHP_URL_HOST));
+  if ($host !== 'myket.ir' && $host !== 'www.myket.ir') {
+    return $default;
+  }
+  return $clean;
+}
+
 function zabilo_build_app_update_payload($s) {
-  $apk_url = esc_url_raw((string) ($s['app_apk_url'] ?? ''), array('https'));
+  $store_url = zabilo_sanitize_myket_store_url($s['app_myket_url'] ?? '');
   return array(
-    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.6')),
+    'latestVersion'       => sanitize_text_field((string) ($s['app_latest_version'] ?? '2.9.7')),
     'minSupportedVersion' => sanitize_text_field((string) ($s['app_min_version'] ?? '1.0.0')),
     'forceUpdate'         => !empty($s['app_force_update']),
     'title'               => sanitize_text_field((string) ($s['app_update_title'] ?? '')),
     'releaseNotes'        => sanitize_textarea_field((string) ($s['app_release_notes'] ?? '')),
-    'apkUrl'              => is_string($apk_url) ? $apk_url : '',
+    'storeUrl'            => $store_url,
+    'apkUrl'              => '',
     'updatedAt'           => gmdate('c'),
   );
 }
@@ -5570,12 +5602,13 @@ function zabilo_render_admin_page() {
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
-      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.6')),
+      'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.7')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
       'app_force_update'          => !empty($_POST['app_force_update']),
       'app_update_title'          => sanitize_text_field(wp_unslash($_POST['app_update_title'] ?? '')),
       'app_release_notes'         => sanitize_textarea_field(wp_unslash($_POST['app_release_notes'] ?? '')),
-      'app_apk_url'               => esc_url_raw(trim(wp_unslash((string) ($_POST['app_apk_url'] ?? ''))), array('https')),
+      'app_myket_url'             => zabilo_sanitize_myket_store_url(wp_unslash((string) ($_POST['app_myket_url'] ?? ''))),
+      'app_apk_url'               => '',
       'banners'                   => !empty($clean_banners) ? $clean_banners : $current['banners'],
       'slots'                     => !empty($clean_slots) ? $clean_slots : $current['slots'],
     );
@@ -5610,7 +5643,7 @@ function zabilo_render_admin_page() {
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
     <div style="background:#eef8f0;border:1px solid #b7dfc0;border-radius:8px;padding:12px 16px;margin:12px 0;">
-      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۸):</strong>
+      <strong>اتصال خودکار و امن اپلیکیشن فعال است (نسخه ۲.۲.۹):</strong>
       کاربران موبایل به‌صورت خودکار با پیشخوان وردپرس و مشتریان ووکامرس همگام می‌شوند (تاریخ شمسی تحویل، سقف سفارش بازه‌ها، لغو خودکار سفارش‌های در انتظار، لوکیشن اجباری، کد تحویل ۴ رقمی، مدیریت پیک‌ها، درگاه آقای پرداخت و کیف پول).
       <br />
       آدرس وب‌سرویس پل ارتباطی: <code dir="ltr"><?php echo esc_html(rest_url('zabilo/v1/config')); ?></code>
@@ -5864,8 +5897,8 @@ function zabilo_render_admin_page() {
           <tr>
             <th>آخرین نسخه منتشرشده اپلیکیشن</th>
             <td>
-              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.6'); ?>" placeholder="2.9.6" />
-              <p class="description">اگر این مقدار بزرگ‌تر از نسخه نصب‌شده روی گوشی باشد (مثلاً <code>2.9.6</code>)، پنجره اطلاع‌رسانی و دانلود نسخه جدید در اپلیکیشن نمایش داده می‌شود.</p>
+              <input type="text" dir="ltr" class="regular-text" name="app_latest_version" value="<?php echo esc_attr($s['app_latest_version'] ?? '2.9.7'); ?>" placeholder="2.9.7" />
+              <p class="description">این عدد را دقیقاً برابر با آخرین نسخه منتشرشده در مایکت قرار دهید (مثلاً <code>2.9.7</code>) تا کاربران دارای نسخه جدید پیام آپدیت نبینند.</p>
             </td>
           </tr>
           <tr>
@@ -5877,7 +5910,7 @@ function zabilo_render_admin_page() {
           </tr>
           <tr>
             <th>بروزرسانی اجباری</th>
-            <td><label><input type="checkbox" name="app_force_update" value="1" <?php checked(!empty($s['app_force_update'])); ?> /> بستن دکمه «بعداً» و الزام کاربر به دریافت نسخه جدید</label></td>
+            <td><label><input type="checkbox" name="app_force_update" value="1" <?php checked(!empty($s['app_force_update'])); ?> /> بستن دکمه «بعداً» و الزام کاربر به بروزرسانی از مایکت</label></td>
           </tr>
           <tr>
             <th>عنوان پنجره بروزرسانی</th>
@@ -5888,10 +5921,10 @@ function zabilo_render_admin_page() {
             <td><textarea rows="3" class="large-text" name="app_release_notes" placeholder="موارد بهبودیافته و ویژگی‌های جدید این نسخه..."><?php echo esc_textarea($s['app_release_notes'] ?? ''); ?></textarea></td>
           </tr>
           <tr>
-            <th>لینک مستقیم دانلود فایل APK (HTTPS)</th>
+            <th>لینک صفحه اپلیکیشن در مایکت</th>
             <td>
-              <input type="url" dir="ltr" class="large-text" name="app_apk_url" value="<?php echo esc_attr($s['app_apk_url'] ?? ''); ?>" placeholder="https://zebilo.ir/downloads/zebilo-app.apk" />
-              <p class="description">در نسخه اندروید، فایل APK مستقیماً داخل خود اپلیکیشن دانلود و نصب می‌شود (فقط لینک امن <code>https://</code> معتبر است).</p>
+              <input type="url" dir="ltr" class="large-text" name="app_myket_url" value="<?php echo esc_attr($s['app_myket_url'] ?? 'https://myket.ir/app/ir.zabilo.shop'); ?>" placeholder="https://myket.ir/app/ir.zabilo.shop" />
+              <p class="description">مطابق قوانین مایکت، کاربران نسخه اندروید برای بروزرسانی صرفاً به صفحه برنامه در اپلیکیشن مایکت (<code dir="ltr">myket://details?id=ir.zabilo.shop</code>) ارجاع داده می‌شوند و هیچ فایل APK مستقیمی دانلود نمی‌شود.</p>
             </td>
           </tr>
         </table>

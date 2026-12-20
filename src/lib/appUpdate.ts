@@ -1,8 +1,8 @@
 import {
   APP_VERSION,
+  buildMyketStoreLinks,
   evaluateAppUpdate,
   normalizeSemVerString,
-  sanitizeSafeUpdateUrl,
   type AppUpdateConfig,
   type AppUpdateEvaluation,
 } from './storeLogic';
@@ -12,19 +12,16 @@ const DISMISSED_UPDATE_KEY = 'zabilo_dismissed_update_version_v1';
 
 interface NativeUpdateBridge {
   getInstalledVersion?: () => string;
-  downloadAndInstallApk?: (apkUrl: string) => boolean;
-  cancelApkDownload?: () => boolean;
-  openInstallPermissionSettings?: () => void;
+  openMyketStore?: (rawUrlOrPkg?: string) => boolean;
 }
 
 export type InAppUpdateProgressStatus =
   | 'idle'
   | 'checking'
   | 'downloading'
-  | 'needs_permission'
   | 'installing'
   | 'reloading'
-  | 'cancelled'
+  | 'redirected'
   | 'error';
 
 export interface InAppUpdateProgress {
@@ -63,8 +60,8 @@ export function getInstalledAppVersion(): string {
   return APP_VERSION;
 }
 
-export function hasNativeApkInstaller(): boolean {
-  return typeof getNativeUpdateBridge()?.downloadAndInstallApk === 'function';
+export function hasNativeStoreRedirect(): boolean {
+  return typeof getNativeUpdateBridge()?.openMyketStore === 'function';
 }
 
 export function getDismissedUpdateVersion(): string {
@@ -128,23 +125,48 @@ export async function checkForAppUpdate(
   return {
     evaluation,
     swUpdateAvailable,
-    isNativeAndroid: isNativeCapacitorRuntime() || hasNativeApkInstaller(),
+    isNativeAndroid: isNativeCapacitorRuntime() || hasNativeStoreRedirect(),
   };
 }
 
-export function cancelInAppApkDownload(): void {
-  try {
-    getNativeUpdateBridge()?.cancelApkDownload?.();
-  } catch {
-    // Ignore cancel errors
-  }
-}
+export function openMyketStoreUpdate(storeUrl?: string | null): boolean {
+  const links = buildMyketStoreLinks(storeUrl);
+  if (typeof window === 'undefined') return false;
 
-export function openAndroidInstallSettings(): void {
+  const bridge = getNativeUpdateBridge();
+  if (bridge?.openMyketStore) {
+    try {
+      return Boolean(bridge.openMyketStore(links.webUrl));
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const inIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  if (inIframe && typeof document !== 'undefined') {
+    const anchor = document.createElement('a');
+    anchor.href = links.webUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return true;
+  }
+
   try {
-    getNativeUpdateBridge()?.openInstallPermissionSettings?.();
+    window.location.assign(links.webUrl);
+    return true;
   } catch {
-    // Ignore
+    return false;
   }
 }
 
@@ -197,70 +219,4 @@ export async function applyWebInAppUpdate(
       window.location.reload();
     }, 350);
   }
-}
-
-export function startNativeApkUpdate(
-  apkUrl: string,
-  onProgress: (state: InAppUpdateProgress) => void
-): () => void {
-  const safeUrl = sanitizeSafeUpdateUrl(apkUrl);
-  const bridge = getNativeUpdateBridge();
-
-  if (!safeUrl || !bridge?.downloadAndInstallApk) {
-    onProgress({
-      status: 'error',
-      progress: 0,
-      message: 'لینک دانلود نسخه جدید معتبر نیست یا نصب درون‌برنامه‌ای در دسترس نیست.',
-    });
-    return () => {};
-  }
-
-  const handleProgressEvent = (ev: Event) => {
-    const detail = (ev as CustomEvent<{
-      status?: string;
-      progress?: number;
-      downloadedBytes?: number;
-      totalBytes?: number;
-      message?: string;
-    }>).detail;
-    if (!detail) return;
-
-    const rawStatus = String(detail.status || 'downloading');
-    let mappedStatus: InAppUpdateProgressStatus = 'downloading';
-    if (rawStatus === 'needs_permission') mappedStatus = 'needs_permission';
-    else if (rawStatus === 'installing') mappedStatus = 'installing';
-    else if (rawStatus === 'cancelled') mappedStatus = 'cancelled';
-    else if (rawStatus === 'error') mappedStatus = 'error';
-
-    onProgress({
-      status: mappedStatus,
-      progress: Math.max(0, Math.min(100, Number(detail.progress || 0))),
-      downloadedBytes: Number(detail.downloadedBytes || 0),
-      totalBytes: Number(detail.totalBytes || 0),
-      message: detail.message,
-    });
-  };
-
-  window.addEventListener('zabilo-update-progress', handleProgressEvent);
-
-  onProgress({
-    status: 'downloading',
-    progress: 2,
-    message: 'در حال اتصال به سرور برای دریافت نسخه جدید...',
-  });
-
-  const started = bridge.downloadAndInstallApk(safeUrl);
-  if (!started) {
-    window.removeEventListener('zabilo-update-progress', handleProgressEvent);
-    onProgress({
-      status: 'error',
-      progress: 0,
-      message: 'امکان شروع دانلود نسخه جدید وجود نداشت. لطفاً دوباره تلاش کنید.',
-    });
-    return () => {};
-  }
-
-  return () => {
-    window.removeEventListener('zabilo-update-progress', handleProgressEvent);
-  };
 }

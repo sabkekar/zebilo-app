@@ -9,6 +9,7 @@ import {
   APP_VERSION,
   buildCourierMapUrl,
   buildInviteMessage,
+  buildMyketStoreLinks,
   buildWooOrderPayload,
   calculateCartSummary,
   calculateOrderCashback,
@@ -575,6 +576,7 @@ function normalizeAppUpdateConfig(raw: Partial<AppUpdateConfig> | undefined): Ap
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',
     releaseNotes: '',
+    storeUrl: 'https://myket.ir/app/ir.zabilo.shop',
     apkUrl: '',
   };
   const envLatest = process.env.APP_LATEST_VERSION?.trim();
@@ -582,8 +584,11 @@ function normalizeAppUpdateConfig(raw: Partial<AppUpdateConfig> | undefined): Ap
   const envForce =
     process.env.APP_FORCE_UPDATE === 'true' || process.env.APP_FORCE_UPDATE === '1';
   const envNotes = process.env.APP_RELEASE_NOTES?.trim();
+  const envStoreUrl = process.env.APP_MYKET_URL?.trim() || process.env.APP_STORE_URL?.trim();
   const envApkUrl = sanitizeSafeUpdateUrl(process.env.APP_APK_URL);
   const rawApkUrl = sanitizeSafeUpdateUrl(raw?.apkUrl);
+  const resolvedStoreUrl =
+    buildMyketStoreLinks(envStoreUrl || raw?.storeUrl || base.storeUrl).webUrl;
 
   return {
     latestVersion: envLatest || String(raw?.latestVersion || base.latestVersion || APP_VERSION).trim(),
@@ -591,6 +596,7 @@ function normalizeAppUpdateConfig(raw: Partial<AppUpdateConfig> | undefined): Ap
     forceUpdate: envForce || Boolean(raw?.forceUpdate ?? base.forceUpdate),
     title: String(raw?.title || base.title || '').trim(),
     releaseNotes: envNotes || String(raw?.releaseNotes || base.releaseNotes || '').trim(),
+    storeUrl: resolvedStoreUrl,
     apkUrl: envApkUrl || rawApkUrl || sanitizeSafeUpdateUrl(base.apkUrl) || '',
     updatedAt: raw?.updatedAt || new Date().toISOString(),
   };

@@ -553,8 +553,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
     'utf-8'
   );
-  assert.ok(phpPluginSource.includes('Version: 2.2.8'));
-  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.6'/);
+  assert.ok(phpPluginSource.includes('Version: 2.2.9'));
+  assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.7'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
   assert.ok(phpPluginSource.includes('aqayepardakht_pin'));
   assert.ok(phpPluginSource.includes('aqayepardakht_sandbox'));
@@ -587,7 +587,8 @@ test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks,
   assert.ok(phpPluginSource.includes("'/app-version'"));
   assert.ok(phpPluginSource.includes('zabilo_build_app_update_payload'));
   assert.ok(phpPluginSource.includes('app_latest_version'));
-  assert.ok(phpPluginSource.includes('app_apk_url'));
+  assert.ok(phpPluginSource.includes('app_myket_url'));
+  assert.ok(phpPluginSource.includes('zabilo_sanitize_myket_store_url'));
   assert.ok(phpPluginSource.includes("'/faqs'"));
   assert.ok(phpPluginSource.includes("'/tickets'"));
   assert.ok(phpPluginSource.includes("'/wallet'"));
@@ -744,11 +745,14 @@ test('Android native configuration embeds synchronous SharedPreferences auth sto
   assert.ok(androidScript.includes('ZabiloNativePush'));
   assert.ok(androidScript.includes('consumePendingPushLaunch'));
   assert.ok(androidScript.includes('hasFirebaseConfigured'));
-  assert.ok(androidScript.includes('REQUEST_INSTALL_PACKAGES'));
+  assert.equal(androidScript.includes('downloadAndInstallApk'), false);
+  assert.equal(androidScript.includes('FileProvider.getUriForFile'), false);
+  assert.equal(androidScript.includes('zabilo-update-progress'), false);
+  assert.equal(androidScript.includes('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"'), false);
+  assert.ok(androidScript.includes('ir.mservices.market'));
+  assert.ok(androidScript.includes('myket://details?id='));
   assert.ok(androidScript.includes('ZabiloNativeUpdate'));
-  assert.ok(androidScript.includes('downloadAndInstallApk'));
-  assert.ok(androidScript.includes('zabilo-update-progress'));
-  assert.ok(androidScript.includes('FileProvider.getUriForFile'));
+  assert.ok(androidScript.includes('openMyketStore'));
   assert.ok(androidScript.includes('OnBackPressedCallback'));
   assert.ok(androidScript.includes('__zabiloHandleSystemBack'));
   assert.ok(androidScript.includes('ZABILO_KEYSTORE_PATH'));
@@ -867,9 +871,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.6');
-  assert.equal(compareSemVer('2.9.6', '2.9.6'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.6'), 1);
+  assert.equal(APP_VERSION, '2.9.7');
+  assert.equal(compareSemVer('2.9.7', '2.9.7'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.7'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1321,8 +1325,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.6');
-  assert.ok(swSrc.includes('zabilo-pwa-v20'));
+  assert.equal(pkgJson.version, '2.9.7');
+  assert.ok(swSrc.includes('zabilo-pwa-v21'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -1538,7 +1542,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
   assert.ok(homeViewSrc.includes('productMatchesCategory'));
-  assert.ok(mainPhp.includes('* Version: 2.2.8'));
+  assert.ok(mainPhp.includes('* Version: 2.2.9'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
   assert.ok(mainPhp.includes('min(1000, $per_page_param) : -1'));
@@ -2727,3 +2731,88 @@ test('WP plugin main settings page organizes all 6 sections into allowlisted RTL
     );
   }
 });
+
+test('Myket store compliance: strips REQUEST_INSTALL_PACKAGES, redirects Android updates solely to Myket, and hardens checkout submit UX', async () => {
+  const {
+    DEFAULT_MYKET_PACKAGE_NAME,
+    DEFAULT_MYKET_WEB_URL,
+    DEFAULT_MYKET_INTENT_URI,
+    sanitizeSafeMyketStoreUrl,
+    buildMyketStoreLinks,
+    evaluateAppUpdate,
+  } = await import('./storeLogic');
+
+  assert.equal(DEFAULT_MYKET_PACKAGE_NAME, 'ir.zabilo.shop');
+  assert.equal(DEFAULT_MYKET_WEB_URL, 'https://myket.ir/app/ir.zabilo.shop');
+  assert.equal(DEFAULT_MYKET_INTENT_URI, 'myket://details?id=ir.zabilo.shop');
+
+  assert.equal(
+    sanitizeSafeMyketStoreUrl('https://myket.ir/app/ir.zabilo.shop'),
+    'https://myket.ir/app/ir.zabilo.shop'
+  );
+  assert.equal(
+    sanitizeSafeMyketStoreUrl('myket://details?id=ir.zabilo.shop'),
+    'myket://details?id=ir.zabilo.shop'
+  );
+  assert.equal(sanitizeSafeMyketStoreUrl('https://zebilo.ir/app.apk'), undefined);
+  assert.equal(sanitizeSafeMyketStoreUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizeSafeMyketStoreUrl('http://myket.ir/app/ir.zabilo.shop'), undefined);
+
+  assert.deepEqual(buildMyketStoreLinks('https://myket.ir/app/ir.zabilo.shop'), {
+    packageName: 'ir.zabilo.shop',
+    intentUri: 'myket://details?id=ir.zabilo.shop',
+    webUrl: 'https://myket.ir/app/ir.zabilo.shop',
+  });
+  assert.deepEqual(buildMyketStoreLinks('https://evil.example/fake.apk'), {
+    packageName: 'ir.zabilo.shop',
+    intentUri: 'myket://details?id=ir.zabilo.shop',
+    webUrl: 'https://myket.ir/app/ir.zabilo.shop',
+  });
+
+  // Same version as Myket build must NOT trigger startup update modal
+  const currentOk = evaluateAppUpdate('2.9.7', {
+    latestVersion: '2.9.7',
+    minSupportedVersion: '1.0.0',
+    forceUpdate: false,
+    storeUrl: 'https://myket.ir/app/ir.zabilo.shop',
+  });
+  assert.equal(currentOk.hasUpdate, false);
+  assert.equal(currentOk.storeUrl, 'https://myket.ir/app/ir.zabilo.shop');
+
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AppUpdateModal.tsx'),
+    'utf-8'
+  );
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const checkoutSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
+    'utf-8'
+  );
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  const androidScript = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
+    'utf-8'
+  );
+
+  // Zero direct APK download flows in modal/app/android script
+  assert.ok(modalSrc.includes('بروزرسانی از مایکت'));
+  assert.equal(modalSrc.includes('دانلود فایل نصب مستقیم اندروید'), false);
+  assert.equal(appSrc.includes('handleDownloadApkDirect'), false);
+  assert.equal(appSrc.includes('startNativeApkUpdate'), false);
+  assert.ok(appSrc.includes('openMyketStoreUpdate'));
+  assert.ok(androidScript.includes('data android:scheme="myket"'));
+  assert.ok(androidScript.includes('cleanedManifest'));
+  assert.equal(androidScript.includes('REQUEST_INSTALL_PACKAGES" />'), false);
+  assert.ok(mainPhp.includes('name="app_myket_url"'));
+  assert.equal(mainPhp.includes('name="app_apk_url"'), false);
+
+  // Checkout submit UX hardening
+  assert.ok(checkoutSrc.includes('data-testid="proceed-to-checkout-btn"'));
+  assert.ok(checkoutSrc.includes('data-testid="submit-order-btn"'));
+  assert.ok(checkoutSrc.includes('ورود به {onlineGatewayTitle}'));
+  assert.ok(checkoutSrc.includes('role="alert"'));
+});
+

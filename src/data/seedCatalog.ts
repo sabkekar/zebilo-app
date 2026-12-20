@@ -628,11 +628,12 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
     },
   ],
   appUpdate: {
-    latestVersion: '2.9.6',
+    latestVersion: '2.9.7',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',
-    releaseNotes: 'افزودن کالا به سفارش فعال، خرید دوره‌ای، تعیین جایگزینی کالا، پکیج‌های تخفیف‌دار، کش‌بک کیف پول و تماس مستقیم با پیک',
+    releaseNotes: 'بروزرسانی امن از طریق مایکت، حذف دسترسی‌های اضافی، پشتیبانی از درگاه زرین‌پال و بهبود سرعت صفحه اصلی و تسویه حساب',
+    storeUrl: 'https://myket.ir/app/ir.zabilo.shop',
     apkUrl: '',
   },
 };

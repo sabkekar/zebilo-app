@@ -629,7 +629,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setCreatedOrder(data.order);
       onOrderCreated(data.order, data.walletBalance);
       onClearCart();
-      if (data.payment?.required && data.payment.paymentUrl) {
+      if (data.payment?.required) {
+        if (!data.payment.paymentUrl) {
+          setPaymentStatusMsg('سفارش ثبت شد اما لینک انتقال به درگاه پرداخت دریافت نشد. می‌توانید از بخش سفارش‌ها مجدداً پرداخت را انجام دهید.');
+          setStep('confirmed');
+          return;
+        }
         setPaymentSession(data.payment);
         setPaymentStatusMsg('');
         setStep('awaiting_payment');
@@ -818,7 +823,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#0A5F26] transition"
               >
                 <ShieldCheck className="w-5 h-5" />
-                <span>ورود به صفحه پرداخت آقای پرداخت</span>
+                <span>ورود به {onlineGatewayTitle}</span>
                 <ExternalLink className="w-4 h-4" />
               </a>
             )}
@@ -900,6 +905,16 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </p>
             )}
           </div>
+
+          {paymentStatusMsg && (
+            <div
+              role="alert"
+              className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-start gap-2 text-right leading-5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>{paymentStatusMsg}</span>
+            </div>
+          )}
 
           <div className="bg-[#F7FAF8] rounded-2xl p-4 text-xs space-y-2 text-right">
             <div className="flex justify-between">
@@ -1670,9 +1685,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
                   type="button"
+                  data-testid="proceed-to-checkout-btn"
                   disabled={items.some((entry) => !entry.product.inStock)}
-                  onClick={() => setStep('checkout')}
-                  className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                  onClick={() => {
+                    setStep('checkout');
+                    if (typeof window !== 'undefined') {
+                      window.scrollTo(0, 0);
+                    }
+                  }}
+                  className="h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] touch-manipulation disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed"
                 >
                   <span>ادامه و ثبت سفارش</span>
                   <ChevronLeft className="w-4 h-4" />
@@ -2363,16 +2384,21 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             </div>
 
             {submitError && (
-              <p className="text-xs text-rose-600 font-semibold text-center">
-                {submitError}
-              </p>
+              <div
+                role="alert"
+                className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 font-semibold flex items-start gap-2 leading-5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{submitError}</span>
+              </div>
             )}
 
             <button
               type="button"
+              data-testid="submit-order-btn"
               disabled={isSubmitting}
               onClick={handleSubmitOrder}
-              className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:bg-[#0A5F26] disabled:opacity-60 transition"
+              className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:bg-[#0A5F26] touch-manipulation disabled:opacity-60 transition"
             >
               <span>
                 {isSubmitting

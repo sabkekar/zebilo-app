@@ -30,14 +30,12 @@ import { SEED_REMOTE_CONFIG } from './data/seedCatalog';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   applyWebInAppUpdate,
-  cancelInAppApkDownload,
   checkForAppUpdate,
   dismissUpdateVersion,
   getDismissedUpdateVersion,
   getInstalledAppVersion,
-  hasNativeApkInstaller,
-  openAndroidInstallSettings,
-  startNativeApkUpdate,
+  hasNativeStoreRedirect,
+  openMyketStoreUpdate,
   type InAppUpdateProgress,
 } from './lib/appUpdate';
 import {
@@ -76,7 +74,6 @@ import {
   removeRecentSearchQuery,
   resolveBannerAction,
   resolvePushDestination,
-  sanitizeSafeUpdateUrl,
   shouldTriggerHorizontalSwipeBack,
   toggleRestockWatchId,
   toggleSubscriptionPause,
@@ -311,14 +308,13 @@ export default function App() {
     progress: 0,
   });
   const [isNativeAndroidUpdate, setIsNativeAndroidUpdate] = useState(() =>
-    hasNativeApkInstaller()
+    hasNativeStoreRedirect()
   );
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckFeedback, setUpdateCheckFeedback] = useState('');
   const [backExitNotice, setBackExitNotice] = useState(false);
   const [pendingPushTap, setPendingPushTap] = useState<PushNotificationData | null>(null);
   const [pendingPaymentReturnOid, setPendingPaymentReturnOid] = useState<number | null>(null);
-  const nativeUpdateUnsubscribeRef = useRef<(() => void) | null>(null);
   const productsRef = useRef<AppProduct[]>(products);
   const categoriesRef = useRef<AppCategory[]>(categories);
   const userPhoneRef = useRef<string>(userPhone);
@@ -474,10 +470,6 @@ export default function App() {
 
   useEffect(() => {
     void loadCatalogAndOrders(false);
-    return () => {
-      nativeUpdateUnsubscribeRef.current?.();
-      nativeUpdateUnsubscribeRef.current = null;
-    };
   }, [loadCatalogAndOrders]);
 
   const handleManualUpdateCheck = useCallback(async () => {
@@ -502,58 +494,35 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenMyketStore = useCallback((storeUrl?: string) => {
+    const opened = openMyketStoreUpdate(storeUrl || updateEvaluation.storeUrl);
+    if (opened) {
+      setUpdateProgress({
+        status: 'redirected',
+        progress: 100,
+        message: 'در حال انتقال به صفحه زبیلو در مایکت...',
+      });
+    } else {
+      setUpdateProgress({
+        status: 'error',
+        progress: 0,
+        message: 'باز کردن صفحه مایکت انجام نشد. لطفاً مستقیماً وارد اپلیکیشن مایکت شوید.',
+      });
+    }
+  }, [updateEvaluation.storeUrl]);
+
   const handleStartInAppUpdate = useCallback(() => {
     const isNative =
-      isNativeAndroidUpdate || hasNativeApkInstaller() || isNativeCapacitorRuntime();
+      isNativeAndroidUpdate || hasNativeStoreRedirect() || isNativeCapacitorRuntime();
     if (isNative) {
-      if (!updateEvaluation.apkUrl) {
-        setUpdateProgress({
-          status: 'error',
-          progress: 0,
-          message:
-            'لینک مستقیم فایل نسخه جدید (HTTPS .apk) در تنظیمات نسخه پیشخوان وردپرس ثبت نشده است.',
-        });
-        return;
-      }
-      if (!hasNativeApkInstaller()) {
-        const safeUrl = sanitizeSafeUpdateUrl(updateEvaluation.apkUrl);
-        if (safeUrl) {
-          openExternalPushUrl(safeUrl);
-          return;
-        }
-        setUpdateProgress({
-          status: 'error',
-          progress: 0,
-          message: 'نصب خودکار در این نسخه در دسترس نیست. لطفاً فایل APK را مستقیم دانلود کنید.',
-        });
-        return;
-      }
-      nativeUpdateUnsubscribeRef.current?.();
-      nativeUpdateUnsubscribeRef.current = startNativeApkUpdate(
-        updateEvaluation.apkUrl,
-        (next) => {
-          setUpdateProgress(next);
-        }
-      );
+      handleOpenMyketStore(updateEvaluation.storeUrl);
       return;
     }
 
     void applyWebInAppUpdate((next) => {
       setUpdateProgress(next);
     });
-  }, [isNativeAndroidUpdate, updateEvaluation.apkUrl]);
-
-  const handleDownloadApkDirect = useCallback((rawApkUrl: string) => {
-    const safeUrl = sanitizeSafeUpdateUrl(rawApkUrl);
-    if (!safeUrl || typeof document === 'undefined') return;
-    const link = document.createElement('a');
-    link.href = safeUrl;
-    link.rel = 'noopener noreferrer';
-    link.download = `zabilo-${updateEvaluation.latestVersion}.apk`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }, [updateEvaluation.latestVersion]);
+  }, [handleOpenMyketStore, isNativeAndroidUpdate, updateEvaluation.storeUrl]);
 
   const refreshPushInbox = useCallback(async () => {
     setPushLoading(true);
@@ -1683,12 +1652,7 @@ export default function App() {
           progress={updateProgress}
           isNativeAndroid={isNativeAndroidUpdate}
           onStartUpdate={handleStartInAppUpdate}
-          onCancelDownload={() => {
-            cancelInAppApkDownload();
-            setUpdateProgress({ status: 'cancelled', progress: 0, message: 'دانلود متوقف شد.' });
-          }}
-          onOpenInstallPermission={openAndroidInstallSettings}
-          onDownloadApkExternal={handleDownloadApkDirect}
+          onOpenMyketStore={handleOpenMyketStore}
           onDismiss={() => setUpdateModalOpen(false)}
         />
       </>
@@ -2358,12 +2322,7 @@ export default function App() {
         progress={updateProgress}
         isNativeAndroid={isNativeAndroidUpdate}
         onStartUpdate={handleStartInAppUpdate}
-        onCancelDownload={() => {
-          cancelInAppApkDownload();
-          setUpdateProgress({ status: 'cancelled', progress: 0, message: 'دانلود متوقف شد.' });
-        }}
-        onOpenInstallPermission={openAndroidInstallSettings}
-        onDownloadApkExternal={handleDownloadApkDirect}
+        onOpenMyketStore={handleOpenMyketStore}
         onDismiss={() => {
           if (!updateEvaluation.forceUpdate) {
             dismissUpdateVersion(updateEvaluation.latestVersion);

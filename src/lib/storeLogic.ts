@@ -203,6 +203,7 @@ export interface AppUpdateConfig {
   forceUpdate: boolean;
   title?: string;
   releaseNotes?: string;
+  storeUrl?: string;
   apkUrl?: string;
   updatedAt?: string;
 }
@@ -2111,8 +2112,11 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.6';
-export const APP_VERSION_CODE = 20906;
+export const APP_VERSION = '2.9.7';
+export const APP_VERSION_CODE = 20907;
+export const DEFAULT_MYKET_PACKAGE_NAME = 'ir.zabilo.shop';
+export const DEFAULT_MYKET_WEB_URL = `https://myket.ir/app/${DEFAULT_MYKET_PACKAGE_NAME}`;
+export const DEFAULT_MYKET_INTENT_URI = `myket://details?id=${DEFAULT_MYKET_PACKAGE_NAME}`;
 
 export interface AppUpdateEvaluation {
   status: 'up_to_date' | 'optional' | 'required';
@@ -2123,6 +2127,7 @@ export interface AppUpdateEvaluation {
   minSupportedVersion: string;
   title: string;
   releaseNotes: string;
+  storeUrl: string;
   apkUrl?: string;
 }
 
@@ -2139,6 +2144,68 @@ export function sanitizeSafeUpdateUrl(rawUrl: string | undefined | null): string
     return undefined;
   }
   return undefined;
+}
+
+export function sanitizeSafeMyketStoreUrl(rawUrl: string | undefined | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'myket:' && host === 'details') {
+      const id = (parsed.searchParams.get('id') || '').trim();
+      if (/^[a-zA-Z0-9._-]+$/.test(id) && id.includes('.')) {
+        return `myket://details?id=${id}`;
+      }
+      return undefined;
+    }
+    if (parsed.protocol === 'https:' && (host === 'myket.ir' || host === 'www.myket.ir')) {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function buildMyketStoreLinks(
+  rawStoreUrl?: string | null,
+  fallbackPackage = DEFAULT_MYKET_PACKAGE_NAME
+): { packageName: string; intentUri: string; webUrl: string } {
+  const safeFallback = /^[a-zA-Z0-9._-]+$/.test(fallbackPackage)
+    ? fallbackPackage
+    : DEFAULT_MYKET_PACKAGE_NAME;
+  const sanitized = sanitizeSafeMyketStoreUrl(rawStoreUrl);
+  let packageName = safeFallback;
+  let webUrl = `https://myket.ir/app/${safeFallback}`;
+
+  if (sanitized) {
+    try {
+      const parsed = new URL(sanitized);
+      if (parsed.protocol === 'myket:') {
+        const id = (parsed.searchParams.get('id') || '').trim();
+        if (id && /^[a-zA-Z0-9._-]+$/.test(id)) {
+          packageName = id;
+          webUrl = `https://myket.ir/app/${id}`;
+        }
+      } else if (parsed.protocol === 'https:') {
+        webUrl = parsed.toString();
+        const appMatch = parsed.pathname.match(/^\/app\/([a-zA-Z0-9._-]+)\/?$/);
+        if (appMatch?.[1]) {
+          packageName = appMatch[1];
+        }
+      }
+    } catch {
+      // Keep defaults
+    }
+  }
+
+  return {
+    packageName,
+    intentUri: `myket://details?id=${packageName}`,
+    webUrl,
+  };
 }
 
 export function parseSemVerParts(rawVersion: string | undefined | null): [number, number, number] {
@@ -2177,6 +2244,7 @@ export function evaluateAppUpdate(
   const current = normalizeSemVerString(currentVersion, APP_VERSION);
   const latest = normalizeSemVerString(config?.latestVersion, current);
   const minSupported = normalizeSemVerString(config?.minSupportedVersion, '1.0.0');
+  const storeUrl = buildMyketStoreLinks(config?.storeUrl).webUrl;
   const apkUrl = sanitizeSafeUpdateUrl(config?.apkUrl);
 
   const belowMinimum = compareSemVer(current, minSupported) < 0;
@@ -2211,6 +2279,7 @@ export function evaluateAppUpdate(
     minSupportedVersion: minSupported,
     title,
     releaseNotes,
+    storeUrl,
     ...(apkUrl ? { apkUrl } : {}),
   };
 }

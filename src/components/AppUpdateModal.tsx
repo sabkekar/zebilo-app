@@ -2,10 +2,11 @@ import React from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  Download,
+  ExternalLink,
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  Store,
   X,
 } from 'lucide-react';
 import { type InAppUpdateProgress } from '../lib/appUpdate';
@@ -17,16 +18,8 @@ interface AppUpdateModalProps {
   progress: InAppUpdateProgress;
   isNativeAndroid: boolean;
   onStartUpdate: () => void;
-  onCancelDownload: () => void;
-  onOpenInstallPermission: () => void;
-  onDownloadApkExternal?: (apkUrl: string) => void;
+  onOpenMyketStore?: (storeUrl: string) => void;
   onDismiss: () => void;
-}
-
-function formatMegabytesNumber(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '۰.۰';
-  const mb = bytes / (1024 * 1024);
-  return toPersianDigits(mb.toFixed(1));
 }
 
 export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
@@ -35,9 +28,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   progress,
   isNativeAndroid,
   onStartUpdate,
-  onCancelDownload,
-  onOpenInstallPermission,
-  onDownloadApkExternal,
+  onOpenMyketStore,
   onDismiss,
 }) => {
   if (!open) return null;
@@ -112,33 +103,40 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
           </p>
         </div>
 
-        {/* Download / Install Progress */}
-        {(isBusy || progress.status === 'installing' || progress.status === 'needs_permission' || progress.status === 'error') && (
+        {/* Web Update Progress / Redirect Confirmation */}
+        {(isBusy ||
+          progress.status === 'installing' ||
+          progress.status === 'redirected' ||
+          progress.status === 'error') && (
           <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2.5 bg-white">
             <div className="flex items-center justify-between text-xs font-bold">
               <span className="text-slate-800 flex items-center gap-1.5">
                 {progress.status === 'error' ? (
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                ) : progress.status === 'installing' || progress.status === 'reloading' ? (
+                ) : progress.status === 'installing' ||
+                  progress.status === 'reloading' ||
+                  progress.status === 'redirected' ? (
                   <CheckCircle2 className="w-4 h-4 text-[#0F7B33] shrink-0" />
                 ) : (
                   <RefreshCw className="w-4 h-4 text-[#0F7B33] animate-spin shrink-0" />
                 )}
                 <span>
                   {progress.message ||
-                    (progress.status === 'downloading'
-                      ? 'در حال دانلود نسخه جدید...'
-                      : progress.status === 'installing'
-                        ? 'در حال آماده‌سازی نصب...'
-                        : 'در حال بروزرسانی...')}
+                    (progress.status === 'redirected'
+                      ? 'صفحه زبیلو در مایکت باز شد.'
+                      : progress.status === 'downloading'
+                        ? 'در حال دریافت نسخه جدید...'
+                        : progress.status === 'installing'
+                          ? 'در حال بروزرسانی...'
+                          : 'در حال بروزرسانی...')}
                 </span>
               </span>
-              {progress.status !== 'error' && (
+              {progress.status !== 'error' && progress.status !== 'redirected' && (
                 <span className="text-[#0F7B33] tabular-nums">{toPersianDigits(pct)}٪</span>
               )}
             </div>
 
-            {progress.status !== 'error' && (
+            {progress.status !== 'error' && progress.status !== 'redirected' && (
               <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#0F7B33] transition-all duration-200"
@@ -146,62 +144,41 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 />
               </div>
             )}
-
-            {Boolean(progress.downloadedBytes && progress.totalBytes) && (
-              <p className="text-[11px] text-slate-500 text-left tabular-nums">
-                {formatMegabytesNumber(progress.downloadedBytes)} از{' '}
-                {formatMegabytesNumber(progress.totalBytes)} مگابایت
-              </p>
-            )}
-
-            {progress.status === 'needs_permission' && (
-              <button
-                type="button"
-                onClick={onOpenInstallPermission}
-                className="w-full h-10 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition"
-              >
-                اعطای مجوز نصب اپلیکیشن در تنظیمات گوشی
-              </button>
-            )}
           </div>
         )}
 
         {/* Action Buttons */}
         <div className="space-y-2 pt-1">
-          {progress.status === 'downloading' && isNativeAndroid ? (
-            <button
-              type="button"
-              onClick={onCancelDownload}
-              className="w-full h-11 rounded-2xl bg-slate-100 text-slate-700 text-sm font-bold hover:bg-slate-200 transition"
-            >
-              توقف دانلود
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="start-app-update-btn"
-              disabled={isBusy}
-              onClick={onStartUpdate}
-              className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] disabled:opacity-60 flex items-center justify-center gap-2 transition"
-            >
-              <Download className="w-4 h-4" />
-              <span>
-                {progress.status === 'installing' && isNativeAndroid
-                  ? 'نصب مجدد نسخه جدید'
-                  : isNativeAndroid
-                    ? 'دانلود و نصب نسخه جدید'
-                    : 'بروزرسانی درون‌برنامه‌ای'}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="start-app-update-btn"
+            disabled={isBusy}
+            onClick={onStartUpdate}
+            className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold hover:bg-[#0A5F26] disabled:opacity-60 flex items-center justify-center gap-2 transition"
+          >
+            {isNativeAndroid ? (
+              <>
+                <Store className="w-4 h-4" />
+                <span>بروزرسانی از مایکت</span>
+                <ExternalLink className="w-4 h-4" />
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                <span>بروزرسانی درون‌برنامه‌ای</span>
+              </>
+            )}
+          </button>
 
-          {!isNativeAndroid && evaluation.apkUrl && onDownloadApkExternal && (
+          {!isNativeAndroid && evaluation.storeUrl && onOpenMyketStore && (
             <button
               type="button"
-              onClick={() => onDownloadApkExternal(evaluation.apkUrl!)}
-              className="w-full h-11 rounded-2xl bg-[#EBF7EE] text-[#0F7B33] text-xs font-bold hover:bg-[#DCEFE2] transition"
+              data-testid="open-myket-store-btn"
+              onClick={() => onOpenMyketStore(evaluation.storeUrl)}
+              className="w-full h-11 rounded-2xl bg-[#EBF7EE] text-[#0F7B33] text-xs font-bold hover:bg-[#DCEFE2] flex items-center justify-center gap-1.5 transition"
             >
-              دانلود فایل نصب مستقیم اندروید (APK)
+              <Store className="w-4 h-4" />
+              <span>دریافت و بروزرسانی از مایکت</span>
             </button>
           )}
 

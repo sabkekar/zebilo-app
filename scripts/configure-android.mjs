@@ -39,21 +39,35 @@ const manifestEntries = [
     check: 'android.permission.POST_NOTIFICATIONS',
     xml: '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   },
-  {
-    check: 'android.permission.REQUEST_INSTALL_PACKAGES',
-    xml: '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
-  },
 ];
+
+let manifestUpdated = false;
+// Explicitly strip REQUEST_INSTALL_PACKAGES if present in a pre-existing AndroidManifest.xml (Myket policy compliance)
+const cleanedManifest = manifest.replace(
+  /^\s*<uses-permission[^>]*android:name="android\.permission\.REQUEST_INSTALL_PACKAGES"[^>]*\/>\s*\r?\n?/gm,
+  ''
+);
+if (cleanedManifest !== manifest) {
+  manifest = cleanedManifest;
+  manifestUpdated = true;
+}
 
 const missingManifestLines = manifestEntries
   .filter((entry) => !manifest.includes(entry.check))
   .map((entry) => entry.xml);
 
-let manifestUpdated = false;
 if (missingManifestLines.length > 0) {
   manifest = manifest.replace(
     '</manifest>',
     `\n${missingManifestLines.join('\n')}\n</manifest>`
+  );
+  manifestUpdated = true;
+}
+
+if (!manifest.includes('ir.mservices.market')) {
+  manifest = manifest.replace(
+    '</manifest>',
+    `    <queries>\n        <package android:name="ir.mservices.market" />\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="myket" />\n        </intent>\n    </queries>\n</manifest>`
   );
   manifestUpdated = true;
 }
@@ -84,7 +98,7 @@ if (!manifest.includes('android:scheme="zebilo"')) {
 
 if (manifestUpdated) {
   fs.writeFileSync(manifestPath, manifest, 'utf-8');
-  console.log('Updated AndroidManifest.xml with SMS, location, POST_NOTIFICATIONS, and FCM channel/click_action.');
+  console.log('Updated AndroidManifest.xml with SMS, location, POST_NOTIFICATIONS, Myket queries, and FCM channel/click_action (without REQUEST_INSTALL_PACKAGES).');
 }
 
 // 1b. Copy optional google-services.json from repo root into android/app/
@@ -95,26 +109,20 @@ if (fs.existsSync(rootGoogleServices)) {
   console.log('Copied google-services.json into android/app/google-services.json.');
 }
 
-// 1c. Ensure FileProvider file_paths.xml exposes cache/updates/ for in-app APK installs
+// 1c. Ensure res/xml/file_paths.xml does not expose legacy APK self-update cache path
 const xmlResDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
 const filePathsXml = path.join(xmlResDir, 'file_paths.xml');
 fs.mkdirSync(xmlResDir, { recursive: true });
 if (fs.existsSync(filePathsXml)) {
-  let pathsContent = fs.readFileSync(filePathsXml, 'utf-8');
-  if (!pathsContent.includes('zabilo_updates')) {
-    pathsContent = pathsContent.replace(
-      '</paths>',
-      `    <cache-path name="zabilo_updates" path="updates/" />\n</paths>`
-    );
-    fs.writeFileSync(filePathsXml, pathsContent, 'utf-8');
-    console.log('Added cache/updates path to res/xml/file_paths.xml for APK updates.');
-  }
-} else {
-  fs.writeFileSync(
-    filePathsXml,
-    `<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n    <external-files-path name="my_images" path="." />\n    <cache-path name="zabilo_updates" path="updates/" />\n</paths>\n`,
-    'utf-8'
+  const pathsContent = fs.readFileSync(filePathsXml, 'utf-8');
+  const cleanedPaths = pathsContent.replace(
+    /^\s*<cache-path[^>]*name="zabilo_updates"[^>]*\/>\s*\r?\n?/gm,
+    ''
   );
+  if (cleanedPaths !== pathsContent) {
+    fs.writeFileSync(filePathsXml, cleanedPaths, 'utf-8');
+    console.log('Removed legacy APK update cache path from res/xml/file_paths.xml.');
+  }
 }
 
 // 2. Patch android/app/build.gradle with Google Play Services Auth API Phone and synced app version
@@ -346,7 +354,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.provider.Telephony;
 import android.speech.RecognizerIntent;
 import android.telephony.SmsMessage;
@@ -358,20 +365,12 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
-import androidx.core.content.FileProvider;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.auth.api.phone.SmsRetriever;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Status;
-import java.io.BufferedInputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
@@ -383,6 +382,9 @@ public class MainActivity extends BridgeActivity {
     private static final String PUSH_CHANNEL_ID = "zabilo_general_notifications";
     private static final String AUTH_PREFS_NAME = "zabilo_secure_auth";
     private static final String AUTH_SESSION_KEY = "session_v1";
+    private static final String MYKET_PACKAGE_NAME = "ir.mservices.market";
+    private static final String DEFAULT_APP_PACKAGE = "ir.zabilo.shop";
+    private static final Pattern SAFE_PACKAGE_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]+$");
     private static final Pattern OTP_PATTERN = Pattern.compile("(?<!\\\\d)(\\\\d{6})(?!\\\\d)");
 
     private BroadcastReceiver directSmsReceiver;
@@ -391,8 +393,6 @@ public class MainActivity extends BridgeActivity {
     private boolean consentReceiverRegistered = false;
     private String pendingPushLaunchJson = "";
     private String pendingPaymentReturnJson = "";
-    private final AtomicBoolean apkDownloadCancelled = new AtomicBoolean(false);
-    private File pendingInstallApkFile = null;
 
     private final ActivityResultLauncher<Intent> smsConsentLauncher =
         registerForActivityResult(
@@ -418,19 +418,6 @@ public class MainActivity extends BridgeActivity {
                     dispatchVoiceResult(spoken, "");
                 } else {
                     dispatchVoiceResult("", "cancelled");
-                }
-            }
-        );
-
-    private final ActivityResultLauncher<Intent> installPermissionLauncher =
-        registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(),
-            result -> {
-                if (pendingInstallApkFile != null && pendingInstallApkFile.exists()) {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-                        || getPackageManager().canRequestPackageInstalls()) {
-                        triggerApkInstall(pendingInstallApkFile);
-                    }
                 }
             }
         );
@@ -927,14 +914,16 @@ public class MainActivity extends BridgeActivity {
             if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
                 return false;
             }
-            try {
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
-                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(viewIntent);
-                return true;
-            } catch (Exception ignored) {
-                return false;
-            }
+            runOnUiThread(() -> {
+                try {
+                    Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                    viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(viewIntent);
+                } catch (Exception ignored) {
+                    // Ignore when no browser handler exists
+                }
+            });
+            return true;
         }
 
         @JavascriptInterface
@@ -997,79 +986,62 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void emitUpdateProgress(String status, int progress, long downloadedBytes, long totalBytes, String message) {
-        if (this.bridge == null || this.bridge.getWebView() == null) {
-            return;
-        }
-        try {
-            JSONObject detail = new JSONObject();
-            detail.put("status", status);
-            detail.put("progress", progress);
-            detail.put("downloadedBytes", downloadedBytes);
-            detail.put("totalBytes", totalBytes);
-            if (message != null && !message.isEmpty()) {
-                detail.put("message", message);
-            }
-            WebView webView = this.bridge.getWebView();
-            String js = "window.dispatchEvent(new CustomEvent('zabilo-update-progress',{detail:"
-                + detail.toString()
-                + "}));";
-            webView.post(() -> webView.evaluateJavascript(js, null));
-        } catch (Exception ignored) {
-            // Ignore dispatch failures
-        }
-    }
-
-    private void openUnknownSourcesSettings() {
-        runOnUiThread(() -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    Intent settingsIntent = new Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName())
-                    );
-                    installPermissionLauncher.launch(settingsIntent);
-                } catch (Exception e) {
-                    emitUpdateProgress("error", 0, 0, 0, "لطفاً مجوز نصب برنامه از این منبع را در تنظیمات گوشی فعال کنید.");
+    private String resolveMyketPackageName(String rawUrlOrPkg) {
+        String candidate = DEFAULT_APP_PACKAGE;
+        if (rawUrlOrPkg != null) {
+            String trimmed = rawUrlOrPkg.trim();
+            try {
+                if (trimmed.toLowerCase().startsWith("myket://")) {
+                    String idParam = Uri.parse(trimmed).getQueryParameter("id");
+                    if (idParam != null && SAFE_PACKAGE_PATTERN.matcher(idParam.trim()).matches()) {
+                        candidate = idParam.trim();
+                    }
+                } else if (trimmed.toLowerCase().startsWith("https://myket.ir/app/")
+                    || trimmed.toLowerCase().startsWith("https://www.myket.ir/app/")) {
+                    Uri parsed = Uri.parse(trimmed);
+                    String lastSeg = parsed.getLastPathSegment();
+                    if (lastSeg != null && SAFE_PACKAGE_PATTERN.matcher(lastSeg.trim()).matches()) {
+                        candidate = lastSeg.trim();
+                    }
+                } else if (SAFE_PACKAGE_PATTERN.matcher(trimmed).matches() && trimmed.contains(".")) {
+                    candidate = trimmed;
                 }
+            } catch (Exception ignored) {
+                candidate = DEFAULT_APP_PACKAGE;
             }
-        });
+        }
+        return candidate;
     }
 
-    private void triggerApkInstall(File apkFile) {
+    private void launchMyketDetailsPage(String rawUrlOrPkg) {
+        final String targetPkg = resolveMyketPackageName(rawUrlOrPkg);
+        final String myketIntentUri = "myket://details?id=" + targetPkg;
+        final String myketWebUrl = "https://myket.ir/app/" + targetPkg;
+
         runOnUiThread(() -> {
             try {
-                if (apkFile == null || !apkFile.exists()) {
-                    emitUpdateProgress("error", 0, 0, 0, "فایل نصب یافت نشد. لطفاً دوباره دانلود کنید.");
-                    return;
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    && !getPackageManager().canRequestPackageInstalls()) {
-                    pendingInstallApkFile = apkFile;
-                    emitUpdateProgress(
-                        "needs_permission",
-                        100,
-                        apkFile.length(),
-                        apkFile.length(),
-                        "برای نصب نسخه جدید، اجازه نصب از این برنامه را در تنظیمات فعال کنید."
-                    );
-                    openUnknownSourcesSettings();
-                    return;
-                }
-
-                pendingInstallApkFile = null;
-                Uri apkUri = FileProvider.getUriForFile(
-                    MainActivity.this,
-                    getPackageName() + ".fileprovider",
-                    apkFile
-                );
-                Intent installIntent = new Intent(Intent.ACTION_VIEW);
-                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                emitUpdateProgress("installing", 100, apkFile.length(), apkFile.length(), "در حال باز کردن پنجره نصب اندروید...");
-                startActivity(installIntent);
-            } catch (Exception e) {
-                emitUpdateProgress("error", 0, 0, 0, "اجرای نصب‌کننده اندروید با خطا مواجه شد.");
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(myketIntentUri));
+                intent.setPackage(MYKET_PACKAGE_NAME);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) {
+                // Retry without explicit package name (handles alternative handlers)
+            }
+            try {
+                Intent genericIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(myketIntentUri));
+                genericIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(genericIntent);
+                return;
+            } catch (Exception ignored) {
+                // Fallback to Myket web page in browser
+            }
+            try {
+                Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(myketWebUrl));
+                webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(webIntent);
+            } catch (Exception ignored) {
+                // No handler available
             }
         });
     }
@@ -1092,120 +1064,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void openInstallPermissionSettings() {
-            openUnknownSourcesSettings();
-        }
-
-        @JavascriptInterface
-        public boolean cancelApkDownload() {
-            apkDownloadCancelled.set(true);
-            emitUpdateProgress("cancelled", 0, 0, 0, "دانلود متوقف شد.");
-            return true;
-        }
-
-        @JavascriptInterface
-        public boolean downloadAndInstallApk(String apkUrl) {
-            if (apkUrl == null || !apkUrl.trim().toLowerCase().startsWith("https://")) {
-                emitUpdateProgress("error", 0, 0, 0, "فقط لینک دانلود امن HTTPS مجاز است.");
-                return false;
-            }
-            final String cleanUrl = apkUrl.trim();
-            apkDownloadCancelled.set(false);
-
-            new Thread(() -> {
-                HttpURLConnection conn = null;
-                InputStream input = null;
-                FileOutputStream output = null;
-                try {
-                    String currentUrl = cleanUrl;
-                    for (int hop = 0; hop < 5; hop++) {
-                        if (!currentUrl.toLowerCase().startsWith("https://")) {
-                            emitUpdateProgress("error", 0, 0, 0, "مسیر دانلود باید کاملاً امن (HTTPS) باشد.");
-                            return;
-                        }
-                        URL url = new URL(currentUrl);
-                        conn = (HttpURLConnection) url.openConnection();
-                        conn.setRequestProperty("User-Agent", "Zabilo-Android-App/${pkgVersion}");
-                        conn.setInstanceFollowRedirects(false);
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(30000);
-                        conn.connect();
-                        int code = conn.getResponseCode();
-                        if (code >= 300 && code < 400) {
-                            String location = conn.getHeaderField("Location");
-                            conn.disconnect();
-                            if (location == null || location.isEmpty()) break;
-                            currentUrl = new URL(url, location).toString();
-                            continue;
-                        }
-                        break;
-                    }
-
-                    if (conn == null || conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
-                        emitUpdateProgress("error", 0, 0, 0, "دریافت فایل از سرور ناموفق بود.");
-                        return;
-                    }
-
-                    long totalBytes = conn.getContentLengthLong();
-                    File updatesDir = new File(getCacheDir(), "updates");
-                    if (!updatesDir.exists()) {
-                        updatesDir.mkdirs();
-                    }
-                    File targetFile = new File(updatesDir, "zabilo-update.apk");
-                    if (targetFile.exists()) {
-                        targetFile.delete();
-                    }
-
-                    input = new BufferedInputStream(conn.getInputStream());
-                    output = new FileOutputStream(targetFile);
-                    byte[] buffer = new byte[16384];
-                    long downloaded = 0;
-                    long lastEmit = 0;
-                    int read;
-
-                    while ((read = input.read(buffer)) != -1) {
-                        if (apkDownloadCancelled.get()) {
-                            output.close();
-                            targetFile.delete();
-                            return;
-                        }
-                        output.write(buffer, 0, read);
-                        downloaded += read;
-
-                        long now = System.currentTimeMillis();
-                        if (now - lastEmit >= 120 || (totalBytes > 0 && downloaded >= totalBytes)) {
-                            lastEmit = now;
-                            int pct = totalBytes > 0
-                                ? (int) Math.min(99, (downloaded * 100L) / totalBytes)
-                                : 50;
-                            emitUpdateProgress("downloading", pct, downloaded, Math.max(0, totalBytes), "در حال دریافت نسخه جدید...");
-                        }
-                    }
-
-                    output.flush();
-                    output.close();
-                    output = null;
-
-                    if (targetFile.length() <= 0) {
-                        emitUpdateProgress("error", 0, 0, 0, "فایل دریافت‌شده خالی یا ناقص است.");
-                        return;
-                    }
-
-                    triggerApkInstall(targetFile);
-                } catch (Exception e) {
-                    if (!apkDownloadCancelled.get()) {
-                        emitUpdateProgress("error", 0, 0, 0, "خطا در دانلود فایل نسخه جدید. لطفاً اینترنت را بررسی کنید.");
-                    }
-                } finally {
-                    try {
-                        if (input != null) input.close();
-                    } catch (Exception ignored) {}
-                    try {
-                        if (output != null) output.close();
-                    } catch (Exception ignored) {}
-                    if (conn != null) conn.disconnect();
-                }
-            }).start();
+        public boolean openMyketStore(String rawUrlOrPkg) {
+            launchMyketDetailsPage(rawUrlOrPkg);
             return true;
         }
     }
@@ -1213,4 +1073,4 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, in-app APK updates, and status bar contrast.');
+console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, Myket store update intent (no REQUEST_INSTALL_PACKAGES), and status bar contrast.');
