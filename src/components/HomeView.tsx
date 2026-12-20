@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
+  buildHomeCategoryShelves,
   buildReorderCartPlan,
   findConsumptionReorderReminders,
   formatToman,
@@ -128,6 +129,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isDraggingBanner, setIsDraggingBanner] = useState(false);
   const [failedBannerImgs, setFailedBannerImgs] = useState<Record<string, boolean>>({});
+  const [visibleShelfCount, setVisibleShelfCount] = useState<number>(3);
+  const [visibleGridCount, setVisibleGridCount] = useState<number>(12);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const searchContainerRef = useRef<HTMLFormElement | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -173,8 +177,47 @@ export const HomeView: React.FC<HomeViewProps> = ({
     () => findConsumptionReorderReminders(orders, products, { cartQuantities, limit: 4 }),
     [cartQuantities, orders, products]
   );
+  const categoryShelves = useMemo(
+    () =>
+      buildHomeCategoryShelves(categories, products, orders, {
+        maxShelves: 8,
+        itemsPerShelf: 10,
+      }),
+    [categories, products, orders]
+  );
+  const hasMoreShelves =
+    activeCategory === 'all' &&
+    categoryShelves.length > 0 &&
+    visibleShelfCount < categoryShelves.length;
+  const hasMoreGridItems =
+    (activeCategory !== 'all' || categoryShelves.length === 0) &&
+    visibleGridCount < visibleProducts.length;
   const safeSlideIdx = ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length;
   const currentSlide = activeBanners[safeSlideIdx];
+
+  useEffect(() => {
+    setVisibleGridCount(12);
+  }, [activeCategory]);
+
+  useEffect(() => {
+    if (!hasMoreShelves && !hasMoreGridItems) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (hasMoreShelves) {
+          setVisibleShelfCount((prev) => Math.min(prev + 2, categoryShelves.length));
+        } else if (hasMoreGridItems) {
+          setVisibleGridCount((prev) => Math.min(prev + 12, visibleProducts.length));
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreShelves, hasMoreGridItems, categoryShelves.length, visibleProducts.length]);
 
   useEffect(() => {
     if (activeBanners.length <= 1 || isDraggingBanner) return;
@@ -967,7 +1010,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         className="relative w-12 h-12 rounded-xl bg-[#FAFDFB] border border-slate-100 p-0.5 flex items-center justify-center overflow-hidden"
                       >
                         <ProductVisual
-                          image={product.image}
+                          image={product.thumbnail || product.image}
                           visualKey={product.visualKey}
                           name={product.name}
                         />
@@ -1033,7 +1076,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 >
                   <div className="w-full h-24 rounded-xl bg-[#FAFDFB] overflow-hidden flex items-center justify-center">
                     <ProductVisual
-                      image={reminder.product.image}
+                      image={reminder.product.thumbnail || reminder.product.image}
                       visualKey={reminder.product.visualKey}
                       name={reminder.product.name}
                     />
@@ -1064,187 +1107,308 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </section>
       )}
 
-      {/* Recommended / Filtered Products Section */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-            {activeCategory === 'all'
-              ? 'محصولات پیشنهادی'
-              : `محصولات ${categories.find((c) => c.id === activeCategory)?.name ?? ''}`}
-          </h2>
-          <button
-            type="button"
-            onClick={() => onOpenSearch('', activeCategory === 'all' ? undefined : activeCategory)}
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26]"
-          >
-            <span>مشاهده همه</span>
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-        </div>
-
-        {visibleProducts.length === 0 ? (
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
-            <p className="text-sm font-bold text-slate-800">
-              {isSyncing
-                ? 'در حال دریافت محصولات فروشگاه زبیلو...'
-                : catalogSource === 'wordpress'
-                  ? 'محصولی در این دسته‌بندی یافت نشد.'
-                  : 'امکان دریافت محصولات وجود نداشت. لطفاً اینترنت خود را بررسی کنید.'}
-            </p>
-            {!isSyncing && catalogSource !== 'wordpress' && (
-              <div className="flex items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={onSyncCatalog}
-                  className="px-4 py-2 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
-                >
-                  تلاش مجدد برای دریافت محصولات
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-          {visibleProducts.map((product) => {
-            const qty = cartQuantities[product.id] || 0;
-            const isFav = favoriteIds.has(product.id);
-            return (
-              <article
-                key={product.id}
-                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col justify-between shadow-2xs hover:shadow-md transition-shadow"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    {product.inStock && product.discountPercent ? (
-                      <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[11px] font-bold tabular-nums">
-                        {toPersianDigits(product.discountPercent)}٪
-                      </span>
-                    ) : (
-                      <span />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onToggleFavorite(product.id)}
-                      aria-label={`افزودن ${product.name} به علاقه‌مندی‌ها`}
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-500 transition"
-                    >
-                      <Heart
-                        className={`w-4 h-4 ${
-                          isFav ? 'fill-rose-500 text-rose-500' : ''
-                        }`}
-                      />
-                    </button>
-                  </div>
-
+      {/* Popular Horizontal Category Shelves / Filtered Products Section */}
+      {(() => {
+        const renderProductCard = (product: AppProduct, isHorizontalCard: boolean) => {
+          const qty = cartQuantities[product.id] || 0;
+          const isFav = favoriteIds.has(product.id);
+          return (
+            <article
+              key={product.id}
+              className={`bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col justify-between shadow-2xs hover:shadow-md transition-shadow ${
+                isHorizontalCard ? 'w-[164px] sm:w-[184px] shrink-0 snap-start' : ''
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  {product.inStock && product.discountPercent ? (
+                    <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[11px] font-bold tabular-nums">
+                      {toPersianDigits(product.discountPercent)}٪
+                    </span>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="button"
-                    onClick={() => onOpenProduct(product)}
-                    className="w-full aspect-square rounded-xl bg-white overflow-hidden flex items-center justify-center mb-2 focus-visible:outline-2 focus-visible:outline-[#0F7B33]"
+                    onClick={() => onToggleFavorite(product.id)}
+                    aria-label={`افزودن ${product.name} به علاقه‌مندی‌ها`}
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-rose-500 transition"
                   >
-                    <ProductVisual
-                      image={product.image}
-                      visualKey={product.visualKey}
-                      name={product.name}
+                    <Heart
+                      className={`w-4 h-4 ${
+                        isFav ? 'fill-rose-500 text-rose-500' : ''
+                      }`}
                     />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenProduct(product)}
-                    className="w-full text-right"
-                  >
-                    <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
-                      {product.name}
-                    </h3>
-                    {product.subtitle && (
-                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                        {product.subtitle}
-                      </p>
-                    )}
                   </button>
                 </div>
 
-                <div className="mt-3 space-y-2.5">
-                  <div className="flex items-end justify-between gap-1">
-                    <div>
-                      {product.inStock ? (
-                        <>
-                          <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
-                            {formatToman(product.price)}
-                          </p>
-                          {product.originalPrice && (
-                            <p className="text-[11px] text-slate-400 line-through tabular-nums">
-                              {formatToman(product.originalPrice)}
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <p className="text-sm font-extrabold text-rose-600">
-                          ناموجود
-                        </p>
-                      )}
-                    </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenProduct(product)}
+                  className="w-full aspect-square rounded-xl bg-white overflow-hidden flex items-center justify-center mb-2 focus-visible:outline-2 focus-visible:outline-[#0F7B33]"
+                >
+                  <ProductVisual
+                    image={product.thumbnail || product.image}
+                    visualKey={product.visualKey}
+                    name={product.name}
+                  />
+                </button>
 
-                    <div className="text-left">
-                      {product.inStock && (
-                        <span className="block text-[11px] font-semibold text-[#0F7B33]">
-                          موجود
-                        </span>
-                      )}
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
-                        {toPersianDigits(product.rating)}
-                        <Star
-                          className={`w-3 h-3 ${
-                            product.rating > 0
-                              ? 'fill-amber-400 text-amber-400'
-                              : 'text-slate-300'
-                          }`}
-                        />
-                      </span>
-                    </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenProduct(product)}
+                  className="w-full text-right"
+                >
+                  <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
+                    {product.name}
+                  </h3>
+                  {product.subtitle && (
+                    <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                      {product.subtitle}
+                    </p>
+                  )}
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-2.5">
+                <div className="flex items-end justify-between gap-1">
+                  <div>
+                    {product.inStock ? (
+                      <>
+                        <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                          {formatToman(product.price)}
+                        </p>
+                        {product.originalPrice && (
+                          <p className="text-[11px] text-slate-400 line-through tabular-nums">
+                            {formatToman(product.originalPrice)}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-sm font-extrabold text-rose-600">
+                        ناموجود
+                      </p>
+                    )}
                   </div>
 
-                  {qty === 0 ? (
+                  <div className="text-left">
+                    {product.inStock && (
+                      <span className="block text-[11px] font-semibold text-[#0F7B33]">
+                        موجود
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
+                      {toPersianDigits(product.rating)}
+                      <Star
+                        className={`w-3 h-3 ${
+                          product.rating > 0
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-slate-300'
+                        }`}
+                      />
+                    </span>
+                  </div>
+                </div>
+
+                {qty === 0 ? (
+                  <button
+                    type="button"
+                    disabled={!product.inStock}
+                    onClick={() => onUpdateCartQty(product, 1)}
+                    className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition"
+                  >
+                    <ShoppingBasket className="w-3.5 h-3.5" />
+                    <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
+                  </button>
+                ) : (
+                  <div className="w-full h-8 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1 flex items-center justify-between">
                     <button
                       type="button"
                       disabled={!product.inStock}
                       onClick={() => onUpdateCartQty(product, 1)}
-                      className="w-full h-8 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition"
+                      aria-label={`افزایش تعداد ${product.name}`}
+                      className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
                     >
-                      <ShoppingBasket className="w-3.5 h-3.5" />
-                      <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
+                      <Plus className="w-3.5 h-3.5" />
                     </button>
-                  ) : (
-                    <div className="w-full h-8 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-1 flex items-center justify-between">
-                      <button
-                        type="button"
-                        disabled={!product.inStock}
-                        onClick={() => onUpdateCartQty(product, 1)}
-                        aria-label={`افزایش تعداد ${product.name}`}
-                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-[#0F7B33] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="text-xs font-extrabold text-slate-900 tabular-nums">
-                        {toPersianDigits(qty)}
+                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                      {toPersianDigits(qty)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateCartQty(product, -1)}
+                      aria-label={`کاهش تعداد ${product.name}`}
+                      className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-rose-50 hover:text-rose-600 transition"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        };
+
+        if (visibleProducts.length === 0) {
+          return (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  {activeCategory === 'all'
+                    ? 'محصولات پیشنهادی'
+                    : `محصولات ${categories.find((c) => c.id === activeCategory)?.name ?? ''}`}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenSearch('', activeCategory === 'all' ? undefined : activeCategory)
+                  }
+                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26]"
+                >
+                  <span>مشاهده همه</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
+                <p className="text-sm font-bold text-slate-800">
+                  {isSyncing
+                    ? 'در حال دریافت محصولات فروشگاه زبیلو...'
+                    : catalogSource === 'wordpress'
+                      ? 'محصولی در این دسته‌بندی یافت نشد.'
+                      : 'امکان دریافت محصولات وجود نداشت. لطفاً اینترنت خود را بررسی کنید.'}
+                </p>
+                {!isSyncing && catalogSource !== 'wordpress' && (
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={onSyncCatalog}
+                      className="px-4 py-2 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26]"
+                    >
+                      تلاش مجدد برای دریافت محصولات
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          );
+        }
+
+        if (activeCategory === 'all' && categoryShelves.length > 0) {
+          const displayedShelves = categoryShelves.slice(0, visibleShelfCount);
+          return (
+            <div className="space-y-6">
+              {displayedShelves.map((shelf) => (
+                <section
+                  key={shelf.category.id}
+                  data-testid={`home-category-shelf-${shelf.category.id}`}
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                        {shelf.category.name}
+                      </h2>
+                      <span className="text-[11px] font-semibold text-slate-500 shrink-0 tabular-nums">
+                        {toPersianDigits(shelf.totalCount)} کالا
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateCartQty(product, -1)}
-                        aria-label={`کاهش تعداد ${product.name}`}
-                        className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center shadow-2xs hover:bg-rose-50 hover:text-rose-600 transition"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
                     </div>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenSearch('', shelf.category.id)}
+                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
+                    >
+                      <span>مشاهده همه</span>
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory">
+                    {shelf.products.map((product) => renderProductCard(product, true))}
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenSearch('', shelf.category.id)}
+                      className="w-[132px] shrink-0 snap-start rounded-2xl border border-dashed border-[#A8D6B4] bg-[#F4FBF6] hover:bg-[#E8F6EC] transition flex flex-col items-center justify-center gap-2 p-4 text-[#0F7B33]"
+                    >
+                      <span className="w-10 h-10 rounded-full bg-white shadow-2xs flex items-center justify-center">
+                        <ArrowLeft className="w-5 h-5" />
+                      </span>
+                      <span className="text-xs font-extrabold text-center leading-5">
+                        مشاهده همه
+                        <br />
+                        {shelf.category.name}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+              ))}
+
+              <div ref={loadMoreSentinelRef} data-testid="home-lazy-sentinel" className="h-1" />
+
+              {hasMoreShelves && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleShelfCount((prev) =>
+                        Math.min(prev + 2, categoryShelves.length)
+                      )
+                    }
+                    className="h-10 px-5 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm font-bold text-[#0F7B33] hover:bg-[#EFF7F1] hover:border-[#CBE5D2] transition"
+                  >
+                    نمایش دسته‌بندی‌های بیشتر
+                  </button>
                 </div>
-              </article>
-            );
-          })}
-        </div>
-        )}
-      </section>
+              )}
+            </div>
+          );
+        }
+
+        const displayedGridProducts = visibleProducts.slice(0, visibleGridCount);
+        return (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                {activeCategory === 'all'
+                  ? 'محصولات پیشنهادی'
+                  : `محصولات ${categories.find((c) => c.id === activeCategory)?.name ?? ''}`}
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenSearch('', activeCategory === 'all' ? undefined : activeCategory)
+                }
+                className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26]"
+              >
+                <span>مشاهده همه</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+              {displayedGridProducts.map((product) => renderProductCard(product, false))}
+            </div>
+
+            <div ref={loadMoreSentinelRef} data-testid="home-lazy-sentinel" className="h-1" />
+
+            {hasMoreGridItems && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleGridCount((prev) =>
+                      Math.min(prev + 12, visibleProducts.length)
+                    )
+                  }
+                  className="h-10 px-5 rounded-xl bg-white border border-slate-200 text-xs sm:text-sm font-bold text-[#0F7B33] hover:bg-[#EFF7F1] hover:border-[#CBE5D2] transition"
+                >
+                  نمایش محصولات بیشتر
+                </button>
+              </div>
+            )}
+          </section>
+        );
+      })()}
     </div>
   );
 };

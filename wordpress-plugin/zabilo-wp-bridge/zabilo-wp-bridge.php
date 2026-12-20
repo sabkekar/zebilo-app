@@ -2437,6 +2437,16 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  $zabilo_bump_catalog_cache = function () {
+    update_option('zabilo_catalog_cache_ver', (int) get_option('zabilo_catalog_cache_ver', 1) + 1, false);
+  };
+  add_action('woocommerce_update_product', $zabilo_bump_catalog_cache);
+  add_action('woocommerce_new_product', $zabilo_bump_catalog_cache);
+  add_action('save_post_product', $zabilo_bump_catalog_cache);
+  add_action('edited_product_cat', $zabilo_bump_catalog_cache);
+  add_action('created_product_cat', $zabilo_bump_catalog_cache);
+  add_action('delete_product_cat', $zabilo_bump_catalog_cache);
+
   // Public read-only published WooCommerce catalog (NO secrets exposed)
   register_rest_route('zabilo/v1', '/catalog', array(
     'methods'             => 'GET',
@@ -2450,6 +2460,16 @@ add_action('rest_api_init', function () {
       $search_param = trim(sanitize_text_field((string) $req->get_param('search')));
       $per_page_param = absint($req->get_param('per_page'));
       $page_param = max(1, absint($req->get_param('page')));
+      $skip_cache = ($req->get_param('sync') === '1');
+
+      $cache_ver = (int) get_option('zabilo_catalog_cache_ver', 1);
+      $cache_key = 'zabilo_cat_' . $cache_ver . '_' . md5($category_param . '|' . $search_param . '|' . $per_page_param . '|' . $page_param);
+      if (!$skip_cache) {
+        $cached_payload = get_transient($cache_key);
+        if (is_array($cached_payload) && !empty($cached_payload['ok'])) {
+          return rest_ensure_response($cached_payload);
+        }
+      }
 
       $query_args = array(
         'status'  => 'publish',
@@ -2498,18 +2518,28 @@ add_action('rest_api_init', function () {
       $products = array();
       foreach ($wc_products as $p) {
         $image_ids = array();
-        if ($p->get_image_id()) {
-          $image_ids[] = $p->get_image_id();
+        $main_img_id = $p->get_image_id();
+        if ($main_img_id) {
+          $image_ids[] = $main_img_id;
         }
         $gallery_ids = $p->get_gallery_image_ids();
         if (is_array($gallery_ids)) {
           $image_ids = array_values(array_unique(array_merge($image_ids, $gallery_ids)));
         }
+        $thumb_url = '';
+        if ($main_img_id) {
+          $thumb_url = wp_get_attachment_image_url($main_img_id, 'woocommerce_thumbnail')
+            ?: wp_get_attachment_image_url($main_img_id, 'medium')
+            ?: '';
+        }
         $images = array();
         foreach ($image_ids as $img_id) {
           $src = wp_get_attachment_image_url($img_id, 'full');
           if ($src) {
-            $images[] = array('src' => $src);
+            $item_thumb = wp_get_attachment_image_url($img_id, 'woocommerce_thumbnail')
+              ?: wp_get_attachment_image_url($img_id, 'medium')
+              ?: $src;
+            $images[] = array('src' => $src, 'thumbnail' => $item_thumb);
           }
         }
         $cats = array();
@@ -2586,6 +2616,7 @@ add_action('rest_api_init', function () {
           'weight'            => (string) $p->get_weight(),
           'weight_unit'       => $weight_unit,
           'attributes'        => $attrs,
+          'thumbnail'         => $thumb_url,
           'images'            => $images,
           'categories'        => $cats,
         );
@@ -2600,7 +2631,9 @@ add_action('rest_api_init', function () {
       if (is_array($terms)) {
         foreach ($terms as $t) {
           $thumb_id = get_term_meta($t->term_id, 'thumbnail_id', true);
-          $thumb_url = $thumb_id ? wp_get_attachment_image_url($thumb_id, 'full') : '';
+          $thumb_url = $thumb_id
+            ? (wp_get_attachment_image_url($thumb_id, 'woocommerce_thumbnail') ?: wp_get_attachment_image_url($thumb_id, 'medium') ?: wp_get_attachment_image_url($thumb_id, 'full'))
+            : '';
           $categories[] = array(
             'id'    => (int) $t->term_id,
             'name'  => $t->name,
@@ -2611,13 +2644,16 @@ add_action('rest_api_init', function () {
         }
       }
 
-      return rest_ensure_response(array(
+      $response_payload = array(
         'ok'                 => true,
         'filteredByCategory' => ($category_param !== ''),
         'filteredBySearch'   => ($search_param !== ''),
         'products'           => $products,
         'categories'         => $categories,
-      ));
+      );
+      set_transient($cache_key, $response_payload, 3 * MINUTE_IN_SECONDS);
+
+      return rest_ensure_response($response_payload);
     },
   ));
 

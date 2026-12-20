@@ -1129,15 +1129,33 @@ async function startServer() {
     }
   });
 
-  app.get('/api/store/catalog', async (_req, res) => {
+  const catalogCache = new Map<
+    string,
+    { expiresAt: number; payload: { source: 'wordpress'; syncedAt: string; products: AppProduct[]; categories: AppCategory[] } }
+  >();
+  const CATALOG_CACHE_TTL_MS = 3 * 60 * 1000;
+
+  app.get('/api/store/catalog', async (req, res) => {
     const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const forceSync = String(req.query.sync || '') === '1';
+
+    if (!forceSync) {
+      const cached = catalogCache.get(siteUrl);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+    }
 
     // 1. Primary secure default: zabilo/v1/catalog bridge endpoint (no admin keys required)
     try {
-      const bridgeRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/catalog`, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
-      });
+      const bridgeRes = await fetch(
+        `${siteUrl}/wp-json/zabilo/v1/catalog${forceSync ? '?sync=1' : ''}`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
       if (bridgeRes.ok) {
         const data = (await bridgeRes.json()) as {
           ok?: boolean;
@@ -1147,8 +1165,8 @@ async function startServer() {
         if (data.ok && Array.isArray(data.products)) {
           wpConfig.lastSyncAt = new Date().toISOString();
           wpConfig.lastError = undefined;
-          res.json({
-            source: 'wordpress',
+          const payload = {
+            source: 'wordpress' as const,
             syncedAt: wpConfig.lastSyncAt,
             products: data.products.map(mapWooProductToAppProduct),
             categories: Array.isArray(data.categories)
@@ -1156,7 +1174,12 @@ async function startServer() {
                   .filter(isValidWooCategory)
                   .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
               : [],
+          };
+          catalogCache.set(siteUrl, {
+            expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+            payload,
           });
+          res.json(payload);
           return;
         }
       }
@@ -1184,8 +1207,8 @@ async function startServer() {
         if (Array.isArray(rawProds)) {
           wpConfig.lastSyncAt = new Date().toISOString();
           wpConfig.lastError = undefined;
-          res.json({
-            source: 'wordpress',
+          const payload = {
+            source: 'wordpress' as const,
             syncedAt: wpConfig.lastSyncAt,
             products: rawProds.map(mapWooStoreProductToAppProduct),
             categories: Array.isArray(rawCats)
@@ -1193,7 +1216,12 @@ async function startServer() {
                   .filter(isValidWooCategory)
                   .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
               : [],
+          };
+          catalogCache.set(siteUrl, {
+            expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+            payload,
           });
+          res.json(payload);
           return;
         }
       }

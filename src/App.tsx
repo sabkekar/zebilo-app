@@ -117,6 +117,7 @@ import {
   isNativeCapacitorRuntime,
   logoutSession,
   markPushNotificationReadLocal,
+  readCachedStoreCatalog,
   retryAqayepardakhtPayment,
   saveCustomerAddresses,
   syncOrderToWp,
@@ -188,13 +189,25 @@ export default function App() {
   );
   const [ordersFilter, setOrdersFilter] = useState<OrderStatus | 'all'>('all');
 
-  const [products, setProducts] = useState<AppProduct[]>([]);
-  const [categories, setCategories] = useState<AppCategory[]>([]);
+  const initialCachedCatalogRef = useRef<ReturnType<typeof readCachedStoreCatalog> | undefined>(
+    undefined
+  );
+  if (initialCachedCatalogRef.current === undefined) {
+    initialCachedCatalogRef.current = readCachedStoreCatalog();
+  }
+  const initialCachedCatalog = initialCachedCatalogRef.current;
+
+  const [products, setProducts] = useState<AppProduct[]>(
+    () => initialCachedCatalog?.products ?? []
+  );
+  const [categories, setCategories] = useState<AppCategory[]>(
+    () => initialCachedCatalog?.categories ?? []
+  );
   const [remoteConfig, setRemoteConfig] =
     useState<ZabiloRemoteConfig>(SEED_REMOTE_CONFIG);
   const [catalogSource, setCatalogSource] = useState<
     'wordpress' | 'unconfigured' | 'error'
-  >('unconfigured');
+  >(() => (initialCachedCatalog ? 'wordpress' : 'unconfigured'));
   const [isSyncing, setIsSyncing] = useState(false);
   const [isLoadingFilterProducts, setIsLoadingFilterProducts] = useState(false);
   const loadedFilterKeysRef = useRef<Set<string>>(new Set());

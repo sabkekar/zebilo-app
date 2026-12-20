@@ -55,6 +55,7 @@ export interface AppProduct {
   inStock: boolean;
   stockQuantity: number;
   image?: string;
+  thumbnail?: string;
   images?: string[];
   visualKey: string;
   description: string;
@@ -938,7 +939,8 @@ export interface WooProductRaw {
   total_sales?: number;
   weight?: string;
   weight_unit?: string;
-  images?: Array<{ src: string; alt?: string }>;
+  images?: Array<{ src: string; alt?: string; thumbnail?: string }>;
+  thumbnail?: string;
   categories?: Array<{ id: number; name: string; slug?: string }>;
   attributes?: Array<{
     name?: string;
@@ -1222,6 +1224,10 @@ export function mapWooProductToAppProduct(wc: WooProductRaw): AppProduct {
         ? Math.max(0, wc.stock_quantity)
         : 0,
     image: gallery[0],
+    thumbnail:
+      sanitizeSafeAssetUrl(wc.thumbnail) ||
+      sanitizeSafeAssetUrl(wc.images?.[0]?.thumbnail) ||
+      gallery[0],
     images: gallery,
     visualKey: primaryCat?.slug || 'dairy',
     description:
@@ -1257,7 +1263,7 @@ export interface WooStoreProductRaw {
     sale_price?: string;
     currency_minor_unit?: number;
   };
-  images?: Array<{ src?: string; alt?: string }>;
+  images?: Array<{ src?: string; alt?: string; thumbnail?: string }>;
   categories?: Array<{ id: number; name: string; slug?: string }>;
   attributes?: Array<{
     name?: string;
@@ -1316,6 +1322,7 @@ export function mapWooStoreProductToAppProduct(wc: WooStoreProductRaw): AppProdu
     inStock: wc.is_in_stock !== false,
     stockQuantity: 0,
     image: gallery[0],
+    thumbnail: sanitizeSafeAssetUrl(wc.images?.[0]?.thumbnail) || gallery[0],
     images: gallery,
     visualKey: primaryCat?.slug || 'store',
     description:
@@ -3597,6 +3604,175 @@ export function getOrderTimelineState(status: OrderStatus): {
     })),
   };
 }
+
+// 7. Catalog caching & popular home category shelves (performance + UX)
+export const CATALOG_CACHE_KEY = 'zabilo_catalog_cache_v1';
+
+export interface CachedCatalogPayload {
+  products: AppProduct[];
+  categories: AppCategory[];
+  syncedAt: string;
+}
+
+export function serializeCachedCatalog(
+  payload: CachedCatalogPayload,
+  maxProducts = 250
+): string {
+  const safeProducts = (Array.isArray(payload.products) ? payload.products : [])
+    .slice(0, Math.max(1, maxProducts))
+    .map((p) => ({
+      ...p,
+      // Trim verbose full descriptions in local cache to keep startup storage tiny & fast
+      description: p.description ? p.description.slice(0, 180) : '',
+      images: Array.isArray(p.images) ? p.images.slice(0, 1) : undefined,
+    }));
+
+  return JSON.stringify({
+    products: safeProducts,
+    categories: Array.isArray(payload.categories) ? payload.categories : [],
+    syncedAt: payload.syncedAt || new Date().toISOString(),
+  });
+}
+
+export function parseCachedCatalog(
+  rawJson: string | null | undefined,
+  maxAgeMs = 24 * 60 * 60 * 1000,
+  nowMs = Date.now()
+): CachedCatalogPayload | null {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<CachedCatalogPayload> | null;
+    if (
+      !parsed ||
+      !Array.isArray(parsed.products) ||
+      parsed.products.length === 0 ||
+      !Array.isArray(parsed.categories)
+    ) {
+      return null;
+    }
+    const syncedAt = typeof parsed.syncedAt === 'string' ? parsed.syncedAt : '';
+    const syncedMs = Date.parse(syncedAt);
+    if (Number.isFinite(syncedMs) && maxAgeMs > 0 && nowMs - syncedMs > maxAgeMs) {
+      return null;
+    }
+    const validProducts = parsed.products.filter(
+      (p): p is AppProduct =>
+        Boolean(p && typeof p.id === 'number' && p.id > 0 && typeof p.name === 'string')
+    );
+    if (validProducts.length === 0) return null;
+    return {
+      products: validProducts,
+      categories: parsed.categories.filter(
+        (c): c is AppCategory =>
+          Boolean(c && typeof c.id === 'string' && typeof c.name === 'string')
+      ),
+      syncedAt: syncedAt || new Date(nowMs).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface HomeCategoryShelf {
+  category: AppCategory;
+  products: AppProduct[];
+  totalCount: number;
+  score: number;
+}
+
+export function buildHomeCategoryShelves(
+  categories: AppCategory[],
+  products: AppProduct[],
+  orders: AppOrder[] = [],
+  options?: {
+    maxShelves?: number;
+    itemsPerShelf?: number;
+  }
+): HomeCategoryShelf[] {
+  if (!Array.isArray(categories) || categories.length === 0 || !Array.isArray(products) || products.length === 0) {
+    return [];
+  }
+  const maxShelves = Math.max(1, options?.maxShelves ?? 8);
+  const itemsPerShelf = Math.max(1, options?.itemsPerShelf ?? 10);
+
+  // Build product lookup to boost categories from customer order history
+  const prodById = new Map<number, AppProduct>();
+  const prodByName = new Map<string, AppProduct>();
+  for (const p of products) {
+    if (!p) continue;
+    prodById.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      prodById.set(p.wpProductId, p);
+    }
+    const norm = normalizeSearchText(p.name);
+    if (norm && !prodByName.has(norm)) prodByName.set(norm, p);
+  }
+
+  const orderHitsByCategory = new Map<string, number>();
+  for (const ord of orders) {
+    if (!ord || ord.status === 'cancelled') continue;
+    for (const item of ord.items || []) {
+      const matched =
+        prodById.get(item.productId) ||
+        (item.wpProductId ? prodById.get(item.wpProductId) : undefined) ||
+        prodByName.get(normalizeSearchText(item.name));
+      if (!matched) continue;
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const catKeys = new Set<string>([
+        matched.categoryId,
+        ...(Array.isArray(matched.categoryIds) ? matched.categoryIds : []),
+      ]);
+      for (const k of catKeys) {
+        if (!k) continue;
+        orderHitsByCategory.set(k, (orderHitsByCategory.get(k) || 0) + qty);
+      }
+    }
+  }
+
+  const shelves: HomeCategoryShelf[] = [];
+  for (const cat of categories) {
+    if (!cat || !cat.id || isGenericProductCategory(cat)) continue;
+    const matched = products.filter((p) => productMatchesCategory(p, cat));
+    const inStockCount = matched.filter((p) => p.inStock).length;
+    if (matched.length === 0 || inStockCount === 0) continue;
+
+    // Sort in-stock first, then best-selling, then discounted
+    const sorted = [...matched].sort((a, b) => {
+      if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+      const salesDiff = (b.salesCount || 0) - (a.salesCount || 0);
+      if (salesDiff !== 0) return salesDiff;
+      return (b.discountPercent || 0) - (a.discountPercent || 0);
+    });
+
+    const totalSales = matched.reduce((sum, p) => sum + (p.inStock ? p.salesCount || 0 : 0), 0);
+    const catKeys = Array.from(
+      new Set(
+        [cat.id, cat.slug, cat.wpCategoryId ? String(cat.wpCategoryId) : ''].filter(
+          Boolean
+        ) as string[]
+      )
+    );
+    const userOrderBoost = catKeys.reduce(
+      (sum, k) => sum + (orderHitsByCategory.get(k) || 0),
+      0
+    );
+    const score =
+      userOrderBoost * 500 +
+      totalSales * 2 +
+      inStockCount * 10 +
+      Math.min(cat.productCount || 0, 100);
+
+    shelves.push({
+      category: cat,
+      products: sorted.slice(0, itemsPerShelf),
+      totalCount: matched.length,
+      score,
+    });
+  }
+
+  return shelves.sort((a, b) => b.score - a.score).slice(0, maxShelves);
+}
+
 
 
 

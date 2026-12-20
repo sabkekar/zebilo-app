@@ -2371,4 +2371,167 @@ test('v2.9.6 growth features: active order add-items, substitution policy, subsc
   assert.equal(formatMissionBody.includes("'deliveryCode'"), false);
 });
 
+test('Catalog caching, thumbnail sanitization, lazy loading, and popular horizontal category shelves work cleanly', async () => {
+  const {
+    CATALOG_CACHE_KEY,
+    buildHomeCategoryShelves,
+    parseCachedCatalog,
+    serializeCachedCatalog,
+  } = await import('./storeLogic');
+
+  assert.equal(CATALOG_CACHE_KEY, 'zabilo_catalog_cache_v1');
+
+  // 1. Thumbnail mapping preserves safe thumbnail URLs and rejects unsafe schemes
+  const wooWithThumb = mapWooProductToAppProduct({
+    id: 2101,
+    name: 'شیر کم چرب',
+    regular_price: '45000',
+    stock_status: 'instock',
+    thumbnail: 'https://zebilo.ir/wp-content/uploads/milk-300x300.jpg',
+    images: [
+      {
+        src: 'https://zebilo.ir/wp-content/uploads/milk-full.jpg',
+        thumbnail: 'https://zebilo.ir/wp-content/uploads/milk-300x300.jpg',
+      },
+    ],
+  });
+  assert.equal(wooWithThumb.thumbnail, 'https://zebilo.ir/wp-content/uploads/milk-300x300.jpg');
+  assert.equal(wooWithThumb.image, 'https://zebilo.ir/wp-content/uploads/milk-full.jpg');
+
+  const wooUnsafeThumb = mapWooProductToAppProduct({
+    id: 2102,
+    name: 'پنیر',
+    regular_price: '60000',
+    stock_status: 'instock',
+    thumbnail: 'javascript:alert(1)',
+    images: [{ src: 'https://zebilo.ir/wp-content/uploads/cheese-full.jpg' }],
+  });
+  assert.equal(wooUnsafeThumb.thumbnail, 'https://zebilo.ir/wp-content/uploads/cheese-full.jpg');
+
+  const storeWithThumb = mapWooStoreProductToAppProduct({
+    id: 2103,
+    name: 'ماست',
+    is_in_stock: true,
+    prices: { price: '38000', regular_price: '38000', sale_price: '38000', currency_minor_unit: 0 },
+    images: [
+      {
+        src: 'https://zebilo.ir/wp-content/uploads/yogurt-full.jpg',
+        thumbnail: 'https://zebilo.ir/wp-content/uploads/yogurt-300x300.jpg',
+      },
+    ],
+  });
+  assert.equal(storeWithThumb.thumbnail, 'https://zebilo.ir/wp-content/uploads/yogurt-300x300.jpg');
+  assert.equal(storeWithThumb.image, 'https://zebilo.ir/wp-content/uploads/yogurt-full.jpg');
+
+  // 2. serializeCachedCatalog trims verbose descriptions/galleries and respects maxProducts
+  const nowMs = Date.parse('2026-12-20T10:00:00.000Z');
+  const longDesc = 'توضیحات طولانی محصول '.repeat(30);
+  const serialized = serializeCachedCatalog(
+    {
+      products: [
+        {
+          ...milk,
+          description: longDesc,
+          images: ['https://zebilo.ir/a.jpg', 'https://zebilo.ir/b.jpg'],
+        },
+        rice,
+      ],
+      categories: [
+        { id: 'dairy', slug: 'dairy', name: 'لبنیات', productCount: 10, visualKey: 'dairy' },
+        { id: 'canned', slug: 'canned', name: 'خواربار', productCount: 8, visualKey: 'canned' },
+      ],
+      syncedAt: new Date(nowMs).toISOString(),
+    },
+    1
+  );
+  const parsed = parseCachedCatalog(serialized, 60_000, nowMs + 10_000);
+  assert.ok(parsed);
+  assert.equal(parsed.products.length, 1);
+  assert.ok((parsed.products[0]?.description || '').length <= 180);
+  assert.equal(parsed.products[0]?.images?.length, 1);
+
+  // Expired cache & malformed JSON return null
+  assert.equal(parseCachedCatalog(serialized, 60_000, nowMs + 120_000), null);
+  assert.equal(parseCachedCatalog('{broken-json'), null);
+  assert.equal(parseCachedCatalog(null), null);
+
+  // 3. buildHomeCategoryShelves ranks by order history & sales, skips generic/empty/OOS categories, and puts in-stock first
+  const cats: Parameters<typeof buildHomeCategoryShelves>[0] = [
+    { id: 'all-products', name: 'همه محصولات', slug: 'all-products', productCount: 500, visualKey: 'canned' },
+    { id: 'empty-cat', name: 'خالی', slug: 'empty-cat', productCount: 0, visualKey: 'canned' },
+    { id: 'oos-cat', name: 'ناموجودها', slug: 'oos-cat', productCount: 5, visualKey: 'canned' },
+    { id: 'drinks', name: 'نوشیدنی', slug: 'drinks', productCount: 20, visualKey: 'canned' },
+    { id: 'dairy', name: 'لبنیات', slug: 'dairy', productCount: 10, visualKey: 'dairy' },
+  ];
+  const shelfProducts: AppProduct[] = [
+    { ...milk, id: 1, categoryId: 'dairy', categoryIds: ['dairy'], categoryName: 'لبنیات', categoryNames: ['لبنیات'], inStock: false, salesCount: 999 },
+    { ...milk, id: 2, name: 'شیر تازه', categoryId: 'dairy', categoryIds: ['dairy'], categoryName: 'لبنیات', categoryNames: ['لبنیات'], inStock: true, salesCount: 5 },
+    { ...milk, id: 3, name: 'دوغ', categoryId: 'dairy', categoryIds: ['dairy'], categoryName: 'لبنیات', categoryNames: ['لبنیات'], inStock: true, salesCount: 20 },
+    { ...rice, id: 4, name: 'آب معدنی', categoryId: 'drinks', categoryIds: ['drinks'], categoryName: 'نوشیدنی', categoryNames: ['نوشیدنی'], inStock: true, salesCount: 80 },
+    { ...milk, id: 5, name: 'کالای ناموجود', categoryId: 'oos-cat', categoryIds: ['oos-cat'], categoryName: 'ناموجودها', categoryNames: ['ناموجودها'], inStock: false, salesCount: 100 },
+  ];
+  const shelvesWithOrder = buildHomeCategoryShelves(
+    cats,
+    shelfProducts,
+    [
+      {
+        id: 'ord-dairy',
+        orderNumber: '101',
+        wpSynced: true,
+        createdAtLabel: 'امروز',
+        createdAtIso: new Date(nowMs).toISOString(),
+        status: 'completed',
+        paymentMethod: 'online',
+        paymentMethodTitle: 'درگاه آنلاین',
+        addressLabel: 'خانه',
+        addressLine: 'خیابان مطهری',
+        deliveryWindowLabel: 'فردا',
+        customerName: 'سارا',
+        customerPhone: '09123456789',
+        items: [{ productId: 2, name: 'شیر تازه', quantity: 2, unitPrice: 28000, visualKey: milk.visualKey }],
+        subtotal: 56000,
+        discountAmount: 0,
+        shippingFee: 0,
+        totalAmount: 56000,
+      },
+    ],
+    { maxShelves: 2, itemsPerShelf: 2 }
+  );
+  assert.equal(shelvesWithOrder.length, 2);
+  assert.equal(shelvesWithOrder[0]?.category.id, 'dairy');
+  assert.equal(shelvesWithOrder[1]?.category.id, 'drinks');
+  assert.deepEqual(
+    shelvesWithOrder[0]?.products.map((p) => p.id),
+    [3, 2]
+  );
+  assert.equal(shelvesWithOrder[0]?.totalCount, 3);
+
+  // 4. Wiring checks across UI, API, server, and WP plugin
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  const visualsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ZabiloVisuals.tsx'), 'utf-8');
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(homeSrc.includes('buildHomeCategoryShelves'));
+  assert.ok(homeSrc.includes('IntersectionObserver'));
+  assert.ok(homeSrc.includes('home-category-shelf-'));
+  assert.ok(homeSrc.includes('product.thumbnail || product.image'));
+  assert.ok(homeSrc.includes('overflow-x-auto'));
+  assert.equal(homeSrc.includes('categories.slice(0, 8)'), false);
+  assert.ok(visualsSrc.includes('decoding="async"'));
+  assert.ok(apiSrc.includes('readCachedStoreCatalog'));
+  assert.ok(apiSrc.includes('CATALOG_CACHE_KEY'));
+  assert.ok(appSrc.includes('readCachedStoreCatalog'));
+  assert.ok(serverSrc.includes('catalogCache'));
+  assert.ok(serverSrc.includes('CATALOG_CACHE_TTL_MS'));
+  assert.ok(mainPhp.includes('zabilo_catalog_cache_ver'));
+  assert.ok(mainPhp.includes('set_transient'));
+  assert.ok(mainPhp.includes('woocommerce_thumbnail'));
+});
+
 

@@ -5,6 +5,7 @@ import {
   calculateCartSummary,
   calculateOrderCashback,
   canAddItemsToOrder,
+  CATALOG_CACHE_KEY,
   computeProductReviewSummary,
   computeWalletSplit,
   getPaymentMethodTitle,
@@ -19,7 +20,9 @@ import {
   mergeProductReviews,
   mergePushNotifications,
   normalizeIranPhone,
+  parseCachedCatalog,
   safeDecodeSlug,
+  serializeCachedCatalog,
   toPersianDigits,
   validateProductReviewInput,
   validateReferralPhone,
@@ -1094,21 +1097,64 @@ export async function testWpConnection(): Promise<{
   }
 }
 
+export function readCachedStoreCatalog(): CatalogResponse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CATALOG_CACHE_KEY);
+    const parsed = parseCachedCatalog(raw);
+    if (!parsed) return null;
+    return {
+      source: 'wordpress',
+      products: parsed.products,
+      categories: parsed.categories,
+      lastSyncAt: parsed.syncedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistCachedStoreCatalog(data: CatalogResponse): void {
+  if (typeof window === 'undefined') return;
+  if (data.source !== 'wordpress' || !Array.isArray(data.products) || data.products.length === 0) {
+    return;
+  }
+  try {
+    const syncedAt =
+      data.lastSyncAt ||
+      (data as { syncedAt?: string }).syncedAt ||
+      new Date().toISOString();
+    const serialized = serializeCachedCatalog({
+      products: data.products,
+      categories: Array.isArray(data.categories) ? data.categories : [],
+      syncedAt,
+    });
+    window.localStorage.setItem(CATALOG_CACHE_KEY, serialized);
+  } catch {
+    // Ignore localStorage quota or private-mode errors
+  }
+}
+
 export async function getStoreCatalog(forceSync = false): Promise<CatalogResponse> {
   if (await hasBackendServer()) {
     const res = await fetch(`/api/store/catalog${forceSync ? '?sync=1' : ''}`);
     if (res.ok) {
-      return (await res.json()) as CatalogResponse;
+      const result = (await res.json()) as CatalogResponse;
+      persistCachedStoreCatalog(result);
+      return result;
     }
   }
 
   try {
     const controller = new AbortController();
     const timeoutId = globalThis.setTimeout(() => controller.abort(), 9000);
-    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/catalog`, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
+    const res = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/catalog${forceSync ? '?sync=1' : ''}`,
+      {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }
+    );
     globalThis.clearTimeout(timeoutId);
 
     if (res.ok) {
@@ -1118,7 +1164,7 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
         categories?: WooCategoryRaw[];
       };
       if (data.ok && Array.isArray(data.products)) {
-        return {
+        const result: CatalogResponse = {
           source: 'wordpress',
           products: data.products.map(mapWooProductToAppProduct),
           categories: Array.isArray(data.categories)
@@ -1128,6 +1174,8 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
             : [],
           lastSyncAt: new Date().toISOString(),
         };
+        persistCachedStoreCatalog(result);
+        return result;
       }
     }
 
@@ -1147,7 +1195,7 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
         ? ((await storeCatRes.json()) as WooCategoryRaw[])
         : [];
       if (Array.isArray(rawProds)) {
-        return {
+        const result: CatalogResponse = {
           source: 'wordpress',
           products: rawProds.map(mapWooStoreProductToAppProduct),
           categories: Array.isArray(rawCats)
@@ -1157,6 +1205,8 @@ export async function getStoreCatalog(forceSync = false): Promise<CatalogRespons
             : [],
           lastSyncAt: new Date().toISOString(),
         };
+        persistCachedStoreCatalog(result);
+        return result;
       }
     }
 

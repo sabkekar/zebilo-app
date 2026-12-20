@@ -239,6 +239,7 @@ export const ProductVisual: React.FC<{
         onError={() => setImgFailed(true)}
         className={`${className} object-contain p-1`}
         loading="lazy"
+        decoding="async"
       />
     );
   }
@@ -338,6 +339,7 @@ export const CategoryVisual: React.FC<{
         onError={() => setImgFailed(true)}
         className="w-full h-full object-cover block"
         loading="lazy"
+        decoding="async"
       />
     );
   }
