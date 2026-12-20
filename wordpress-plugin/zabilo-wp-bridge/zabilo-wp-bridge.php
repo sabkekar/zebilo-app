@@ -5589,6 +5589,23 @@ function zabilo_render_admin_page() {
   $wc_product_list = function_exists('wc_get_products')
     ? wc_get_products(array('status' => 'publish', 'limit' => 80, 'orderby' => 'title', 'order' => 'ASC'))
     : array();
+
+  $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal');
+  $zabilo_tabs_meta = array(
+    'otp'           => '۱. سامانه پیامک',
+    'banners'       => '۲. بنرها و عمومی',
+    'delivery'      => '۳. ارسال و تحویل',
+    'version'       => '۴. نسخه و آپدیت',
+    'aqayepardakht' => '۵. آقای پرداخت',
+    'zarinpal'      => '۶. زرین‌پال',
+  );
+  $zabilo_has_post_tab = isset($_POST['zabilo_active_tab']);
+  $zabilo_active_tab = $zabilo_has_post_tab
+    ? sanitize_key(wp_unslash((string) $_POST['zabilo_active_tab']))
+    : (isset($_GET['tab']) ? sanitize_key(wp_unslash((string) $_GET['tab'])) : 'otp');
+  if (!in_array($zabilo_active_tab, $zabilo_allowed_tabs, true)) {
+    $zabilo_active_tab = 'otp';
+  }
   ?>
   <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
     <h1>تنظیمات اپلیکیشن موبایل زبیلو + فراز اس‌ام‌اس</h1>
@@ -5603,10 +5620,72 @@ function zabilo_render_admin_page() {
       <div class="notice notice-success is-dismissible"><p><?php echo esc_html($saved_notice); ?></p></div>
     <?php endif; ?>
 
+    <style>
+      .zabilo-settings-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 16px 0 0 0;
+        padding: 0;
+        border-bottom: 1px solid #c3c4c7;
+      }
+      .zabilo-settings-tabs .nav-tab {
+        float: none;
+        margin: 0 0 -1px 0;
+        padding: 9px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        border-radius: 6px 6px 0 0;
+        border: 1px solid #c3c4c7;
+        border-top: 3px solid transparent;
+        background: #f0f0f1;
+        color: #3c434a;
+        cursor: pointer;
+        line-height: 1.4;
+      }
+      .zabilo-settings-tabs .nav-tab:hover {
+        background: #ffffff;
+        color: #0F7B33;
+      }
+      .zabilo-settings-tabs .nav-tab.nav-tab-active,
+      .zabilo-settings-tabs .nav-tab.nav-tab-active:hover {
+        background: #ffffff;
+        color: #0F7B33;
+        border-bottom-color: #ffffff;
+        border-top-color: #0F7B33;
+      }
+      .zabilo-tab-panel {
+        background: #ffffff;
+        padding: 16px 20px;
+        border: 1px solid #c3c4c7;
+        border-top: none;
+        border-radius: 0 0 8px 8px;
+        margin: 0 0 14px 0;
+      }
+      .zabilo-tab-panel > h2:first-child {
+        margin-top: 4px;
+      }
+    </style>
+
     <form method="post">
       <?php wp_nonce_field('zabilo_save_settings'); ?>
+      <input type="hidden" id="zabilo-active-tab-input" name="zabilo_active_tab" value="<?php echo esc_attr($zabilo_active_tab); ?>" />
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <nav class="nav-tab-wrapper zabilo-settings-tabs" role="tablist" aria-label="تب‌های تنظیمات زبیلو">
+        <?php foreach ($zabilo_tabs_meta as $tab_key => $tab_label): ?>
+          <?php $is_active = ($zabilo_active_tab === $tab_key); ?>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="<?php echo $is_active ? 'true' : 'false'; ?>"
+            aria-controls="zabilo-panel-<?php echo esc_attr($tab_key); ?>"
+            class="nav-tab<?php echo $is_active ? ' nav-tab-active' : ''; ?>"
+            data-zabilo-tab="<?php echo esc_attr($tab_key); ?>"
+          ><?php echo esc_html($tab_label); ?></button>
+        <?php endforeach; ?>
+      </nav>
+
+      <div id="zabilo-panel-otp" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="otp" style="<?php echo $zabilo_active_tab === 'otp' ? '' : 'display:none;'; ?>">
         <h2>۱. سامانه پیامکی فراز اس‌ام‌اس / ایران‌پیامک (OTP ورود به اپلیکیشن)</h2>
         <table class="form-table">
           <tr>
@@ -5640,7 +5719,7 @@ function zabilo_render_admin_page() {
         </table>
       </div>
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <div id="zabilo-panel-banners" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="banners" style="<?php echo $zabilo_active_tab === 'banners' ? '' : 'display:none;'; ?>">
         <h2>۲. مدیریت بنرهای تمام‌عرض صفحه اصلی و تنظیمات عمومی اپلیکیشن</h2>
         <table class="form-table" style="margin-bottom:14px;">
           <tr>
@@ -5707,7 +5786,7 @@ function zabilo_render_admin_page() {
         <p class="description" style="margin-top:8px;">تصویر بنر تمام فضای بنر را می‌پوشاند و دکمه آن بر اساس انتخاب شما به محصول، دسته‌بندی یا لینک دلخواه هدایت می‌شود.</p>
       </div>
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <div id="zabilo-panel-delivery" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="delivery" style="<?php echo $zabilo_active_tab === 'delivery' ? '' : 'display:none;'; ?>">
         <h2>۳. مدیریت زمان تحویل کالا و قوانین ارسال</h2>
         <table class="form-table">
           <tr>
@@ -5779,7 +5858,7 @@ function zabilo_render_admin_page() {
         <button type="button" id="zabilo-add-slot" class="button">+ افزودن بازه زمانی جدید</button>
       </div>
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <div id="zabilo-panel-version" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="version" style="<?php echo $zabilo_active_tab === 'version' ? '' : 'display:none;'; ?>">
         <h2>۴. کنترل نسخه اپلیکیشن و بروزرسانی درون‌برنامه‌ای</h2>
         <table class="form-table">
           <tr>
@@ -5818,7 +5897,7 @@ function zabilo_render_admin_page() {
         </table>
       </div>
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <div id="zabilo-panel-aqayepardakht" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="aqayepardakht" style="<?php echo $zabilo_active_tab === 'aqayepardakht' ? '' : 'display:none;'; ?>">
         <h2>۵. درگاه پرداخت آنلاین آقای پرداخت (درگاه اول اپلیکیشن)</h2>
         <table class="form-table">
           <tr>
@@ -5856,7 +5935,7 @@ function zabilo_render_admin_page() {
         </table>
       </div>
 
-      <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin:16px 0;">
+      <div id="zabilo-panel-zarinpal" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="zarinpal" style="<?php echo $zabilo_active_tab === 'zarinpal' ? '' : 'display:none;'; ?>">
         <h2>۶. درگاه پرداخت آنلاین زرین‌پال (درگاه دوم اپلیکیشن)</h2>
         <table class="form-table">
           <tr>
@@ -5894,7 +5973,10 @@ function zabilo_render_admin_page() {
         </table>
       </div>
 
-      <p><button type="submit" name="zabilo_save_btn" class="button button-primary button-large">ذخیره تنظیمات اپلیکیشن زبیلو</button></p>
+      <p style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 0 0;">
+        <button type="submit" name="zabilo_save_btn" class="button button-primary button-large">ذخیره تنظیمات اپلیکیشن زبیلو</button>
+        <span class="description">تغییرات همه تب‌ها به‌صورت یکجا ذخیره می‌شود.</span>
+      </p>
     </form>
 
     <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin-top:20px;">
@@ -5929,6 +6011,41 @@ function zabilo_render_admin_page() {
   </div>
   <script>
     jQuery(function($){
+      var allowedTabs = <?php echo wp_json_encode($zabilo_allowed_tabs); ?>;
+      var hasPostTab = <?php echo $zabilo_has_post_tab ? 'true' : 'false'; ?>;
+
+      function activateZabiloTab(tab, updateHash) {
+        if ($.inArray(tab, allowedTabs) === -1) {
+          tab = 'otp';
+        }
+        $('.zabilo-settings-tabs [data-zabilo-tab]').each(function(){
+          var isMatch = $(this).data('zabilo-tab') === tab;
+          $(this).toggleClass('nav-tab-active', isMatch).attr('aria-selected', isMatch ? 'true' : 'false');
+        });
+        $('.zabilo-tab-panel').each(function(){
+          if ($(this).data('zabilo-panel') === tab) {
+            $(this).show();
+          } else {
+            $(this).hide();
+          }
+        });
+        $('#zabilo-active-tab-input').val(tab);
+        if (updateHash && window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', '#tab-' + tab);
+        }
+      }
+
+      $(document).on('click', '.zabilo-settings-tabs [data-zabilo-tab]', function(){
+        activateZabiloTab(String($(this).data('zabilo-tab')), true);
+      });
+
+      var hashMatch = (window.location.hash || '').match(/^#tab-([a-z0-9_-]+)$/);
+      if (hasPostTab) {
+        activateZabiloTab($('#zabilo-active-tab-input').val(), true);
+      } else if (hashMatch && $.inArray(hashMatch[1], allowedTabs) !== -1) {
+        activateZabiloTab(hashMatch[1], false);
+      }
+
       $(document).on('click', '.zabilo-pick-media', function(e){
         e.preventDefault();
         var input = $(this).siblings('.zabilo-img-input');

@@ -2695,4 +2695,35 @@ test('ZarinPal REST v4 gateway integrates safely alongside Aqayepardakht across 
   assert.equal(configSlice.includes('zarinpal_merchant_id'), false);
 });
 
+test('WP plugin main settings page organizes all 6 sections into allowlisted RTL tabs inside a single form', () => {
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
 
+  assert.ok(mainPhp.includes('$zabilo_allowed_tabs'));
+  assert.ok(mainPhp.includes("in_array($zabilo_active_tab, $zabilo_allowed_tabs, true)"));
+  assert.ok(mainPhp.includes('zabilo-settings-tabs'));
+  assert.ok(mainPhp.includes('name="zabilo_active_tab"'));
+  assert.ok(mainPhp.includes('id="zabilo-active-tab-input"'));
+  assert.ok(mainPhp.includes('activateZabiloTab'));
+
+  const fnStart = mainPhp.indexOf('function zabilo_render_admin_page()');
+  assert.ok(fnStart > -1, 'Expected zabilo_render_admin_page function');
+  const expectedTabs = ['otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal'];
+  const formStart = mainPhp.indexOf('<form method="post">', fnStart);
+  const formEnd = mainPhp.indexOf('</form>', formStart);
+  assert.ok(formStart > -1 && formEnd > formStart, 'Expected single settings <form method="post">');
+  const formBlock = mainPhp.slice(formStart, formEnd);
+
+  assert.ok(formBlock.includes('name="zabilo_save_btn"'));
+  assert.ok(formBlock.includes('name="zabilo_active_tab"'));
+  assert.ok(formBlock.includes('data-zabilo-tab="<?php echo esc_attr($tab_key); ?>"'));
+  for (const key of expectedTabs) {
+    assert.ok(mainPhp.includes(`'${key}'`), `Expected tab key ${key} in allowlist/meta`);
+    assert.ok(
+      formBlock.includes(`data-zabilo-panel="${key}"`),
+      `Expected tab panel ${key} inside single settings form`
+    );
+  }
+});
