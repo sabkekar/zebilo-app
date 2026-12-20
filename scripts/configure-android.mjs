@@ -271,7 +271,7 @@ if (fs.existsSync(iconAssetsDir)) {
   fs.mkdirSync(valuesDir, { recursive: true });
   fs.writeFileSync(
     path.join(valuesDir, 'ic_launcher_background.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#189708</color>\n    <color name="zabilo_splash_bg">#189708</color>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#05B20B</color>\n    <color name="zabilo_splash_bg">#189708</color>\n</resources>\n`,
     'utf-8'
   );
 
