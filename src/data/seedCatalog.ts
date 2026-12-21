@@ -588,45 +588,7 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
     maxPerOrder: 50_000,
     expiryDays: 14,
   },
-  bundles: [
-    {
-      id: 'bundle-breakfast',
-      title: 'پکیج صبحانه تازه خانواده',
-      subtitle: 'شیر تازه + پنیر سفید + تخم‌مرغ تازه',
-      badge: '۱۰٪ تخفیف ترکیبی',
-      discountPercent: 10,
-      visualKey: 'dairy',
-      items: [
-        { productId: 1, wpProductId: 1001, nameHint: 'شیر تازه', quantity: 1 },
-        { productId: 5, wpProductId: 1005, nameHint: 'پنیر سفید', quantity: 1 },
-        { productId: 3, wpProductId: 1003, nameHint: 'تخم مرغ', quantity: 1 },
-      ],
-    },
-    {
-      id: 'bundle-kitchen',
-      title: 'پکیج پخت‌وپز اقتصادی',
-      subtitle: 'برنج ایرانی طارم + روغن آفتابگردان',
-      badge: '۸٪ تخفیف پکیج',
-      discountPercent: 8,
-      visualKey: 'bread',
-      items: [
-        { productId: 2, wpProductId: 1002, nameHint: 'برنج', quantity: 1 },
-        { productId: 4, wpProductId: 1004, nameHint: 'روغن', quantity: 1 },
-      ],
-    },
-    {
-      id: 'bundle-daily-milk',
-      title: 'پکیج مصرف هفتگی لبنیات',
-      subtitle: '۲ بطری شیر تازه + پنیر پگاه',
-      badge: '۱۲٪ تخفیف ویژه',
-      discountPercent: 12,
-      visualKey: 'dairy',
-      items: [
-        { productId: 1, wpProductId: 1001, nameHint: 'شیر', quantity: 2 },
-        { productId: 5, wpProductId: 1005, nameHint: 'پنیر', quantity: 1 },
-      ],
-    },
-  ],
+  bundles: [],
   appUpdate: {
     latestVersion: '2.9.7',
     minSupportedVersion: '1.0.0',

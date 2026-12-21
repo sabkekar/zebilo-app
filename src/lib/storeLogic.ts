@@ -295,6 +295,7 @@ export interface PromoBundle {
   badge?: string;
   discountPercent: number;
   visualKey?: string;
+  enabled?: boolean;
   items: PromoBundleItem[];
 }
 
@@ -3420,10 +3421,114 @@ export interface ResolvedBundle {
   available: boolean;
 }
 
+export function normalizePromoBundles(raw: unknown): PromoBundle[] {
+  if (!Array.isArray(raw)) return [];
+  const result: PromoBundle[] = [];
+  const seenIds = new Set<string>();
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (rec.enabled === false) continue;
+
+    const title = String(rec.title ?? '').trim();
+    if (!title) continue;
+
+    const rawId = String(rec.id ?? `bundle-${i + 1}`)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    const baseId = rawId || `bundle-${i + 1}`;
+    let id = baseId;
+    let suffix = 2;
+    while (seenIds.has(id)) {
+      id = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+
+    const discountRaw = Number(rec.discountPercent);
+    const discountPercent = Number.isFinite(discountRaw)
+      ? Math.max(0, Math.min(50, Math.round(discountRaw)))
+      : 0;
+
+    const itemsRaw = Array.isArray(rec.items) ? rec.items : [];
+    const items: PromoBundleItem[] = [];
+    for (const itemEntry of itemsRaw) {
+      if (!itemEntry || typeof itemEntry !== 'object') continue;
+      const itemRec = itemEntry as Record<string, unknown>;
+      const rawWpId = Math.round(Number(itemRec.wpProductId) || 0);
+      const rawProdId = Math.round(Number(itemRec.productId) || 0);
+      const wpProductId = rawWpId > 0 ? rawWpId : rawProdId > 0 ? rawProdId : 0;
+      const productId = rawProdId > 0 ? rawProdId : wpProductId;
+      if (productId <= 0) continue;
+
+      const quantity = Math.max(1, Math.min(20, Math.round(Number(itemRec.quantity) || 1)));
+      const nameHint =
+        typeof itemRec.nameHint === 'string' && itemRec.nameHint.trim()
+          ? itemRec.nameHint.trim()
+          : undefined;
+      const existing = items.find(
+        (x) => (x.wpProductId || x.productId) === (wpProductId || productId)
+      );
+      if (existing) {
+        existing.quantity = Math.min(20, existing.quantity + quantity);
+      } else {
+        items.push({
+          productId,
+          ...(wpProductId > 0 ? { wpProductId } : {}),
+          ...(nameHint ? { nameHint } : {}),
+          quantity,
+        });
+      }
+    }
+
+    if (items.length === 0) continue;
+
+    seenIds.add(id);
+    const subtitle = String(rec.subtitle ?? '').trim();
+    const badge =
+      typeof rec.badge === 'string' && rec.badge.trim()
+        ? rec.badge.trim()
+        : discountPercent > 0
+          ? `${toPersianDigits(discountPercent)}٪ تخفیف ترکیبی`
+          : undefined;
+    const visualKey =
+      typeof rec.visualKey === 'string' && rec.visualKey.trim()
+        ? rec.visualKey.trim()
+        : undefined;
+
+    result.push({
+      id,
+      title,
+      subtitle,
+      ...(badge ? { badge } : {}),
+      discountPercent,
+      ...(visualKey ? { visualKey } : {}),
+      enabled: true,
+      items,
+    });
+  }
+
+  return result;
+}
+
 export function resolveBundleProducts(
   bundle: PromoBundle,
   products: AppProduct[]
 ): ResolvedBundle {
+  if (!bundle || bundle.enabled === false) {
+    return {
+      bundle,
+      matchedItems: [],
+      missingCount: (bundle?.items || []).length,
+      originalTotal: 0,
+      discountAmount: 0,
+      finalPrice: 0,
+      available: false,
+    };
+  }
+
   const byId = new Map<number, AppProduct>();
   for (const p of products) {
     if (!p) continue;

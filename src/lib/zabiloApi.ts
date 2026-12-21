@@ -20,6 +20,7 @@ import {
   mergeProductReviews,
   mergePushNotifications,
   normalizeIranPhone,
+  normalizePromoBundles,
   parseCachedCatalog,
   safeDecodeSlug,
   serializeCachedCatalog,
@@ -491,10 +492,7 @@ export async function getRemoteConfig(): Promise<ZabiloRemoteConfig> {
             ? raw.delivery.slots
             : SEED_REMOTE_CONFIG.delivery.slots,
       },
-      bundles:
-        Array.isArray(raw.bundles) && raw.bundles.length > 0
-          ? raw.bundles
-          : SEED_REMOTE_CONFIG.bundles,
+      bundles: normalizePromoBundles(raw.bundles),
       cashback:
         raw.cashback && typeof raw.cashback === 'object'
           ? {
@@ -1688,12 +1686,27 @@ export async function createStoreOrder(
           message: data.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
         };
       }
+      if (res.status >= 500 && payload.paymentMethod !== 'wallet') {
+        return {
+          ok: false,
+          message:
+            data.message ||
+            'خطای موقت در برقراری ارتباط با درگاه پرداخت یا سرور فروشگاه. لطفاً دوباره تلاش کنید.',
+        };
+      }
       newOrder.syncError =
         data.message ||
         (res.status === 404
           ? 'درگاه ثبت سفارش زبیلو در حال بروزرسانی است.'
           : 'خطا در ارسال سفارش به فروشگاه زبیلو.');
     } catch {
+      if (payload.paymentMethod !== 'wallet') {
+        return {
+          ok: false,
+          message:
+            'پاسخ از درگاه پرداخت یا سرور فروشگاه دریافت نشد. لطفاً اتصال اینترنت را بررسی و دوباره تلاش کنید.',
+        };
+      }
       newOrder.syncError = 'عدم دسترسی موقت به فروشگاه زبیلو.';
     }
   } else {

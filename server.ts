@@ -28,6 +28,7 @@ import {
   mapWooStoreReviewToProductReview,
   mergeProductReviews,
   normalizeIranPhone,
+  normalizePromoBundles,
   safeDecodeSlug,
   sanitizeSafeUpdateUrl,
   toPersianDigits,
@@ -675,10 +676,7 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
             ? raw.delivery.slots
             : SEED_REMOTE_CONFIG.delivery.slots,
       },
-      bundles:
-        Array.isArray(raw.bundles) && raw.bundles.length > 0
-          ? raw.bundles
-          : SEED_REMOTE_CONFIG.bundles,
+      bundles: normalizePromoBundles(raw.bundles),
       cashback:
         raw.cashback && typeof raw.cashback === 'object'
           ? {
@@ -1668,7 +1666,7 @@ async function startServer() {
                 quantity: it.quantity,
               })),
             }),
-            signal: AbortSignal.timeout(10000),
+            signal: AbortSignal.timeout(25000),
           });
           if (bridgeRes.ok) {
             const data = (await bridgeRes.json()) as {
@@ -1716,9 +1714,30 @@ async function startServer() {
               message: errData.message || 'امکان ثبت سفارش در فروشگاه وجود نداشت.',
             });
             return;
+          } else if (bridgeRes.status >= 500 && body.paymentMethod !== 'wallet') {
+            recentOrderTimestampByKey.delete(lockPhone);
+            const errData = (await bridgeRes.json().catch(() => ({}))) as {
+              message?: string;
+            };
+            res.status(bridgeRes.status).json({
+              ok: false,
+              message:
+                errData.message ||
+                'خطای موقت در برقراری ارتباط با درگاه پرداخت یا سرور فروشگاه. لطفاً دوباره تلاش کنید.',
+            });
+            return;
           }
         } catch {
-          // Fall through to fallback
+          if (body.paymentMethod !== 'wallet') {
+            recentOrderTimestampByKey.delete(lockPhone);
+            res.status(504).json({
+              ok: false,
+              message:
+                'پاسخ از درگاه پرداخت یا سرور فروشگاه دریافت نشد. لطفاً اتصال یا وضعیت درگاه را بررسی و دوباره تلاش کنید.',
+            });
+            return;
+          }
+          // Fall through to fallback only for wallet orders
         }
       }
 
@@ -2096,7 +2115,7 @@ async function startServer() {
               quantity: it.quantity,
             })),
           }),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(25000),
         });
         if (bridgeRes.ok) {
           const data = (await bridgeRes.json()) as {

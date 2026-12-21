@@ -51,6 +51,7 @@ import {
   markSubscriptionOrdered,
   mergeCatalogProducts,
   normalizeIranPhone,
+  normalizePromoBundles,
   normalizeSearchText,
   ORDER_NOTE_PRESETS,
   ORDER_PROGRESS_STEPS,
@@ -2806,16 +2807,21 @@ test('Behpardakht Mellat SOAP 1.1 gateway integrates safely alongside Aqayeparda
     'utf-8'
   );
 
-  assert.ok(checkoutSrc.includes("gw.id === 'behpardakht'"));
+  assert.ok(checkoutSrc.includes("id === 'behpardakht'"));
+  assert.ok(checkoutSrc.includes('PaymentGatewayLogo'));
+  assert.ok(checkoutSrc.includes('getGatewayShortName'));
+  assert.ok(checkoutSrc.includes('grid-cols-3'));
   assert.ok(apiSrc.includes("payload.paymentGateway === 'behpardakht'"));
   assert.ok(apiSrc.includes("paymentGateway === 'behpardakht'"));
   assert.ok(serverSrc.includes("gw.id === 'behpardakht'"));
   assert.ok(serverSrc.includes("body.paymentGateway === 'behpardakht'"));
+  assert.ok(serverSrc.includes('AbortSignal.timeout(25000)'));
 
   assert.ok(mainPhp.includes('behpardakht_enabled'));
   assert.ok(mainPhp.includes('behpardakht_terminal_id'));
   assert.ok(mainPhp.includes('behpardakht_username'));
   assert.ok(mainPhp.includes('behpardakht_password'));
+  assert.ok(mainPhp.includes("class_exists('SoapClient')"));
   assert.ok(mainPhp.includes('https://bpm.shaparak.ir/pgwchannel/services/pgw'));
   assert.ok(mainPhp.includes('https://bpm.shaparak.ir/pgwchannel/startpay.mellat'));
   assert.ok(mainPhp.includes('bpPayRequest'));
@@ -2925,3 +2931,114 @@ test('Myket store compliance: strips REQUEST_INSTALL_PACKAGES, redirects Android
   assert.ok(checkoutSrc.includes('role="alert"'));
 });
 
+test('40. WordPress-managed promo bundles replace hardcoded seeds and validate server-side', () => {
+  // Missing, non-array, or empty bundles must return [] (section hides cleanly)
+  assert.deepEqual(normalizePromoBundles(undefined), []);
+  assert.deepEqual(normalizePromoBundles(null), []);
+  assert.deepEqual(normalizePromoBundles([]), []);
+
+  // Disabled, empty-title, or itemless bundles are filtered out; discount clamped 0..50
+  const normalized = normalizePromoBundles([
+    {
+      id: 'disabled-one',
+      title: 'غیرفعال',
+      subtitle: 'نباید نمایش داده شود',
+      discountPercent: 15,
+      enabled: false,
+      items: [{ wpProductId: 101, quantity: 1 }],
+    },
+    {
+      id: 'bad-empty-items',
+      title: 'بدون محصول',
+      subtitle: '',
+      discountPercent: 10,
+      enabled: true,
+      items: [],
+    },
+    {
+      id: 'bundle-ramsar!',
+      title: 'سبد صبحانه رامسر',
+      subtitle: 'شیر و پنیر محلی',
+      discountPercent: 75,
+      enabled: true,
+      items: [
+        { wpProductId: 201, quantity: 1 },
+        { wpProductId: 201, quantity: 2 },
+        { wpProductId: 202, quantity: 99 },
+        { wpProductId: 0, quantity: 1 },
+      ],
+    },
+  ]);
+
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0]?.id, 'bundle-ramsar');
+  assert.equal(normalized[0]?.discountPercent, 50);
+  assert.equal(normalized[0]?.items.length, 2);
+  assert.equal(normalized[0]?.items[0]?.wpProductId, 201);
+  assert.equal(normalized[0]?.items[0]?.quantity, 3);
+  assert.equal(normalized[0]?.items[1]?.wpProductId, 202);
+  assert.equal(normalized[0]?.items[1]?.quantity, 20);
+  assert.equal(normalized[0]?.badge, '۵۰٪ تخفیف ترکیبی');
+
+  // resolveBundleProducts rejects explicitly disabled bundles
+  const sampleProducts: AppProduct[] = [
+    {
+      id: 201,
+      wpProductId: 201,
+      name: 'شیر محلی',
+      subtitle: '۱ لیتر',
+      categoryId: 'dairy',
+      categoryName: 'لبنیات',
+      price: 50000,
+      rating: 0,
+      reviewCount: 0,
+      salesCount: 0,
+      inStock: true,
+      stockQuantity: 10,
+      visualKey: 'dairy',
+      description: '',
+      specs: {
+        brand: '',
+        productType: '',
+        weight: '',
+        origin: '',
+        expiry: '',
+        storage: '',
+      },
+    },
+  ];
+  const disabledRes = resolveBundleProducts(
+    {
+      id: 'off',
+      title: 'پکیج غیرفعال',
+      subtitle: '',
+      discountPercent: 10,
+      enabled: false,
+      items: [{ productId: 201, wpProductId: 201, quantity: 1 }],
+    },
+    sampleProducts
+  );
+  assert.equal(disabledRes.available, false);
+  assert.equal(disabledRes.discountAmount, 0);
+
+  // Structural checks: no default seed fallback, WP admin tab & server discount wired
+  const seedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/data/seedCatalog.ts'), 'utf-8');
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.equal(seedSrc.includes('bundle-breakfast'), false);
+  assert.equal(seedSrc.includes('bundle-kitchen'), false);
+  assert.equal(seedSrc.includes('bundle-daily-milk'), false);
+  assert.ok(seedSrc.includes('bundles: [],'));
+  assert.ok(apiSrc.includes('bundles: normalizePromoBundles(raw.bundles)'));
+  assert.ok(serverSrc.includes('bundles: normalizePromoBundles(raw.bundles)'));
+  assert.ok(mainPhp.includes("'bundles'       => '۸. پکیج‌های اقتصادی'"));
+  assert.ok(mainPhp.includes('zabilo_bundles_form_present'));
+  assert.ok(mainPhp.includes('wp_ajax_zabilo_search_wc_products'));
+  assert.ok(mainPhp.includes('zabilo_evaluate_order_bundle_discount'));
+  assert.ok(mainPhp.includes("'bundles'               => zabilo_get_active_bundles_for_app($s)"));
+});

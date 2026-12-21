@@ -125,6 +125,7 @@ function zabilo_default_settings() {
         'extraFee'               => 0,
       ),
     ),
+    'bundles' => array(),
   );
 }
 
@@ -160,6 +161,198 @@ function zabilo_normalize_slot_config($slot, $idx = 0) {
   );
 }
 
+function zabilo_normalize_bundle_config($bundle, $idx = 0) {
+  if (!is_array($bundle)) {
+    return null;
+  }
+  $title = sanitize_text_field((string) ($bundle['title'] ?? ''));
+  if ($title === '') {
+    return null;
+  }
+  $raw_id = sanitize_key((string) ($bundle['id'] ?? ('bundle-' . ($idx + 1))));
+  $id = $raw_id !== '' ? $raw_id : ('bundle-' . ($idx + 1));
+  $subtitle = sanitize_text_field((string) ($bundle['subtitle'] ?? ''));
+  $discount_pct = min(50, max(0, (int) round((float) ($bundle['discountPercent'] ?? 0))));
+  $enabled = !empty($bundle['enabled']);
+
+  $items_raw = isset($bundle['items']) && is_array($bundle['items']) ? $bundle['items'] : array();
+  $items = array();
+  $seen_pids = array();
+  foreach ($items_raw as $item) {
+    if (!is_array($item)) {
+      continue;
+    }
+    $pid = absint($item['wpProductId'] ?? ($item['productId'] ?? 0));
+    if ($pid <= 0) {
+      continue;
+    }
+    $qty = min(20, max(1, (int) ($item['quantity'] ?? 1)));
+    if (isset($seen_pids[$pid])) {
+      $existing_idx = $seen_pids[$pid];
+      $items[$existing_idx]['quantity'] = min(20, $items[$existing_idx]['quantity'] + $qty);
+    } else {
+      $seen_pids[$pid] = count($items);
+      $items[] = array(
+        'productId'   => $pid,
+        'wpProductId' => $pid,
+        'quantity'    => $qty,
+      );
+    }
+  }
+
+  if (empty($items)) {
+    return null;
+  }
+
+  $persian_pct = strtr((string) $discount_pct, array(
+    '0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴',
+    '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹',
+  ));
+
+  return array(
+    'id'              => $id,
+    'title'           => $title,
+    'subtitle'        => $subtitle,
+    'badge'           => $discount_pct > 0 ? ($persian_pct . '٪ تخفیف ترکیبی') : '',
+    'discountPercent' => $discount_pct,
+    'enabled'         => $enabled,
+    'items'           => $items,
+  );
+}
+
+function zabilo_get_active_bundles_for_app($settings) {
+  $raw = isset($settings['bundles']) && is_array($settings['bundles']) ? $settings['bundles'] : array();
+  $active = array();
+  foreach (array_values($raw) as $idx => $b) {
+    $norm = zabilo_normalize_bundle_config($b, $idx);
+    if (!$norm || empty($norm['enabled'])) {
+      continue;
+    }
+    $active[] = $norm;
+  }
+  return $active;
+}
+
+function zabilo_evaluate_order_bundle_discount($resolved_items, $settings) {
+  $bundles = zabilo_get_active_bundles_for_app($settings);
+  if (empty($bundles) || empty($resolved_items)) {
+    return array('discount' => 0, 'title' => '', 'id' => '');
+  }
+
+  $qty_by_pid = array();
+  $price_by_pid = array();
+  foreach ($resolved_items as $entry) {
+    if (!isset($entry['product']) || !is_object($entry['product'])) {
+      continue;
+    }
+    $prod = $entry['product'];
+    $pid = (int) $prod->get_id();
+    $qty = max(0, (int) ($entry['qty'] ?? 0));
+    $price = max(0, (float) $prod->get_price());
+    if ($pid <= 0 || $qty <= 0 || $price <= 0 || !$prod->is_in_stock()) {
+      continue;
+    }
+    $qty_by_pid[$pid] = ($qty_by_pid[$pid] ?? 0) + $qty;
+    $price_by_pid[$pid] = $price;
+  }
+
+  $best_discount = 0;
+  $best_title = '';
+  $best_id = '';
+
+  foreach ($bundles as $bundle) {
+    $pct = min(50, max(0, (int) ($bundle['discountPercent'] ?? 0)));
+    if ($pct <= 0 || empty($bundle['items'])) {
+      continue;
+    }
+    $eligible = true;
+    $bundle_original_total = 0.0;
+    foreach ($bundle['items'] as $req) {
+      $req_pid = (int) ($req['wpProductId'] ?? ($req['productId'] ?? 0));
+      $req_qty = max(1, (int) ($req['quantity'] ?? 1));
+      if ($req_pid <= 0 || !isset($qty_by_pid[$req_pid]) || $qty_by_pid[$req_pid] < $req_qty || empty($price_by_pid[$req_pid])) {
+        $eligible = false;
+        break;
+      }
+      $bundle_original_total += $price_by_pid[$req_pid] * $req_qty;
+    }
+    if (!$eligible || $bundle_original_total <= 0) {
+      continue;
+    }
+    $discount = (int) round(($bundle_original_total * $pct) / 100);
+    if ($discount > $best_discount) {
+      $best_discount = $discount;
+      $best_title = (string) ($bundle['title'] ?? '');
+      $best_id = (string) ($bundle['id'] ?? '');
+    }
+  }
+
+  return array(
+    'discount' => $best_discount,
+    'title'    => $best_title,
+    'id'       => $best_id,
+  );
+}
+
+add_action('wp_ajax_zabilo_search_wc_products', function () {
+  if (!current_user_can('manage_options')) {
+    wp_send_json_error(array('message' => 'دسترسی غیرمجاز.'), 403);
+  }
+  check_ajax_referer('zabilo_admin_bundle_search', 'nonce');
+  if (!function_exists('wc_get_products') || !function_exists('wc_get_product')) {
+    wp_send_json_success(array('products' => array()));
+  }
+
+  $q = sanitize_text_field(wp_unslash((string) ($_GET['q'] ?? '')));
+  $found = array();
+  $seen = array();
+
+  $push_product = function ($prod) use (&$found, &$seen) {
+    if (!$prod || !is_object($prod) || !method_exists($prod, 'get_id')) {
+      return;
+    }
+    if ($prod->get_status() !== 'publish') {
+      return;
+    }
+    $pid = (int) $prod->get_id();
+    if ($pid <= 0 || isset($seen[$pid])) {
+      return;
+    }
+    $seen[$pid] = true;
+    $price = (int) round((float) $prod->get_price());
+    $found[] = array(
+      'id'             => $pid,
+      'name'           => (string) $prod->get_name(),
+      'price'          => max(0, $price),
+      'priceFormatted' => number_format(max(0, $price)) . ' تومان',
+      'inStock'        => (bool) $prod->is_in_stock(),
+    );
+  };
+
+  if ($q !== '' && ctype_digit($q)) {
+    $push_product(wc_get_product((int) $q));
+  }
+
+  $args = array(
+    'status'  => 'publish',
+    'limit'   => 25,
+    'orderby' => 'title',
+    'order'   => 'ASC',
+  );
+  if ($q !== '' && !ctype_digit($q)) {
+    $args['s'] = $q;
+  }
+  $products = wc_get_products($args);
+  foreach ((array) $products as $prod) {
+    $push_product($prod);
+    if (count($found) >= 25) {
+      break;
+    }
+  }
+
+  wp_send_json_success(array('products' => $found));
+});
+
 function zabilo_get_settings() {
   $saved = get_option(ZABILO_BRIDGE_OPTION, array());
   if (!is_array($saved)) {
@@ -175,6 +368,16 @@ function zabilo_get_settings() {
     $normalized_slots[] = zabilo_normalize_slot_config($sl, $idx);
   }
   $merged['slots'] = $normalized_slots;
+
+  $raw_bundles = isset($merged['bundles']) && is_array($merged['bundles']) ? $merged['bundles'] : array();
+  $normalized_bundles = array();
+  foreach (array_values($raw_bundles) as $idx => $bnd) {
+    $norm_bnd = zabilo_normalize_bundle_config($bnd, $idx);
+    if ($norm_bnd) {
+      $normalized_bundles[] = $norm_bnd;
+    }
+  }
+  $merged['bundles'] = $normalized_bundles;
   return $merged;
 }
 
@@ -2449,12 +2652,27 @@ add_action('template_redirect', function () {
     </form>
   </div>
   <script>
-    setTimeout(function () {
-      var btn = document.getElementById('zabilo-bp-fallback-btn');
-      if (btn) btn.style.display = 'inline-block';
-    }, 4500);
-    var form = document.getElementById('zabilo-bp-form');
-    if (form) form.submit();
+    (function () {
+      var submitted = false;
+      function showBtn() {
+        var btn = document.getElementById('zabilo-bp-fallback-btn');
+        if (btn) btn.style.display = 'inline-block';
+      }
+      function submitNow() {
+        if (submitted) return;
+        submitted = true;
+        var form = document.getElementById('zabilo-bp-form');
+        if (form) form.submit();
+      }
+      setTimeout(showBtn, 2500);
+      if (document.readyState === 'complete') {
+        setTimeout(submitNow, 120);
+      } else {
+        window.addEventListener('load', function () {
+          setTimeout(submitNow, 120);
+        });
+      }
+    })();
   </script>
 </body>
 </html><?php
@@ -2880,12 +3098,58 @@ function zabilo_behpardakht_soap_call($method, array $params) {
     return new WP_Error('bp_invalid_method', 'متد درخواستی به‌پرداخت ملت نامعتبر است.', array('status' => 500));
   }
 
-  $param_xml = '';
+  $clean_params = array();
   foreach ($params as $key => $val) {
     $safe_key = preg_replace('/[^A-Za-z0-9_]/', '', (string) $key);
     if ($safe_key === '') {
       continue;
     }
+    $clean_params[$safe_key] = $val;
+  }
+
+  // Prefer native PHP SoapClient when ext-soap is available for exact WSDL type & namespace compliance
+  if (class_exists('SoapClient')) {
+    try {
+      $old_socket_timeout = @ini_get('default_socket_timeout');
+      @ini_set('default_socket_timeout', '18');
+      $client = new \SoapClient('https://bpm.shaparak.ir/pgwchannel/services/pgw?wsdl', array(
+        'connection_timeout' => 15,
+        'exceptions'         => true,
+        'cache_wsdl'         => defined('WSDL_CACHE_BOTH') ? WSDL_CACHE_BOTH : 0,
+        'trace'              => false,
+      ));
+      $result = $client->__soapCall($method, array($clean_params), array(
+        'namespace' => 'http://interfaces.core.sw.bps.com/',
+      ));
+      if ($old_socket_timeout !== false) {
+        @ini_set('default_socket_timeout', (string) $old_socket_timeout);
+      }
+      if (is_object($result) && isset($result->return)) {
+        return trim((string) $result->return);
+      }
+      if (is_string($result) || is_numeric($result)) {
+        return trim((string) $result);
+      }
+      return new WP_Error('bp_parse_error', 'پاسخ دریافتی از درگاه به‌پرداخت ملت قابل خواندن نبود.', array('status' => 502));
+    } catch (\Throwable $e) {
+      if (isset($old_socket_timeout) && $old_socket_timeout !== false) {
+        @ini_set('default_socket_timeout', (string) $old_socket_timeout);
+      }
+      $err_msg = sanitize_text_field((string) $e->getMessage());
+      if (defined('WP_DEBUG') && WP_DEBUG) {
+        error_log('[Zabilo Behpardakht] SoapClient ' . $method . ' error: ' . $err_msg);
+      }
+      return new WP_Error(
+        'bp_network_error',
+        'خطا در ارتباط با درگاه به‌پرداخت ملت' . ($err_msg !== '' ? (' (' . mb_substr($err_msg, 0, 120) . ')') : '. لطفاً دقایقی دیگر تلاش کنید.'),
+        array('status' => 502)
+      );
+    }
+  }
+
+  // Fallback: raw SOAP 1.1 envelope over wp_remote_post when ext-soap is unavailable
+  $param_xml = '';
+  foreach ($clean_params as $safe_key => $val) {
     $param_xml .= '<' . $safe_key . '>' . zabilo_behpardakht_xml_escape($val) . '</' . $safe_key . '>';
   }
 
@@ -2898,26 +3162,56 @@ function zabilo_behpardakht_soap_call($method, array $params) {
     . '</soapenv:Envelope>';
 
   $resp = wp_remote_post('https://bpm.shaparak.ir/pgwchannel/services/pgw', array(
-    'timeout'     => 15,
+    'timeout'     => 20,
     'sslverify'   => true,
     'headers'     => array(
-      'Content-Type' => 'text/xml; charset=utf-8',
-      'SOAPAction'   => '""',
+      'Content-Type'  => 'text/xml; charset=utf-8',
+      'Accept'        => 'text/xml',
+      'Cache-Control' => 'no-cache',
+      'SOAPAction'    => '""',
     ),
     'body'        => $envelope,
     'data_format' => 'body',
   ));
 
   if (is_wp_error($resp)) {
-    return new WP_Error('bp_network_error', 'عدم دسترسی به سرور درگاه به‌پرداخت ملت. لطفاً دقایقی دیگر تلاش کنید.', array('status' => 502));
+    $wp_err_msg = sanitize_text_field((string) $resp->get_error_message());
+    if (defined('WP_DEBUG') && WP_DEBUG) {
+      error_log('[Zabilo Behpardakht] HTTP ' . $method . ' error: ' . $wp_err_msg);
+    }
+    return new WP_Error(
+      'bp_network_error',
+      'عدم دسترسی به سرور درگاه به‌پرداخت ملت' . ($wp_err_msg !== '' ? (' (' . mb_substr($wp_err_msg, 0, 120) . ')') : '. لطفاً دقایقی دیگر تلاش کنید.'),
+      array('status' => 502)
+    );
   }
 
+  $status_code = (int) wp_remote_retrieve_response_code($resp);
   $raw_body = (string) wp_remote_retrieve_body($resp);
-  if (preg_match('/<return[^>]*>(.*?)<\/return>/s', $raw_body, $matches)) {
+  if (preg_match('/<(?:[A-Za-z0-9_]+:)?return[^>]*>(.*?)<\/(?:[A-Za-z0-9_]+:)?return>/si', $raw_body, $matches)) {
     return trim(html_entity_decode($matches[1], ENT_XML1 | ENT_QUOTES, 'UTF-8'));
   }
 
-  return new WP_Error('bp_parse_error', 'پاسخ دریافتی از درگاه به‌پرداخت ملت نامعتبر بود.', array('status' => 502));
+  if (preg_match('/<(?:[A-Za-z0-9_]+:)?faultstring[^>]*>(.*?)<\/(?:[A-Za-z0-9_]+:)?faultstring>/si', $raw_body, $fault_matches)) {
+    $fault = sanitize_text_field(html_entity_decode($fault_matches[1], ENT_XML1 | ENT_QUOTES, 'UTF-8'));
+    if (defined('WP_DEBUG') && WP_DEBUG) {
+      error_log('[Zabilo Behpardakht] SOAP fault ' . $method . ': ' . $fault);
+    }
+    return new WP_Error(
+      'bp_soap_fault',
+      'خطای درگاه به‌پرداخت ملت: ' . mb_substr($fault, 0, 140),
+      array('status' => 502)
+    );
+  }
+
+  if (defined('WP_DEBUG') && WP_DEBUG) {
+    error_log('[Zabilo Behpardakht] Unexpected HTTP ' . $status_code . ' for ' . $method);
+  }
+  return new WP_Error(
+    'bp_parse_error',
+    'پاسخ دریافتی از درگاه به‌پرداخت ملت نامعتبر بود' . ($status_code > 0 ? (' (کد HTTP ' . $status_code . ')') : '') . '.',
+    array('status' => 502)
+  );
 }
 
 function zabilo_behpardakht_create_transaction(WC_Order $order, $amount_toman, $raw_return_url = '') {
@@ -2959,15 +3253,19 @@ function zabilo_behpardakht_create_transaction(WC_Order $order, $amount_toman, $
   }
 
   $callback_url = zabilo_behpardakht_callback_url($order->get_id(), $nonce);
+  $terminal_digits = preg_replace('/\D+/', '', trim((string) ($s['behpardakht_terminal_id'] ?? '')));
+  if ($terminal_digits === '') {
+    return new WP_Error('bp_terminal_invalid', 'شماره ترمینال به‌پرداخت ملت معتبر نیست. لطفاً در تنظیمات افزونه فقط عدد وارد کنید.', array('status' => 422));
+  }
   $pay_res = zabilo_behpardakht_soap_call('bpPayRequest', array(
-    'terminalId'     => trim((string) ($s['behpardakht_terminal_id'] ?? '')),
+    'terminalId'     => $terminal_digits,
     'userName'       => trim((string) ($s['behpardakht_username'] ?? '')),
-    'userPassword'   => (string) ($s['behpardakht_password'] ?? ''),
+    'userPassword'   => trim((string) ($s['behpardakht_password'] ?? '')),
     'orderId'        => (string) $sale_order_id,
     'amount'         => (string) $amount_rial,
     'localDate'      => $local_date,
     'localTime'      => $local_time,
-    'additionalData' => 'Zabilo Order #' . $order->get_order_number(),
+    'additionalData' => 'Zabilo #' . $order->get_order_number(),
     'callBackUrl'    => $callback_url,
     'payerId'        => '0',
   ));
@@ -3092,9 +3390,9 @@ function zabilo_behpardakht_verify_order(
     }
 
     $common_params = array(
-      'terminalId'      => trim((string) ($s['behpardakht_terminal_id'] ?? '')),
+      'terminalId'      => preg_replace('/\D+/', '', trim((string) ($s['behpardakht_terminal_id'] ?? ''))),
       'userName'        => trim((string) ($s['behpardakht_username'] ?? '')),
-      'userPassword'    => (string) ($s['behpardakht_password'] ?? ''),
+      'userPassword'    => trim((string) ($s['behpardakht_password'] ?? '')),
       'orderId'         => $stored_sale_oid,
       'saleOrderId'     => $stored_sale_oid,
       'saleReferenceId' => $clean_sale_ref,
@@ -3371,6 +3669,7 @@ add_action('rest_api_init', function () {
           'slots'                   => $enriched_slots,
         ),
         'appUpdate'             => zabilo_build_app_update_payload($s),
+        'bundles'               => zabilo_get_active_bundles_for_app($s),
         'updatedAt'             => gmdate('c'),
       ));
     },
@@ -4301,6 +4600,21 @@ add_action('rest_api_init', function () {
           $order->update_meta_data('_zabilo_delivery_lat', $lat_str);
           $order->update_meta_data('_zabilo_delivery_lng', $lng_str);
           $order->update_meta_data('_zabilo_map_url', 'https://maps.google.com/?q=' . $lat_str . ',' . $lng_str);
+
+          $bundle_eval = zabilo_evaluate_order_bundle_discount($resolved_items, $s);
+          $bundle_discount = min((int) ($bundle_eval['discount'] ?? 0), max(0, (int) round($subtotal)));
+          if ($bundle_discount > 0) {
+            $bundle_fee = new WC_Order_Item_Fee();
+            $bundle_fee->set_name('تخفیف پکیج: ' . ($bundle_eval['title'] ?: 'پکیج اقتصادی'));
+            $bundle_fee->set_tax_status('none');
+            $bundle_fee->set_amount(-$bundle_discount);
+            $bundle_fee->set_total(-$bundle_discount);
+            $order->add_item($bundle_fee);
+            $order->update_meta_data('_zabilo_bundle_discount', (string) $bundle_discount);
+            if (!empty($bundle_eval['id'])) {
+              $order->update_meta_data('_zabilo_bundle_id', (string) $bundle_eval['id']);
+            }
+          }
 
           $order->calculate_totals();
 
@@ -6160,6 +6474,32 @@ function zabilo_render_admin_page() {
       );
     }
 
+    $clean_bundles = isset($current['bundles']) && is_array($current['bundles']) ? $current['bundles'] : array();
+    if (!empty($_POST['zabilo_bundles_form_present'])) {
+      $bundles_raw = isset($_POST['bundles']) && is_array($_POST['bundles']) ? wp_unslash($_POST['bundles']) : array();
+      $clean_bundles = array();
+      $seen_bundle_ids = array();
+      foreach (array_values($bundles_raw) as $idx => $bnd) {
+        if (!is_array($bnd)) {
+          continue;
+        }
+        $norm_bnd = zabilo_normalize_bundle_config($bnd, $idx);
+        if (!$norm_bnd) {
+          continue;
+        }
+        $base_id = $norm_bnd['id'];
+        $candidate_id = $base_id;
+        $suffix = 2;
+        while (isset($seen_bundle_ids[$candidate_id])) {
+          $candidate_id = $base_id . '-' . $suffix;
+          $suffix++;
+        }
+        $seen_bundle_ids[$candidate_id] = true;
+        $norm_bnd['id'] = $candidate_id;
+        $clean_bundles[] = $norm_bnd;
+      }
+    }
+
     $new_key = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['faraz_api_key'] ?? ''))));
     $new_ap_pin = preg_replace('/[\r\n\t\x00-\x1F\x7F]/', '', trim(wp_unslash((string) ($_POST['aqayepardakht_pin'] ?? ''))));
     $ap_title_raw = sanitize_text_field(wp_unslash((string) ($_POST['aqayepardakht_title'] ?? '')));
@@ -6209,6 +6549,7 @@ function zabilo_render_admin_page() {
       'app_apk_url'               => '',
       'banners'                   => !empty($clean_banners) ? $clean_banners : $current['banners'],
       'slots'                     => !empty($clean_slots) ? $clean_slots : $current['slots'],
+      'bundles'                   => $clean_bundles,
     );
     update_option(ZABILO_BRIDGE_OPTION, $updated);
     $saved_notice = 'تنظیمات اپلیکیشن زبیلو با موفقیت ذخیره شد و بلافاصله روی اپ موبایل اعمال می‌شود.';
@@ -6221,7 +6562,7 @@ function zabilo_render_admin_page() {
     ? wc_get_products(array('status' => 'publish', 'limit' => 80, 'orderby' => 'title', 'order' => 'ASC'))
     : array();
 
-  $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal', 'behpardakht');
+  $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal', 'behpardakht', 'bundles');
   $zabilo_tabs_meta = array(
     'otp'           => '۱. سامانه پیامک',
     'banners'       => '۲. بنرها و عمومی',
@@ -6230,6 +6571,7 @@ function zabilo_render_admin_page() {
     'aqayepardakht' => '۵. آقای پرداخت',
     'zarinpal'      => '۶. زرین‌پال',
     'behpardakht'   => '۷. به‌پرداخت ملت',
+    'bundles'       => '۸. پکیج‌های اقتصادی',
   );
   $zabilo_has_post_tab = isset($_POST['zabilo_active_tab']);
   $zabilo_active_tab = $zabilo_has_post_tab
@@ -6650,6 +6992,81 @@ function zabilo_render_admin_page() {
         </table>
       </div>
 
+      <div id="zabilo-panel-bundles" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="bundles" style="<?php echo $zabilo_active_tab === 'bundles' ? '' : 'display:none;'; ?>">
+        <h2>۸. مدیریت پکیج‌های اقتصادی آماده</h2>
+        <input type="hidden" name="zabilo_bundles_form_present" value="1" />
+        <p class="description" style="margin-bottom:12px;">
+          فقط پکیج‌های <strong>فعال</strong> این بخش در صفحه اصلی اپلیکیشن نمایش داده می‌شوند. اگر هیچ پکیج فعالی تعریف نکنید، بخش «پکیج‌های اقتصادی آماده» به‌صورت خودکار در اپلیکیشن مخفی می‌شود. تخفیف ترکیبی هنگام ثبت سفارش با <strong>قیمت واقعی محصولات در ووکامرس</strong> روی سرور محاسبه و اعمال می‌شود.
+        </p>
+        <div id="zabilo-bundles-wrap" data-ajax-nonce="<?php echo esc_attr(wp_create_nonce('zabilo_admin_bundle_search')); ?>">
+          <?php $saved_bundles = isset($s['bundles']) && is_array($s['bundles']) ? $s['bundles'] : array(); ?>
+          <?php if (empty($saved_bundles)): ?>
+            <p id="zabilo-bundles-empty" style="padding:12px;border:1px dashed #c3c4c7;border-radius:6px;background:#f9fafb;color:#646970;">
+              هنوز پکیج اقتصادی ثبت نشده است (بخش پکیج‌ها در اپلیکیشن مخفی است). برای ساخت اولین پکیج روی دکمه زیر کلیک کنید.
+            </p>
+          <?php endif; ?>
+          <?php foreach ($saved_bundles as $bi => $bnd): ?>
+            <?php
+              $bnd_id = (string) ($bnd['id'] ?? ('bundle-' . ($bi + 1)));
+              $bnd_items = isset($bnd['items']) && is_array($bnd['items']) ? $bnd['items'] : array();
+            ?>
+            <div class="zabilo-bundle-row" data-bundle-index="<?php echo (int) $bi; ?>" style="border:1px solid #dcdcde;padding:14px;border-radius:8px;margin-bottom:12px;background:#f9fafb;">
+              <input type="hidden" name="bundles[<?php echo (int) $bi; ?>][id]" value="<?php echo esc_attr($bnd_id); ?>" />
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <strong>پکیج شماره <?php echo (int) ($bi + 1); ?></strong>
+                  <label><input type="checkbox" name="bundles[<?php echo (int) $bi; ?>][enabled]" value="1" <?php checked(!empty($bnd['enabled'])); ?> /> فعال در اپلیکیشن</label>
+                </div>
+                <button type="button" class="button zabilo-remove-bundle">حذف پکیج</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <input type="text" name="bundles[<?php echo (int) $bi; ?>][title]" value="<?php echo esc_attr($bnd['title'] ?? ''); ?>" placeholder="عنوان پکیج (مثلاً سبد صبحانه)" style="flex:2;min-width:180px;" />
+                <input type="text" name="bundles[<?php echo (int) $bi; ?>][subtitle]" value="<?php echo esc_attr($bnd['subtitle'] ?? ''); ?>" placeholder="توضیح کوتاه پکیج" style="flex:2;min-width:200px;" />
+                <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">درصد تخفیف:
+                  <input type="number" dir="ltr" min="0" max="50" name="bundles[<?php echo (int) $bi; ?>][discountPercent]" value="<?php echo esc_attr((int) ($bnd['discountPercent'] ?? 0)); ?>" style="width:70px;" /> ٪
+                </label>
+              </div>
+              <div class="zabilo-bundle-items" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                <?php foreach (array_values($bnd_items) as $ii => $b_item): ?>
+                  <?php
+                    $b_pid = absint($b_item['wpProductId'] ?? ($b_item['productId'] ?? 0));
+                    $b_qty = min(20, max(1, (int) ($b_item['quantity'] ?? 1)));
+                    $wc_prod = ($b_pid > 0 && function_exists('wc_get_product')) ? wc_get_product($b_pid) : null;
+                    $b_name = $wc_prod ? $wc_prod->get_name() : ('محصول یافت نشد (#' . $b_pid . ')');
+                    $b_price = $wc_prod ? (int) round((float) $wc_prod->get_price()) : 0;
+                    $b_stock_ok = $wc_prod && $wc_prod->get_status() === 'publish' && $wc_prod->is_in_stock() && $b_price > 0;
+                  ?>
+                  <div class="zabilo-bundle-item-row" data-pid="<?php echo (int) $b_pid; ?>" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#fff;border:1px solid <?php echo $b_stock_ok ? '#dcdcde' : '#f0b849'; ?>;border-radius:6px;">
+                    <input type="hidden" name="bundles[<?php echo (int) $bi; ?>][items][<?php echo (int) $ii; ?>][productId]" value="<?php echo (int) $b_pid; ?>" />
+                    <input type="hidden" name="bundles[<?php echo (int) $bi; ?>][items][<?php echo (int) $ii; ?>][wpProductId]" value="<?php echo (int) $b_pid; ?>" />
+                    <span>
+                      <strong><?php echo esc_html($b_name); ?></strong>
+                      <code dir="ltr">#<?php echo (int) $b_pid; ?></code>
+                      <?php if ($b_price > 0): ?>
+                        — <?php echo esc_html(number_format($b_price)); ?> تومان
+                      <?php endif; ?>
+                      <?php if (!$b_stock_ok): ?>
+                        <span style="color:#b32d2e;font-weight:600;">(ناموجود یا غیرفعال — پکیج تا زمان موجود شدن مخفی است)</span>
+                      <?php endif; ?>
+                    </span>
+                    <span style="display:inline-flex;align-items:center;gap:6px;">
+                      <label>تعداد: <input type="number" dir="ltr" min="1" max="20" name="bundles[<?php echo (int) $bi; ?>][items][<?php echo (int) $ii; ?>][quantity]" value="<?php echo (int) $b_qty; ?>" style="width:60px;" /></label>
+                      <button type="button" class="button button-small zabilo-remove-bundle-item">حذف</button>
+                    </span>
+                  </div>
+                <?php endforeach; ?>
+              </div>
+              <div class="zabilo-bundle-search-box" style="position:relative;max-width:460px;">
+                <input type="text" class="regular-text zabilo-bundle-product-search" placeholder="جستجو و افزودن محصول (نام یا شناسه ووکامرس)..." style="width:100%;" autocomplete="off" />
+                <div class="zabilo-bundle-search-results" style="display:none;position:relative;margin-top:4px;background:#fff;border:1px solid #c3c4c7;border-radius:6px;max-height:220px;overflow-y:auto;z-index:10;"></div>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </div>
+        <button type="button" id="zabilo-add-bundle" class="button">+ افزودن پکیج اقتصادی جدید</button>
+        <p class="description" style="margin-top:8px;">توجه: حداکثر تخفیف قابل ثبت برای هر پکیج ۵۰٪ است. اگر حتی یکی از محصولات داخل یک پکیج ناموجود یا حذف شود، آن پکیج به‌طور خودکار در اپ نمایش داده نمی‌شود تا سفارش ناقص ثبت نشود.</p>
+      </div>
+
       <p style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 0 0;">
         <button type="submit" name="zabilo_save_btn" class="button button-primary button-large">ذخیره تنظیمات اپلیکیشن زبیلو</button>
         <span class="description">تغییرات همه تب‌ها به‌صورت یکجا ذخیره می‌شود.</span>
@@ -6782,6 +7199,148 @@ function zabilo_render_admin_page() {
 
       $(document).on('click', '.zabilo-remove-slot', function(){
         $(this).closest('.zabilo-slot-row').remove();
+      });
+
+      function zabiloEscHtml(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      var zabiloNextBundleIdx = (function(){
+        var maxIdx = -1;
+        $('#zabilo-bundles-wrap .zabilo-bundle-row').each(function(){
+          var n = parseInt($(this).attr('data-bundle-index'), 10);
+          if (!isNaN(n) && n > maxIdx) maxIdx = n;
+        });
+        return maxIdx + 1;
+      })();
+
+      $('#zabilo-add-bundle').on('click', function(){
+        $('#zabilo-bundles-empty').hide();
+        var idx = zabiloNextBundleIdx++;
+        var bundleId = 'bundle-' + Date.now();
+        var html = '<div class="zabilo-bundle-row" data-bundle-index="' + idx + '" style="border:1px solid #dcdcde;padding:14px;border-radius:8px;margin-bottom:12px;background:#f9fafb;">' +
+          '<input type="hidden" name="bundles[' + idx + '][id]" value="' + zabiloEscHtml(bundleId) + '" />' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">' +
+            '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
+              '<strong>پکیج جدید ' + (idx + 1) + '</strong>' +
+              '<label><input type="checkbox" name="bundles[' + idx + '][enabled]" value="1" checked /> فعال در اپلیکیشن</label>' +
+            '</div>' +
+            '<button type="button" class="button zabilo-remove-bundle">حذف پکیج</button>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">' +
+            '<input type="text" name="bundles[' + idx + '][title]" value="" placeholder="عنوان پکیج (مثلاً سبد صبحانه)" style="flex:2;min-width:180px;" />' +
+            '<input type="text" name="bundles[' + idx + '][subtitle]" value="" placeholder="توضیح کوتاه پکیج" style="flex:2;min-width:200px;" />' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">درصد تخفیف: ' +
+              '<input type="number" dir="ltr" min="0" max="50" name="bundles[' + idx + '][discountPercent]" value="5" style="width:70px;" /> ٪' +
+            '</label>' +
+          '</div>' +
+          '<div class="zabilo-bundle-items" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;"></div>' +
+          '<div class="zabilo-bundle-search-box" style="position:relative;max-width:460px;">' +
+            '<input type="text" class="regular-text zabilo-bundle-product-search" placeholder="جستجو و افزودن محصول (نام یا شناسه ووکامرس)..." style="width:100%;" autocomplete="off" />' +
+            '<div class="zabilo-bundle-search-results" style="display:none;position:relative;margin-top:4px;background:#fff;border:1px solid #c3c4c7;border-radius:6px;max-height:220px;overflow-y:auto;z-index:10;"></div>' +
+          '</div>' +
+        '</div>';
+        $('#zabilo-bundles-wrap').append(html);
+      });
+
+      $(document).on('click', '.zabilo-remove-bundle', function(){
+        $(this).closest('.zabilo-bundle-row').remove();
+        if ($('#zabilo-bundles-wrap .zabilo-bundle-row').length === 0) {
+          $('#zabilo-bundles-empty').show();
+        }
+      });
+
+      $(document).on('click', '.zabilo-remove-bundle-item', function(){
+        $(this).closest('.zabilo-bundle-item-row').remove();
+      });
+
+      var zabiloSearchTimers = {};
+      $(document).on('input focus', '.zabilo-bundle-product-search', function(){
+        var $input = $(this);
+        var $row = $input.closest('.zabilo-bundle-row');
+        var bIdx = String($row.attr('data-bundle-index') || '0');
+        var $results = $input.siblings('.zabilo-bundle-search-results');
+        var q = String($input.val() || '').trim();
+        var nonce = String($('#zabilo-bundles-wrap').attr('data-ajax-nonce') || '');
+
+        if (zabiloSearchTimers[bIdx]) {
+          clearTimeout(zabiloSearchTimers[bIdx]);
+        }
+        zabiloSearchTimers[bIdx] = setTimeout(function(){
+          $results.show().html('<div style="padding:8px 10px;color:#646970;">در حال جستجو...</div>');
+          $.get(ajaxurl, {
+            action: 'zabilo_search_wc_products',
+            nonce: nonce,
+            q: q
+          }).done(function(resp){
+            var list = (resp && resp.success && resp.data && Array.isArray(resp.data.products)) ? resp.data.products : [];
+            if (list.length === 0) {
+              $results.html('<div style="padding:8px 10px;color:#646970;">محصولی پیدا نشد.</div>');
+              return;
+            }
+            var out = '';
+            for (var i = 0; i < list.length; i++) {
+              var p = list[i];
+              out += '<button type="button" class="zabilo-pick-bundle-product" ' +
+                'data-pid="' + parseInt(p.id, 10) + '" ' +
+                'data-pname="' + zabiloEscHtml(p.name) + '" ' +
+                'data-pprice="' + zabiloEscHtml(p.priceFormatted) + '" ' +
+                'data-pstock="' + (p.inStock ? '1' : '0') + '" ' +
+                'style="display:flex;justify-content:space-between;align-items:center;width:100%;text-align:right;padding:8px 10px;border:0;border-bottom:1px solid #f0f0f1;background:#fff;cursor:pointer;">' +
+                '<span><strong>' + zabiloEscHtml(p.name) + '</strong> <code dir="ltr">#' + parseInt(p.id, 10) + '</code>' +
+                (p.inStock ? '' : ' <span style="color:#b32d2e;">(ناموجود)</span>') +
+                '</span>' +
+                '<span style="color:#0F7B33;white-space:nowrap;margin-right:8px;">' + zabiloEscHtml(p.priceFormatted) + '</span>' +
+              '</button>';
+            }
+            $results.html(out);
+          }).fail(function(){
+            $results.html('<div style="padding:8px 10px;color:#b32d2e;">خطا در دریافت لیست محصولات.</div>');
+          });
+        }, 250);
+      });
+
+      $(document).on('click', '.zabilo-pick-bundle-product', function(){
+        var $btn = $(this);
+        var $row = $btn.closest('.zabilo-bundle-row');
+        var bIdx = String($row.attr('data-bundle-index') || '0');
+        var pid = parseInt($btn.attr('data-pid'), 10);
+        var pname = String($btn.attr('data-pname') || '');
+        var pprice = String($btn.attr('data-pprice') || '');
+        var inStock = $btn.attr('data-pstock') === '1';
+        var $itemsWrap = $row.find('.zabilo-bundle-items');
+        var $existing = $itemsWrap.find('.zabilo-bundle-item-row[data-pid="' + pid + '"]');
+        if ($existing.length > 0) {
+          var $qtyInput = $existing.find('input[type="number"]');
+          var cur = parseInt($qtyInput.val(), 10) || 1;
+          $qtyInput.val(Math.min(20, cur + 1));
+        } else {
+          var itemIdx = Date.now() + Math.floor(Math.random() * 100);
+          var itemHtml = '<div class="zabilo-bundle-item-row" data-pid="' + pid + '" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#fff;border:1px solid ' + (inStock ? '#dcdcde' : '#f0b849') + ';border-radius:6px;">' +
+            '<input type="hidden" name="bundles[' + bIdx + '][items][' + itemIdx + '][productId]" value="' + pid + '" />' +
+            '<input type="hidden" name="bundles[' + bIdx + '][items][' + itemIdx + '][wpProductId]" value="' + pid + '" />' +
+            '<span><strong>' + zabiloEscHtml(pname) + '</strong> <code dir="ltr">#' + pid + '</code> — ' + zabiloEscHtml(pprice) +
+            (inStock ? '' : ' <span style="color:#b32d2e;font-weight:600;">(ناموجود)</span>') + '</span>' +
+            '<span style="display:inline-flex;align-items:center;gap:6px;">' +
+              '<label>تعداد: <input type="number" dir="ltr" min="1" max="20" name="bundles[' + bIdx + '][items][' + itemIdx + '][quantity]" value="1" style="width:60px;" /></label>' +
+              '<button type="button" class="button button-small zabilo-remove-bundle-item">حذف</button>' +
+            '</span>' +
+          '</div>';
+          $itemsWrap.append(itemHtml);
+        }
+        $btn.closest('.zabilo-bundle-search-results').hide().empty();
+        $row.find('.zabilo-bundle-product-search').val('');
+      });
+
+      $(document).on('click', function(e){
+        if (!$(e.target).closest('.zabilo-bundle-search-box').length) {
+          $('.zabilo-bundle-search-results').hide();
+        }
       });
     });
   </script>

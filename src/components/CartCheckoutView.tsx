@@ -112,6 +112,86 @@ interface CartCheckoutViewProps {
   onGoToOrders: () => void;
 }
 
+function getGatewayShortName(id: OnlineGatewayProvider): string {
+  switch (id) {
+    case 'zarinpal':
+      return 'زرین‌پال';
+    case 'behpardakht':
+      return 'به‌پرداخت ملت';
+    case 'aqayepardakht':
+    default:
+      return 'آقای پرداخت';
+  }
+}
+
+const PaymentGatewayLogo: React.FC<{ id: OnlineGatewayProvider }> = ({ id }) => {
+  if (id === 'zarinpal') {
+    return (
+      <svg
+        viewBox="0 0 40 40"
+        className="w-9 h-9 shrink-0"
+        aria-hidden="true"
+        role="img"
+      >
+        <rect width="40" height="40" rx="11" fill="#FFD60A" />
+        <path
+          d="M11 11.5h15.5l-3.8 5.2H11v-5.2Z"
+          fill="#0F172A"
+        />
+        <path
+          d="M27.8 11.5 19.6 28.5H12l8.3-17h7.5Z"
+          fill="#0F172A"
+        />
+        <path
+          d="M29 23.3H21.7l-2.6 5.2H29v-5.2Z"
+          fill="#0F172A"
+        />
+      </svg>
+    );
+  }
+  if (id === 'behpardakht') {
+    return (
+      <svg
+        viewBox="0 0 40 40"
+        className="w-9 h-9 shrink-0"
+        aria-hidden="true"
+        role="img"
+      >
+        <rect width="40" height="40" rx="11" fill="#D81736" />
+        <path
+          d="M20 7.5c6.9 0 12.5 5.6 12.5 12.5S26.9 32.5 20 32.5 7.5 26.9 7.5 20 13.1 7.5 20 7.5Z"
+          fill="#FFFFFF"
+          fillOpacity="0.16"
+        />
+        <path
+          d="M12.2 26.2c2.1-6.5 4.4-12.1 7.8-16.2 3.4 4.1 5.7 9.7 7.8 16.2-2.6-1.9-5.1-3-7.8-3s-5.2 1.1-7.8 3Z"
+          fill="#FFFFFF"
+        />
+        <circle cx="20" cy="19.6" r="3.6" fill="#FDBD51" />
+        <path
+          d="M14.5 27.6c1.7-1.1 3.6-1.7 5.5-1.7s3.8.6 5.5 1.7c-1.5 1.7-3.4 2.7-5.5 2.7s-4-1-5.5-2.7Z"
+          fill="#FDBD51"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 40 40"
+      className="w-9 h-9 shrink-0"
+      aria-hidden="true"
+      role="img"
+    >
+      <rect width="40" height="40" rx="11" fill="#4B3484" />
+      <path
+        d="M20 8.8 10.6 26.8h5.3l4.1-8.2 4.1 8.2h5.3L20 8.8Z"
+        fill="#FFFFFF"
+      />
+      <circle cx="20" cy="28.3" r="2.7" fill="#C4B5FD" />
+    </svg>
+  );
+};
+
 export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   items,
   products = [],
@@ -642,6 +722,12 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
           autoLaunchedTransIdRef.current = data.payment.transid;
           launchGatewayRedirect(data.payment.paymentUrl);
         }
+      } else if (submittedMethod === 'online' && !walletSplit.coveredByWalletFull) {
+        setPaymentStatusMsg(
+          data.order.syncError ||
+            'سفارش ثبت شد اما لینک انتقال به درگاه پرداخت دریافت نشد. لطفاً از بخش سفارش‌ها مجدداً تلاش کنید.'
+        );
+        setStep('confirmed');
       } else {
         setStep('confirmed');
       }
@@ -657,7 +743,14 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     setIsRetryingPayment(true);
     setPaymentStatusMsg('');
     try {
-      const res = await retryAqayepardakhtPayment(createdOrder.wpOrderId);
+      const res = await retryAqayepardakhtPayment(
+        createdOrder.wpOrderId,
+        paymentSession?.provider === 'zarinpal' ||
+          paymentSession?.provider === 'behpardakht' ||
+          paymentSession?.provider === 'aqayepardakht'
+          ? paymentSession.provider
+          : activeGatewayOption?.id
+      );
       if (!res.ok || !res.payment?.paymentUrl) {
         setPaymentStatusMsg(res.message || 'ایجاد لینک پرداخت جدید با خطا مواجه شد.');
         return;
@@ -2327,65 +2420,69 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                       روش پرداخت مبلغ باقی‌مانده ({formatToman(walletSplit.remainingPayable)}):
                     </p>
                   )}
-                  {availableGateways.map((gw) => {
-                    const isDisabled = Boolean(remoteConfig.pluginDetected && remotePayment && !gw.enabled);
-                    const selected = !isDisabled && paymentMethod === 'online' && activeGatewayOption?.id === gw.id;
-                    const displayTitle =
-                      walletSplit.walletUsed > 0 ? `${gw.title} (مابقی مبلغ)` : gw.title;
-                    const subtitle = isDisabled
-                      ? 'این درگاه در پیشخوان وردپرس غیرفعال است'
-                      : walletSplit.walletUsed > 0
-                        ? `پرداخت آنلاین مبلغ ${formatToman(walletSplit.remainingPayable)} با کارت بانکی شتاب`
-                        : gw.id === 'zarinpal'
-                          ? 'پرداخت سریع و امن با کلیه کارت‌های شتاب از طریق زرین‌پال'
-                          : gw.id === 'behpardakht'
-                            ? 'پرداخت مستقیم بانکی با کلیه کارت‌های عضو شتاب از طریق به‌پرداخت ملت'
-                            : 'پرداخت امن اینترنتی با کلیه کارت‌های عضو شتاب';
-                    return (
-                      <button
-                        key={gw.id}
-                        type="button"
-                        data-testid={`payment-gateway-${gw.id}`}
-                        disabled={isDisabled}
-                        onClick={() => {
-                          if (isDisabled) return;
-                          setPaymentMethod('online');
-                          setSelectedGateway(gw.id);
-                        }}
-                        className={`w-full text-right rounded-2xl border p-3 flex items-center justify-between gap-3 transition ${
-                          isDisabled
-                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
-                            : selected
-                              ? 'border-[#0F7B33] bg-[#F5FBF6]'
-                              : 'border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <CreditCard className="w-5 h-5 text-[#0F7B33] shrink-0" />
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <p className="text-xs font-bold text-slate-900">{displayTitle}</p>
-                              {gw.sandbox && !isDisabled && (
-                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                  آزمایشی
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-500">{subtitle}</p>
-                          </div>
-                        </div>
-                        <span
-                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                            selected ? 'border-[#0F7B33]' : 'border-slate-300'
+                  <div
+                    className={`grid gap-2 ${
+                      availableGateways.length >= 3
+                        ? 'grid-cols-3'
+                        : availableGateways.length === 2
+                          ? 'grid-cols-2'
+                          : 'grid-cols-1'
+                    }`}
+                  >
+                    {availableGateways.map((gw) => {
+                      const isDisabled = Boolean(
+                        remoteConfig.pluginDetected && remotePayment && !gw.enabled
+                      );
+                      const selected =
+                        !isDisabled &&
+                        paymentMethod === 'online' &&
+                        activeGatewayOption?.id === gw.id;
+                      const shortName = getGatewayShortName(gw.id);
+                      const accessibleTitle = isDisabled
+                        ? `${gw.title} (غیرفعال)`
+                        : gw.sandbox
+                          ? `${gw.title} (آزمایشی)`
+                          : gw.title;
+                      return (
+                        <button
+                          key={gw.id}
+                          type="button"
+                          data-testid={`payment-gateway-${gw.id}`}
+                          disabled={isDisabled}
+                          aria-pressed={selected}
+                          aria-label={accessibleTitle}
+                          title={accessibleTitle}
+                          onClick={() => {
+                            if (isDisabled) return;
+                            setPaymentMethod('online');
+                            setSelectedGateway(gw.id);
+                          }}
+                          className={`relative rounded-2xl border px-2 py-2.5 min-h-[78px] flex flex-col items-center justify-center gap-1.5 transition touch-manipulation ${
+                            isDisabled
+                              ? 'border-slate-200 bg-slate-50 opacity-45 cursor-not-allowed'
+                              : selected
+                                ? 'border-[#0F7B33] bg-[#F3FAF5] ring-1 ring-[#0F7B33]/20'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
                           }`}
                         >
                           {selected && (
-                            <span className="w-2.5 h-2.5 rounded-full bg-[#0F7B33]" />
+                            <span className="absolute top-1.5 left-1.5 w-4 h-4 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
+                              <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                            </span>
                           )}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          {gw.sandbox && !isDisabled && (
+                            <span className="absolute top-1.5 right-1.5 px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[8px] font-bold leading-none">
+                              تست
+                            </span>
+                          )}
+                          <PaymentGatewayLogo id={gw.id} />
+                          <span className="text-[11px] font-bold text-slate-900 leading-tight text-center whitespace-nowrap">
+                            {shortName}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
