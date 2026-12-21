@@ -787,7 +787,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onTouchMove={handleBannerTouchMove}
         onTouchEnd={handleBannerTouchEnd}
         onTouchCancel={handleBannerTouchEnd}
-        className="relative rounded-3xl overflow-hidden min-h-[188px] sm:min-h-[216px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
+        className="relative rounded-2xl sm:rounded-3xl overflow-hidden min-h-[132px] sm:min-h-[156px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
       >
         <div
           className={`flex w-full ${
@@ -807,7 +807,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             return (
               <div
                 key={slideKey}
-                className="relative w-full shrink-0 min-h-[188px] sm:min-h-[216px]"
+                className="relative w-full shrink-0 min-h-[132px] sm:min-h-[156px]"
               >
                 <img
                   src={imgSrc}
@@ -821,16 +821,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 />
                 <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
 
-                <div className="relative z-10 p-5 sm:p-7 flex flex-col justify-between min-h-[188px] sm:min-h-[216px] gap-4">
-                  <div className="max-w-md space-y-2">
-                    <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
+                <div className="relative z-10 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between min-h-[132px] sm:min-h-[156px] gap-2.5">
+                  <div className="max-w-md space-y-0.5 sm:space-y-1">
+                    <h2 className="text-base sm:text-xl font-extrabold text-white leading-snug line-clamp-1">
                       {slide.title}
                     </h2>
-                    <p className="text-lg sm:text-xl font-black text-[#86EFAC]">
+                    <p className="text-sm sm:text-lg font-black text-[#86EFAC] leading-snug line-clamp-1">
                       {slide.highlight}
                     </p>
                     {slide.subtitle && (
-                      <p className="text-xs sm:text-sm text-white/90 leading-5">
+                      <p className="text-[11px] sm:text-xs text-white/90 leading-4 line-clamp-1">
                         {slide.subtitle}
                       </p>
                     )}
@@ -845,10 +845,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         onClick={(e) => {
                           if (didSwipeRef.current) e.preventDefault();
                         }}
-                        className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-4 h-4" />
+                        <ArrowLeft className="w-3.5 h-3.5" />
                       </a>
                     ) : (
                       <button
@@ -863,10 +863,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             onOpenSearch('');
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs sm:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-4 h-4" />
+                        <ArrowLeft className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
@@ -877,7 +877,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {activeBanners.length > 1 && (
-          <div className="absolute bottom-6 left-5 sm:left-7 z-20 flex items-center gap-1.5">
+          <div className="absolute bottom-4 left-4 sm:left-6 z-20 flex items-center gap-1.5">
             {activeBanners.map((s, idx) => (
               <button
                 key={s.id || idx}
