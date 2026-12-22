@@ -1582,6 +1582,9 @@ export function mergeCatalogProducts(
 }
 
 export function isValidWooCategory(wc: WooCategoryRaw): boolean {
+  if (typeof wc.count === 'number' && wc.count <= 0) {
+    return false;
+  }
   let decodedSlug = (wc.slug || '').toLowerCase();
   try {
     decodedSlug = decodeURIComponent(decodedSlug);

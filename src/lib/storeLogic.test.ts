@@ -43,6 +43,7 @@ import {
   inferCategoryVisualKey,
   isValidCoordinatePair,
   isValidIranPhone,
+  isValidWooCategory,
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
@@ -3082,4 +3083,48 @@ test('41. Mobile catalog loads progressively with retries/compact JSON and splas
   assert.ok(androidScript.includes('<item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>'));
   assert.ok(androidScript.includes('class ZabiloNativeUiBridge'));
 });
+
+test('42. Empty WooCommerce categories (count <= 0) are excluded from API, HomeView, and CategoriesView', () => {
+  assert.equal(isValidWooCategory({ id: 1, name: 'خالی', slug: 'empty', count: 0 }), false);
+  assert.equal(isValidWooCategory({ id: 2, name: 'لبنیات', slug: 'dairy', count: 12 }), true);
+  assert.equal(isValidWooCategory({ id: 3, name: 'نان', slug: 'bread' }), true);
+  assert.equal(isValidWooCategory({ id: 4, name: 'دسته‌بندی نشده', slug: 'uncategorized', count: 5 }), false);
+
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  const catsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CategoriesView.tsx'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  assert.ok(homeSrc.includes('visibleCategories.map((cat)'));
+  assert.ok(catsSrc.includes('nonEmptyCategories'));
+  assert.ok(mainPhp.includes("'hide_empty' => true,"));
+  assert.equal(mainPhp.includes("'hide_empty' => false,"), false);
+});
+
+test('43. Remote config (banners, bundles, slots) caches locally, retries with longer timeout, refuses fallback overwrite, and gets a head start on cold start', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+
+  // Local cache persistence for real plugin responses
+  assert.ok(apiSrc.includes("remoteConfig: 'zabilo_remote_config_v1'"));
+  assert.ok(apiSrc.includes('export function readCachedRemoteConfig()'));
+  assert.ok(apiSrc.includes('function persistCachedRemoteConfig(cfg: ZabiloRemoteConfig)'));
+  assert.ok(apiSrc.includes("if (typeof window === 'undefined' || !cfg.pluginDetected) return;"));
+
+  // Longer timeout + retries + cached fallback in getRemoteConfig
+  assert.ok(apiSrc.includes("'/api/store/remote-config'"));
+  assert.ok(apiSrc.includes('{ timeoutMs: 18000, retries: 1, retryDelayMs: 700 }'));
+  assert.ok(apiSrc.includes('{ timeoutMs: 18000, retries: 2, retryDelayMs: 900 }'));
+  assert.ok(apiSrc.includes('return readCachedRemoteConfig() || SEED_REMOTE_CONFIG;'));
+
+  // App hydrates from cache, never clobbers live config with fallback, and staggers catalogTask behind configTask
+  assert.ok(appSrc.includes('() => readCachedRemoteConfig() || SEED_REMOTE_CONFIG'));
+  assert.ok(appSrc.includes('loadedRemoteConfig.pluginDetected || !prev.pluginDetected'));
+  assert.ok(appSrc.includes('await Promise.race(['));
+  assert.ok(appSrc.includes('configTask,'));
+  assert.ok(appSrc.includes('window.setTimeout(resolve, 4500)'));
+});
+
 

@@ -45,9 +45,12 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
       onOpenSearch(spokenText);
     });
 
+  const nonEmptyCategories = categories.filter((c) =>
+    typeof c.productCount === 'number' ? c.productCount > 0 : true
+  );
   const filtered = query.trim()
-    ? categories.filter((c) => c.name.includes(query.trim()))
-    : categories;
+    ? nonEmptyCategories.filter((c) => c.name.includes(query.trim()))
+    : nonEmptyCategories;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

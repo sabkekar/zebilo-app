@@ -124,6 +124,7 @@ const STORAGE_KEYS = {
   pushDeviceId: 'zabilo_push_device_id_v1',
   pushToken: 'zabilo_push_token_v1',
   pushConsent: 'zabilo_push_consent_v1',
+  remoteConfig: 'zabilo_remote_config_v1',
   reviewsPrefix: 'zabilo_product_reviews_v1_',
 };
 
@@ -453,57 +454,83 @@ export async function getWpPluginSnippet(): Promise<string> {
   return WP_PLUGIN_SNIPPET;
 }
 
+function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloRemoteConfig {
+  return {
+    ...SEED_REMOTE_CONFIG,
+    ...raw,
+    pluginDetected: Boolean(raw.pluginDetected ?? true),
+    banners:
+      Array.isArray(raw.banners) && raw.banners.length > 0
+        ? raw.banners
+        : SEED_REMOTE_CONFIG.banners,
+    delivery: {
+      ...SEED_REMOTE_CONFIG.delivery,
+      ...(raw.delivery || {}),
+      slots:
+        Array.isArray(raw.delivery?.slots) && raw.delivery.slots.length > 0
+          ? raw.delivery.slots
+          : SEED_REMOTE_CONFIG.delivery.slots,
+    },
+    bundles: normalizePromoBundles(raw.bundles),
+    cashback:
+      raw.cashback && typeof raw.cashback === 'object'
+        ? {
+            ...SEED_REMOTE_CONFIG.cashback!,
+            ...raw.cashback,
+          }
+        : SEED_REMOTE_CONFIG.cashback,
+  };
+}
+
+export function readCachedRemoteConfig(): ZabiloRemoteConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.remoteConfig);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ZabiloRemoteConfig> | null;
+    if (!parsed || typeof parsed !== 'object' || !parsed.pluginDetected) {
+      return null;
+    }
+    return normalizeRemoteConfigPayload(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function persistCachedRemoteConfig(cfg: ZabiloRemoteConfig): void {
+  if (typeof window === 'undefined' || !cfg.pluginDetected) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.remoteConfig, JSON.stringify(cfg));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 export async function getRemoteConfig(): Promise<ZabiloRemoteConfig> {
   if (await hasBackendServer()) {
-    try {
-      const res = await fetch('/api/store/remote-config');
-      if (res.ok) {
-        return (await res.json()) as ZabiloRemoteConfig;
-      }
-    } catch {
-      return SEED_REMOTE_CONFIG;
+    const res = await fetchJsonWithRetry<Partial<ZabiloRemoteConfig>>(
+      '/api/store/remote-config',
+      { timeoutMs: 18000, retries: 1, retryDelayMs: 700 }
+    );
+    if (res.ok && res.data) {
+      const normalized = normalizeRemoteConfigPayload(res.data);
+      persistCachedRemoteConfig(normalized);
+      return normalized;
     }
+    return readCachedRemoteConfig() || SEED_REMOTE_CONFIG;
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 7000);
-    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/config`, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    globalThis.clearTimeout(timeoutId);
-    if (!res.ok) return SEED_REMOTE_CONFIG;
-
-    const raw = (await res.json()) as Partial<ZabiloRemoteConfig>;
-    return {
-      ...SEED_REMOTE_CONFIG,
-      ...raw,
-      pluginDetected: Boolean(raw.pluginDetected ?? true),
-      banners:
-        Array.isArray(raw.banners) && raw.banners.length > 0
-          ? raw.banners
-          : SEED_REMOTE_CONFIG.banners,
-      delivery: {
-        ...SEED_REMOTE_CONFIG.delivery,
-        ...(raw.delivery || {}),
-        slots:
-          Array.isArray(raw.delivery?.slots) && raw.delivery.slots.length > 0
-            ? raw.delivery.slots
-            : SEED_REMOTE_CONFIG.delivery.slots,
-      },
-      bundles: normalizePromoBundles(raw.bundles),
-      cashback:
-        raw.cashback && typeof raw.cashback === 'object'
-          ? {
-              ...SEED_REMOTE_CONFIG.cashback!,
-              ...raw.cashback,
-            }
-          : SEED_REMOTE_CONFIG.cashback,
-    };
-  } catch {
-    return SEED_REMOTE_CONFIG;
+  const res = await fetchJsonWithRetry<Partial<ZabiloRemoteConfig>>(
+    `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/config`,
+    { timeoutMs: 18000, retries: 2, retryDelayMs: 900 }
+  );
+  if (res.ok && res.data) {
+    const normalized = normalizeRemoteConfigPayload(res.data);
+    persistCachedRemoteConfig(normalized);
+    return normalized;
   }
+
+  return readCachedRemoteConfig() || SEED_REMOTE_CONFIG;
 }
 
 export async function getAppVersionConfig(): Promise<ZabiloRemoteConfig['appUpdate']> {

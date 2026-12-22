@@ -3895,7 +3895,7 @@ add_action('rest_api_init', function () {
 
       $terms = get_terms(array(
         'taxonomy'   => 'product_cat',
-        'hide_empty' => false,
+        'hide_empty' => true,
         'number'     => 0,
       ));
       $categories = array();

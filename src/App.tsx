@@ -114,6 +114,7 @@ import {
   isNativeCapacitorRuntime,
   logoutSession,
   markPushNotificationReadLocal,
+  readCachedRemoteConfig,
   readCachedStoreCatalog,
   retryAqayepardakhtPayment,
   saveCustomerAddresses,
@@ -229,8 +230,9 @@ export default function App() {
   const [categories, setCategories] = useState<AppCategory[]>(
     () => initialCachedCatalog?.categories ?? []
   );
-  const [remoteConfig, setRemoteConfig] =
-    useState<ZabiloRemoteConfig>(SEED_REMOTE_CONFIG);
+  const [remoteConfig, setRemoteConfig] = useState<ZabiloRemoteConfig>(
+    () => readCachedRemoteConfig() || SEED_REMOTE_CONFIG
+  );
   const [catalogSource, setCatalogSource] = useState<
     'wordpress' | 'unconfigured' | 'error'
   >(() => (initialCachedCatalog ? 'wordpress' : 'unconfigured'));
@@ -443,7 +445,11 @@ export default function App() {
       try {
         const loadedRemoteConfig = await getRemoteConfig();
         if (loadedRemoteConfig) {
-          setRemoteConfig(loadedRemoteConfig);
+          setRemoteConfig((prev) =>
+            loadedRemoteConfig.pluginDetected || !prev.pluginDetected
+              ? loadedRemoteConfig
+              : prev
+          );
           const checked = await checkForAppUpdate(loadedRemoteConfig.appUpdate);
           setUpdateEvaluation(checked.evaluation);
           setIsNativeAndroidUpdate(checked.isNativeAndroid);
@@ -465,6 +471,14 @@ export default function App() {
 
     const catalogTask = (async () => {
       try {
+        // Give the lightweight 6.7KB /config (banners, bundles, slots) a brief head start
+        // so the shared WordPress host isn't starved by the heavy full catalog query on cold start.
+        if (!forceSync) {
+          await Promise.race([
+            configTask,
+            new Promise((resolve) => window.setTimeout(resolve, 4500)),
+          ]);
+        }
         const catData = await getStoreCatalog(forceSync, {
           onPartial: (partial) => {
             if (Array.isArray(partial.categories) && partial.categories.length > 0) {

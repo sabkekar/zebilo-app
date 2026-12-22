@@ -151,6 +151,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const firstName = userName.split(' ')[0] || 'کاربر';
 
+  const visibleCategories = useMemo(
+    () =>
+      categories.filter((c) =>
+        typeof c.productCount === 'number' ? c.productCount > 0 : true
+      ),
+    [categories]
+  );
+
   const activeCategoryObj =
     activeCategory === 'all'
       ? undefined
@@ -737,7 +745,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
           </button>
 
-          {categories.map((cat) => {
+          {visibleCategories.map((cat) => {
             const isActive = activeCategory === cat.id;
             return (
               <button
