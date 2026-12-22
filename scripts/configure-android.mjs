@@ -309,6 +309,30 @@ if (fs.existsSync(iconAssetsDir)) {
   if (fs.existsSync(stylesXmlPath)) {
     let stylesContent = fs.readFileSync(stylesXmlPath, 'utf-8');
     stylesContent = stylesContent.replace(/@drawable\/splash/g, '@drawable/zabilo_launch_bg');
+    const injectThemeItems = (xml, styleName, items) => {
+      const pattern = new RegExp(`(<style\\s+name="${styleName}"[^>]*>)([\\s\\S]*?)(<\\/style>)`);
+      if (!pattern.test(xml)) return xml;
+      return xml.replace(pattern, (_m, open, body, close) => {
+        let nextBody = body;
+        for (const [name, value] of items) {
+          const itemRegex = new RegExp(`<item\\s+name="${name}"[^>]*>[\\s\\S]*?<\\/item>`);
+          const line = `\n        <item name="${name}">${value}</item>`;
+          if (itemRegex.test(nextBody)) {
+            nextBody = nextBody.replace(itemRegex, `<item name="${name}">${value}</item>`);
+          } else {
+            nextBody += line;
+          }
+        }
+        return `${open}${nextBody}\n    ${close}`;
+      });
+    };
+    const greenThemeItems = [
+      ['android:windowBackground', '@color/zabilo_splash_bg'],
+      ['android:statusBarColor', '@color/zabilo_splash_bg'],
+      ['android:navigationBarColor', '@color/zabilo_splash_bg'],
+    ];
+    stylesContent = injectThemeItems(stylesContent, 'AppTheme.NoActionBar', greenThemeItems);
+    stylesContent = injectThemeItems(stylesContent, 'AppTheme.NoActionBarLaunch', greenThemeItems);
     fs.writeFileSync(stylesXmlPath, stylesContent, 'utf-8');
   }
 
@@ -316,7 +340,7 @@ if (fs.existsSync(iconAssetsDir)) {
   fs.mkdirSync(valuesV31Dir, { recursive: true });
   fs.writeFileSync(
     path.join(valuesV31Dir, 'styles.xml'),
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:background">@drawable/zabilo_launch_bg</item>\n        <item name="android:windowSplashScreenBackground">#189708</item>\n        <item name="android:windowSplashScreenAnimatedIcon">@drawable/zabilo_transparent_icon</item>\n        <item name="android:windowSplashScreenIconBackgroundColor">#189708</item>\n        <item name="android:statusBarColor">#189708</item>\n        <item name="android:navigationBarColor">#189708</item>\n    </style>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:background">@drawable/zabilo_launch_bg</item>\n        <item name="android:windowBackground">@color/zabilo_splash_bg</item>\n        <item name="android:windowSplashScreenBackground">#189708</item>\n        <item name="android:windowSplashScreenAnimatedIcon">@drawable/zabilo_transparent_icon</item>\n        <item name="android:windowSplashScreenIconBackgroundColor">#189708</item>\n        <item name="android:statusBarColor">#189708</item>\n        <item name="android:navigationBarColor">#189708</item>\n        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>\n    </style>\n</resources>\n`,
     'utf-8'
   );
   console.log('Installed custom Zabilo Android launcher, adaptive icons, and seamless green launch theme (without static pre-splash logo).');
@@ -427,10 +451,14 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         try {
-            getWindow().setStatusBarColor(Color.parseColor("#F6FAF7"));
+            int splashGreen = Color.parseColor("#189708");
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(splashGreen));
+            getWindow().setStatusBarColor(splashGreen);
+            getWindow().setNavigationBarColor(splashGreen);
             WindowInsetsControllerCompat insetsController =
                 new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-            insetsController.setAppearanceLightStatusBars(true);
+            insetsController.setAppearanceLightStatusBars(false);
+            insetsController.setAppearanceLightNavigationBars(false);
         } catch (Exception ignored) {
             // Non-fatal styling guard
         }
@@ -440,10 +468,12 @@ public class MainActivity extends BridgeActivity {
         capturePaymentReturnIntent(getIntent(), false);
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().setBackgroundColor(Color.parseColor("#189708"));
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeBridge(), "ZabiloNativeSms");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeStorageBridge(), "ZabiloNativeStorage");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativePushBridge(), "ZabiloNativePush");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeUpdateBridge(), "ZabiloNativeUpdate");
+            this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeUiBridge(), "ZabiloNativeUi");
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -1067,6 +1097,37 @@ public class MainActivity extends BridgeActivity {
         public boolean openMyketStore(String rawUrlOrPkg) {
             launchMyketDetailsPage(rawUrlOrPkg);
             return true;
+        }
+    }
+
+    private final class ZabiloNativeUiBridge {
+        @JavascriptInterface
+        public void setSystemChrome(String bgHex, boolean lightBars) {
+            if (bgHex == null || !Pattern.matches("^#[0-9a-fA-F]{6}$", bgHex)) {
+                return;
+            }
+            final int parsedColor;
+            try {
+                parsedColor = Color.parseColor(bgHex);
+            } catch (Exception ignored) {
+                return;
+            }
+            runOnUiThread(() -> {
+                try {
+                    getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(parsedColor));
+                    getWindow().setStatusBarColor(parsedColor);
+                    getWindow().setNavigationBarColor(parsedColor);
+                    WindowInsetsControllerCompat controller =
+                        new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+                    controller.setAppearanceLightStatusBars(lightBars);
+                    controller.setAppearanceLightNavigationBars(lightBars);
+                    if (bridge != null && bridge.getWebView() != null) {
+                        bridge.getWebView().setBackgroundColor(parsedColor);
+                    }
+                } catch (Exception ignored) {
+                    // Non-fatal styling guard
+                }
+            });
         }
     }
 }

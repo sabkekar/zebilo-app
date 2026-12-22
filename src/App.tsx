@@ -137,9 +137,37 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(isAutostart);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(!isAutostart);
   const [showSplash, setShowSplash] = useState<boolean>(() => !skipSplash);
-  const handleSplashComplete = useCallback(() => {
-    setShowSplash(false);
+  const applyAppChromeColor = useCallback((bgHex: string, lightBars: boolean) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.backgroundColor = bgHex;
+      if (document.body) {
+        document.body.style.backgroundColor = bgHex;
+      }
+    }
+    try {
+      const uiBridge = (
+        window as unknown as {
+          ZabiloNativeUi?: { setSystemChrome?: (hex: string, light: boolean) => void };
+        }
+      ).ZabiloNativeUi;
+      uiBridge?.setSystemChrome?.(bgHex, lightBars);
+    } catch {
+      // Ignore outside native bridge
+    }
   }, []);
+  const handleSplashExitStart = useCallback(() => {
+    applyAppChromeColor('#F6FAF7', true);
+  }, [applyAppChromeColor]);
+  const handleSplashComplete = useCallback(() => {
+    applyAppChromeColor('#F6FAF7', true);
+    setShowSplash(false);
+  }, [applyAppChromeColor]);
+
+  useEffect(() => {
+    if (skipSplash) {
+      applyAppChromeColor('#F6FAF7', true);
+    }
+  }, [applyAppChromeColor, skipSplash]);
 
   const [userName, setUserName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -190,7 +218,8 @@ export default function App() {
     undefined
   );
   if (initialCachedCatalogRef.current === undefined) {
-    initialCachedCatalogRef.current = readCachedStoreCatalog();
+    initialCachedCatalogRef.current =
+      readCachedStoreCatalog(false) || readCachedStoreCatalog(true);
   }
   const initialCachedCatalog = initialCachedCatalogRef.current;
 
@@ -398,71 +427,113 @@ export default function App() {
     if (forceSync) {
       loadedFilterKeysRef.current.clear();
     }
-    try {
-      const [catData, loadedOrders, loadedRemoteConfig] = await Promise.all([
-        getStoreCatalog(forceSync),
-        getStoreOrders(),
-        getRemoteConfig(),
-      ]);
 
-      const syncedProds = Array.isArray(catData.products) ? catData.products : [];
-      setProducts((prev) =>
-        forceSync || prev.length === 0 ? syncedProds : mergeCatalogProducts(prev, syncedProds)
-      );
-      setCategories(Array.isArray(catData.categories) ? catData.categories : []);
-      setCatalogSource(catData.source);
+    const ordersTask = (async () => {
+      try {
+        const loadedOrders = await getStoreOrders();
+        if (Array.isArray(loadedOrders)) {
+          setOrders(loadedOrders);
+        }
+      } catch {
+        // Keep existing orders on transient network error
+      }
+    })();
 
-      const restocked = findNewlyRestockedWatchedProducts(
-        restockWatchIdsRef.current,
-        syncedProds
-      );
-      if (restocked.length > 0) {
-        const notifiedIds = new Set<number>();
-        for (const rp of restocked) {
-          notifiedIds.add(rp.id);
-          if (typeof rp.wpProductId === 'number') {
-            notifiedIds.add(rp.wpProductId);
+    const configTask = (async () => {
+      try {
+        const loadedRemoteConfig = await getRemoteConfig();
+        if (loadedRemoteConfig) {
+          setRemoteConfig(loadedRemoteConfig);
+          const checked = await checkForAppUpdate(loadedRemoteConfig.appUpdate);
+          setUpdateEvaluation(checked.evaluation);
+          setIsNativeAndroidUpdate(checked.isNativeAndroid);
+          if (checked.evaluation.forceUpdate) {
+            setUpdateProgress({ status: 'idle', progress: 0 });
+            setUpdateModalOpen(true);
+          } else if (
+            checked.evaluation.hasUpdate &&
+            getDismissedUpdateVersion() !== checked.evaluation.latestVersion
+          ) {
+            setUpdateProgress({ status: 'idle', progress: 0 });
+            setUpdateModalOpen(true);
           }
         }
-        setRestockWatchIds((prev) => {
-          const next = prev.filter((id) => !notifiedIds.has(id));
-          restockWatchIdsRef.current = next;
-          if (typeof window !== 'undefined') {
-            try {
-              window.localStorage.setItem('zabilo_restock_watch_v1', JSON.stringify(next));
-            } catch {
-              // Ignore quota error
+      } catch {
+        // Keep existing remote config on transient network error
+      }
+    })();
+
+    const catalogTask = (async () => {
+      try {
+        const catData = await getStoreCatalog(forceSync, {
+          onPartial: (partial) => {
+            if (Array.isArray(partial.categories) && partial.categories.length > 0) {
+              setCategories((prev) =>
+                prev.length === 0 || forceSync ? partial.categories : prev
+              );
+            }
+            if (Array.isArray(partial.products) && partial.products.length > 0) {
+              setProducts((prev) =>
+                prev.length === 0 ? partial.products : mergeCatalogProducts(prev, partial.products)
+              );
+              setCatalogSource('wordpress');
+            }
+          },
+        });
+
+        const syncedProds = Array.isArray(catData.products) ? catData.products : [];
+        const syncedCats = Array.isArray(catData.categories) ? catData.categories : [];
+
+        if (syncedProds.length > 0) {
+          setProducts((prev) =>
+            forceSync || prev.length === 0 ? syncedProds : mergeCatalogProducts(prev, syncedProds)
+          );
+        }
+        if (syncedCats.length > 0) {
+          setCategories(syncedCats);
+        }
+        if (catData.source === 'wordpress' && (syncedProds.length > 0 || syncedCats.length > 0)) {
+          setCatalogSource('wordpress');
+        } else {
+          setCatalogSource((prev) => (prev === 'wordpress' ? prev : catData.source));
+        }
+
+        const restocked = findNewlyRestockedWatchedProducts(
+          restockWatchIdsRef.current,
+          syncedProds
+        );
+        if (restocked.length > 0) {
+          const notifiedIds = new Set<number>();
+          for (const rp of restocked) {
+            notifiedIds.add(rp.id);
+            if (typeof rp.wpProductId === 'number') {
+              notifiedIds.add(rp.wpProductId);
             }
           }
-          return next;
-        });
-        setRestockBannerProducts((prev) => {
-          const seen = new Set(prev.map((p) => p.id));
-          return [...prev, ...restocked.filter((p) => !seen.has(p.id))].slice(0, 4);
-        });
-      }
-
-      if (Array.isArray(loadedOrders)) {
-        setOrders(loadedOrders);
-      }
-      if (loadedRemoteConfig) {
-        setRemoteConfig(loadedRemoteConfig);
-        const checked = await checkForAppUpdate(loadedRemoteConfig.appUpdate);
-        setUpdateEvaluation(checked.evaluation);
-        setIsNativeAndroidUpdate(checked.isNativeAndroid);
-        if (checked.evaluation.forceUpdate) {
-          setUpdateProgress({ status: 'idle', progress: 0 });
-          setUpdateModalOpen(true);
-        } else if (
-          checked.evaluation.hasUpdate &&
-          getDismissedUpdateVersion() !== checked.evaluation.latestVersion
-        ) {
-          setUpdateProgress({ status: 'idle', progress: 0 });
-          setUpdateModalOpen(true);
+          setRestockWatchIds((prev) => {
+            const next = prev.filter((id) => !notifiedIds.has(id));
+            restockWatchIdsRef.current = next;
+            if (typeof window !== 'undefined') {
+              try {
+                window.localStorage.setItem('zabilo_restock_watch_v1', JSON.stringify(next));
+              } catch {
+                // Ignore quota error
+              }
+            }
+            return next;
+          });
+          setRestockBannerProducts((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...restocked.filter((p) => !seen.has(p.id))].slice(0, 4);
+          });
         }
+      } catch {
+        // Keep existing products/categories on transient network error
       }
-    } catch {
-      // Keep existing state on transient network error
+    })();
+
+    try {
+      await Promise.allSettled([catalogTask, ordersTask, configTask]);
     } finally {
       setIsSyncing(false);
     }
@@ -1587,6 +1658,7 @@ export default function App() {
   const splashNode = showSplash ? (
     <ZabiloAnimatedSplash
       readyToExit={!isCheckingSession}
+      onExitStart={handleSplashExitStart}
       onComplete={handleSplashComplete}
     />
   ) : null;

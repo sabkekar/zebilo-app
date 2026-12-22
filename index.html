@@ -24,8 +24,23 @@
       href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html, body, #root {
+        background-color: #189708;
+        margin: 0;
+        min-height: 100%;
+      }
+      html.zabilo-nosplash, html.zabilo-nosplash body, html.zabilo-nosplash #root {
+        background-color: #F6FAF7;
+      }
+    </style>
+    <script>
+      if (/[?&]nosplash=1(?:&|$)/.test(window.location.search)) {
+        document.documentElement.classList.add('zabilo-nosplash');
+      }
+    </script>
   </head>
-  <body class="bg-[#F6FAF7] text-[#1A241E] antialiased selection:bg-[#0F7B33]/15 selection:text-[#0F7B33]">
+  <body class="text-[#1A241E] antialiased selection:bg-[#0F7B33]/15 selection:text-[#0F7B33]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

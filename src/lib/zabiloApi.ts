@@ -1097,11 +1097,11 @@ export async function testWpConnection(): Promise<{
   }
 }
 
-export function readCachedStoreCatalog(): CatalogResponse | null {
+export function readCachedStoreCatalog(allowStale = false): CatalogResponse | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(CATALOG_CACHE_KEY);
-    const parsed = parseCachedCatalog(raw);
+    const parsed = parseCachedCatalog(raw, allowStale ? 0 : 24 * 60 * 60 * 1000);
     if (!parsed) return null;
     return {
       source: 'wordpress',
@@ -1135,98 +1135,191 @@ function persistCachedStoreCatalog(data: CatalogResponse): void {
   }
 }
 
-export async function getStoreCatalog(forceSync = false): Promise<CatalogResponse> {
-  if (await hasBackendServer()) {
-    const res = await fetch(`/api/store/catalog${forceSync ? '?sync=1' : ''}`);
-    if (res.ok) {
-      const result = (await res.json()) as CatalogResponse;
-      persistCachedStoreCatalog(result);
-      return result;
-    }
-  }
+async function fetchJsonWithRetry<T>(
+  url: string,
+  options: { timeoutMs: number; retries?: number; retryDelayMs?: number }
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const maxAttempts = Math.max(1, (options.retries ?? 0) + 1);
+  let lastStatus = 0;
 
-  try {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 9000);
-    const res = await fetch(
-      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/catalog${forceSync ? '?sync=1' : ''}`,
-      {
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), options.timeoutMs);
+    try {
+      const res = await fetch(url, {
         headers: { Accept: 'application/json' },
         signal: controller.signal,
+      });
+      lastStatus = res.status;
+      if (res.ok) {
+        const data = (await res.json()) as T;
+        return { ok: true, status: res.status, data };
       }
-    );
-    globalThis.clearTimeout(timeoutId);
+      // Retry only on transient server/rate-limit errors
+      if ((res.status >= 500 || res.status === 429) && attempt + 1 < maxAttempts) {
+        await new Promise((r) => globalThis.setTimeout(r, options.retryDelayMs ?? 900));
+        continue;
+      }
+      return { ok: false, status: res.status, data: null };
+    } catch {
+      lastStatus = 0;
+      if (attempt + 1 < maxAttempts) {
+        await new Promise((r) => globalThis.setTimeout(r, options.retryDelayMs ?? 900));
+        continue;
+      }
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+    }
+  }
 
-    if (res.ok) {
-      const data = (await res.json()) as {
-        ok?: boolean;
-        products?: WooProductRaw[];
-        categories?: WooCategoryRaw[];
-      };
-      if (data.ok && Array.isArray(data.products)) {
-        const result: CatalogResponse = {
+  return { ok: false, status: lastStatus, data: null };
+}
+
+export async function getStoreCatalog(
+  forceSync = false,
+  options?: { onPartial?: (partial: CatalogResponse) => void }
+): Promise<CatalogResponse> {
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetchJsonWithRetry<CatalogResponse>(
+        `/api/store/catalog${forceSync ? '?sync=1' : ''}`,
+        { timeoutMs: 25000, retries: 1, retryDelayMs: 600 }
+      );
+      if (res.ok && res.data) {
+        persistCachedStoreCatalog(res.data);
+        return res.data;
+      }
+    } catch {
+      // Fall through to direct WordPress endpoints
+    }
+  }
+
+  // Fast progressive first-paint for mobile/direct WordPress mode:
+  // WooCommerce Store API categories + first 80 products is ~250KB (~2s) vs 5.7MB full catalog.
+  let partialResult: CatalogResponse | null = null;
+  if (options?.onPartial) {
+    try {
+      const [fastCatsRes, fastProdsRes] = await Promise.all([
+        fetchJsonWithRetry<WooCategoryRaw[]>(
+          `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`,
+          { timeoutMs: 15000, retries: 1, retryDelayMs: 700 }
+        ),
+        fetchJsonWithRetry<WooStoreProductRaw[]>(
+          `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=80`,
+          { timeoutMs: 15000, retries: 1, retryDelayMs: 700 }
+        ),
+      ]);
+      const fastCats =
+        fastCatsRes.ok && Array.isArray(fastCatsRes.data)
+          ? fastCatsRes.data
+              .filter(isValidWooCategory)
+              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+          : [];
+      const fastProds =
+        fastProdsRes.ok && Array.isArray(fastProdsRes.data)
+          ? fastProdsRes.data.map(mapWooStoreProductToAppProduct)
+          : [];
+
+      if (fastCats.length > 0 || fastProds.length > 0) {
+        partialResult = {
           source: 'wordpress',
-          products: data.products.map(mapWooProductToAppProduct),
-          categories: Array.isArray(data.categories)
-            ? data.categories
-                .filter(isValidWooCategory)
-                .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-            : [],
+          products: fastProds,
+          categories: fastCats,
           lastSyncAt: new Date().toISOString(),
         };
-        persistCachedStoreCatalog(result);
-        return result;
+        if (fastProds.length > 0) {
+          persistCachedStoreCatalog(partialResult);
+        }
+        options.onPartial(partialResult);
       }
+    } catch {
+      // Continue to full bridge catalog fetch below
     }
+  }
 
-    // Fallback to WooCommerce public Store API (/wc/store/v1) with zero credentials
-    const [storeProdRes, storeCatRes] = await Promise.all([
-      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=100`, {
-        headers: { Accept: 'application/json' },
-      }),
-      fetch(`${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`, {
-        headers: { Accept: 'application/json' },
-      }),
-    ]);
+  const fullQs = new URLSearchParams();
+  if (forceSync) fullQs.set('sync', '1');
+  fullQs.set('compact', '1');
+  const fullCatalogRes = await fetchJsonWithRetry<{
+    ok?: boolean;
+    products?: WooProductRaw[];
+    categories?: WooCategoryRaw[];
+  }>(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/catalog?${fullQs.toString()}`, {
+    timeoutMs: 30000,
+    retries: 1,
+    retryDelayMs: 1200,
+  });
 
-    if (storeProdRes.ok) {
-      const rawProds = (await storeProdRes.json()) as WooStoreProductRaw[];
-      const rawCats = storeCatRes.ok
-        ? ((await storeCatRes.json()) as WooCategoryRaw[])
-        : [];
-      if (Array.isArray(rawProds)) {
-        const result: CatalogResponse = {
-          source: 'wordpress',
-          products: rawProds.map(mapWooStoreProductToAppProduct),
-          categories: Array.isArray(rawCats)
-            ? rawCats
-                .filter(isValidWooCategory)
-                .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-            : [],
-          lastSyncAt: new Date().toISOString(),
-        };
-        persistCachedStoreCatalog(result);
-        return result;
-      }
-    }
-
-    return {
-      source: res.status === 404 ? 'unconfigured' : 'error',
-      products: [],
-      categories: [],
-      warning:
-        res.status === 404
-          ? 'فروشگاه زبیلو موقتاً در حال بروزرسانی است.'
-          : `خطا در دریافت محصولات از فروشگاه زبیلو (کد ${res.status}).`,
+  if (fullCatalogRes.ok && fullCatalogRes.data?.ok && Array.isArray(fullCatalogRes.data.products)) {
+    const result: CatalogResponse = {
+      source: 'wordpress',
+      products: fullCatalogRes.data.products.map(mapWooProductToAppProduct),
+      categories: Array.isArray(fullCatalogRes.data.categories)
+        ? fullCatalogRes.data.categories
+            .filter(isValidWooCategory)
+            .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+        : partialResult?.categories || [],
+      lastSyncAt: new Date().toISOString(),
     };
-  } catch {
+    persistCachedStoreCatalog(result);
+    return result;
+  }
+
+  // If the fast Store API batch already succeeded, keep it instead of failing the home screen.
+  if (partialResult && (partialResult.products.length > 0 || partialResult.categories.length > 0)) {
+    return partialResult;
+  }
+
+  // Fallback to WooCommerce public Store API (/wc/store/v1) with retries (even if bridge timed out)
+  const [storeProdRes, storeCatRes] = await Promise.all([
+    fetchJsonWithRetry<WooStoreProductRaw[]>(
+      `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=100`,
+      { timeoutMs: 18000, retries: 1, retryDelayMs: 800 }
+    ),
+    fetchJsonWithRetry<WooCategoryRaw[]>(
+      `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`,
+      { timeoutMs: 18000, retries: 1, retryDelayMs: 800 }
+    ),
+  ]);
+
+  if (storeProdRes.ok && Array.isArray(storeProdRes.data)) {
+    const result: CatalogResponse = {
+      source: 'wordpress',
+      products: storeProdRes.data.map(mapWooStoreProductToAppProduct),
+      categories:
+        storeCatRes.ok && Array.isArray(storeCatRes.data)
+          ? storeCatRes.data
+              .filter(isValidWooCategory)
+              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+          : [],
+      lastSyncAt: new Date().toISOString(),
+    };
+    persistCachedStoreCatalog(result);
+    return result;
+  }
+
+  if (storeCatRes.ok && Array.isArray(storeCatRes.data) && storeCatRes.data.length > 0) {
     return {
-      source: 'error',
+      source: 'wordpress',
       products: [],
-      categories: [],
-      warning: 'ارتباط با فروشگاه زبیلو برقرار نشد. اینترنت خود را بررسی کنید.',
+      categories: storeCatRes.data
+        .filter(isValidWooCategory)
+        .map((c, idx) => mapWooCategoryToAppCategory(c, idx)),
+      lastSyncAt: new Date().toISOString(),
     };
   }
+
+  return {
+    source: fullCatalogRes.status === 404 ? 'unconfigured' : 'error',
+    products: [],
+    categories: [],
+    warning:
+      fullCatalogRes.status === 404
+        ? 'فروشگاه زبیلو موقتاً در حال بروزرسانی است.'
+        : fullCatalogRes.status > 0
+          ? `خطا در دریافت محصولات از فروشگاه زبیلو (کد ${fullCatalogRes.status}).`
+          : 'ارتباط با فروشگاه زبیلو برقرار نشد. اینترنت خود را بررسی کنید.',
+  };
 }
 
 export async function fetchStoreProductsByFilter(params: {

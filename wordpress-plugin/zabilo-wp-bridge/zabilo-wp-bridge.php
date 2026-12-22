@@ -3708,13 +3708,16 @@ add_action('rest_api_init', function () {
       $per_page_param = absint($req->get_param('per_page'));
       $page_param = max(1, absint($req->get_param('page')));
       $skip_cache = ($req->get_param('sync') === '1');
+      $compact_mode = ($req->get_param('compact') === '1');
 
       $cache_ver = (int) get_option('zabilo_catalog_cache_ver', 1);
-      $cache_key = 'zabilo_cat_' . $cache_ver . '_' . md5($category_param . '|' . $search_param . '|' . $per_page_param . '|' . $page_param);
+      $cache_key = 'zabilo_cat_' . $cache_ver . '_' . md5($category_param . '|' . $search_param . '|' . $per_page_param . '|' . $page_param . '|' . ($compact_mode ? 'c' : 'f'));
       if (!$skip_cache) {
         $cached_payload = get_transient($cache_key);
         if (is_array($cached_payload) && !empty($cached_payload['ok'])) {
-          return rest_ensure_response($cached_payload);
+          $cached_resp = rest_ensure_response($cached_payload);
+          $cached_resp->header('X-Zabilo-Unescaped-Json', '1');
+          return $cached_resp;
         }
       }
 
@@ -3780,24 +3783,42 @@ add_action('rest_api_init', function () {
             ?: '';
         }
         $images = array();
-        foreach ($image_ids as $img_id) {
-          $src = wp_get_attachment_image_url($img_id, 'full');
-          if ($src) {
-            $item_thumb = wp_get_attachment_image_url($img_id, 'woocommerce_thumbnail')
-              ?: wp_get_attachment_image_url($img_id, 'medium')
-              ?: $src;
-            $images[] = array('src' => $src, 'thumbnail' => $item_thumb);
+        if ($compact_mode) {
+          if ($thumb_url !== '') {
+            $images[] = array('src' => $thumb_url, 'thumbnail' => $thumb_url);
+          } elseif (!empty($image_ids[0])) {
+            $src = wp_get_attachment_image_url($image_ids[0], 'full');
+            if ($src) {
+              $images[] = array('src' => $src, 'thumbnail' => $src);
+            }
+          }
+        } else {
+          foreach ($image_ids as $img_id) {
+            $src = wp_get_attachment_image_url($img_id, 'full');
+            if ($src) {
+              $item_thumb = wp_get_attachment_image_url($img_id, 'woocommerce_thumbnail')
+                ?: wp_get_attachment_image_url($img_id, 'medium')
+                ?: $src;
+              $images[] = array('src' => $src, 'thumbnail' => $item_thumb);
+            }
           }
         }
         $cats = array();
         $terms = get_the_terms($p->get_id(), 'product_cat');
         if (is_array($terms)) {
           foreach ($terms as $term) {
-            $cats[] = array(
-              'id'   => (int) $term->term_id,
-              'name' => $term->name,
-              'slug' => $term->slug,
-            );
+            if ($compact_mode) {
+              $cats[] = array(
+                'id'   => (int) $term->term_id,
+                'name' => $term->name,
+              );
+            } else {
+              $cats[] = array(
+                'id'   => (int) $term->term_id,
+                'name' => $term->name,
+                'slug' => $term->slug,
+              );
+            }
           }
         }
         $attrs = array();
@@ -3862,11 +3883,14 @@ add_action('rest_api_init', function () {
           'total_sales'       => (int) $p->get_total_sales(),
           'weight'            => (string) $p->get_weight(),
           'weight_unit'       => $weight_unit,
-          'attributes'        => $attrs,
+          'attributes'        => $compact_mode ? array() : $attrs,
           'thumbnail'         => $thumb_url,
           'images'            => $images,
           'categories'        => $cats,
         );
+        if ($compact_mode) {
+          unset($products[count($products) - 1]['slug'], $products[count($products) - 1]['description'], $products[count($products) - 1]['short_description']);
+        }
       }
 
       $terms = get_terms(array(
@@ -3898,11 +3922,30 @@ add_action('rest_api_init', function () {
         'products'           => $products,
         'categories'         => $categories,
       );
-      set_transient($cache_key, $response_payload, 3 * MINUTE_IN_SECONDS);
+      set_transient($cache_key, $response_payload, 15 * MINUTE_IN_SECONDS);
 
-      return rest_ensure_response($response_payload);
+      $resp = rest_ensure_response($response_payload);
+      $resp->header('X-Zabilo-Unescaped-Json', '1');
+      return $resp;
     },
   ));
+
+  // Output unescaped UTF-8 JSON for /zabilo/v1/catalog (saves ~1.66MB of \u06xx escapes on Persian catalogs)
+  add_filter('rest_pre_serve_request', function ($served, $result, $request) {
+    if ($served || !($result instanceof WP_REST_Response)) {
+      return $served;
+    }
+    $headers = $result->get_headers();
+    if (empty($headers['X-Zabilo-Unescaped-Json'])) {
+      return $served;
+    }
+    $json = wp_json_encode($result->get_data(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+      return $served;
+    }
+    echo $json;
+    return true;
+  }, 10, 3);
 
   // Validate a single WooCommerce coupon safely without exposing all store coupons
   register_rest_route('zabilo/v1', '/coupons/validate', array(

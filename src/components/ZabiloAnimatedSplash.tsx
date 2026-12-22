@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 
 interface ZabiloAnimatedSplashProps {
   readyToExit: boolean;
+  onExitStart?: () => void;
   onComplete: () => void;
 }
 
 export const ZabiloAnimatedSplash: React.FC<ZabiloAnimatedSplashProps> = ({
   readyToExit,
+  onExitStart,
   onComplete,
 }) => {
   const [minDurationDone, setMinDurationDone] = useState(false);
@@ -26,11 +28,12 @@ export const ZabiloAnimatedSplash: React.FC<ZabiloAnimatedSplashProps> = ({
   useEffect(() => {
     if (!minDurationDone || !readyToExit || isExiting) return;
     setIsExiting(true);
+    onExitStart?.();
     const doneTimer = window.setTimeout(() => {
       onComplete();
     }, 320);
     return () => window.clearTimeout(doneTimer);
-  }, [isExiting, minDurationDone, onComplete, readyToExit]);
+  }, [isExiting, minDurationDone, onComplete, onExitStart, readyToExit]);
 
   return (
     <div

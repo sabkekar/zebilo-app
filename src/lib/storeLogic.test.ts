@@ -3042,3 +3042,44 @@ test('40. WordPress-managed promo bundles replace hardcoded seeds and validate s
   assert.ok(mainPhp.includes('zabilo_evaluate_order_bundle_discount'));
   assert.ok(mainPhp.includes("'bundles'               => zabilo_get_active_bundles_for_app($s)"));
 });
+
+test('41. Mobile catalog loads progressively with retries/compact JSON and splash eliminates white flash', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const splashSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ZabiloAnimatedSplash.tsx'),
+    'utf-8'
+  );
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+  const androidScript = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
+    'utf-8'
+  );
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  // Catalog resilience & progressive first-paint
+  assert.ok(apiSrc.includes('async function fetchJsonWithRetry'));
+  assert.ok(apiSrc.includes("fullQs.set('compact', '1')"));
+  assert.ok(apiSrc.includes('timeoutMs: 30000'));
+  assert.ok(apiSrc.includes('onPartial?: (partial: CatalogResponse) => void'));
+  assert.ok(appSrc.includes('Promise.allSettled([catalogTask, ordersTask, configTask])'));
+  assert.ok(appSrc.includes('readCachedStoreCatalog(true)'));
+  assert.ok(mainPhp.includes("$compact_mode = ($req->get_param('compact') === '1');"));
+  assert.ok(mainPhp.includes('JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES'));
+  assert.ok(mainPhp.includes('15 * MINUTE_IN_SECONDS'));
+
+  // Seamless green launch (zero white flash)
+  assert.ok(indexHtml.includes('background-color: #189708;'));
+  assert.equal(indexHtml.includes('class="bg-[#F6FAF7]'), false);
+  assert.ok(splashSrc.includes('onExitStart?.();'));
+  assert.ok(appSrc.includes('onExitStart={handleSplashExitStart}'));
+  assert.ok(appSrc.includes('uiBridge?.setSystemChrome?.(bgHex, lightBars)'));
+  assert.ok(androidScript.includes('this.bridge.getWebView().setBackgroundColor(Color.parseColor("#189708"))'));
+  assert.ok(androidScript.includes('injectThemeItems(stylesContent, \'AppTheme.NoActionBar\', greenThemeItems)'));
+  assert.ok(androidScript.includes('<item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>'));
+  assert.ok(androidScript.includes('class ZabiloNativeUiBridge'));
+});
+
