@@ -104,11 +104,56 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package.json', 'scripts/configure-android.mjs', '.github/workflows/build-android-apk.yml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Build Release APK with Gradle
         working-directory: android
         run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          def patchRepos = { repos ->
+              if (repos == null) return
+              repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url?.toString()
+                  if (u != null && (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2'))) {
+                      repo.setUrl(mirrorUrl)
+                  }
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              patchRepos(settings.pluginManagement.repositories)
+              patchRepos(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.beforeProject { project ->
+              patchRepos(project.buildscript.repositories)
+              patchRepos(project.repositories)
+          }
+          EOF
+
           chmod +x gradlew
-          ./gradlew assembleRelease
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt ${attempt} of 3..."
+            if ./gradlew assembleRelease; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Gradle build failed after 3 attempts."
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
           test -s app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Zabilo Release APK artifact
