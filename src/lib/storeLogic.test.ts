@@ -75,6 +75,7 @@ import {
   sanitizeSafeTelPhone,
   searchCatalogProducts,
   shouldTriggerHorizontalSwipeBack,
+  sortProductsInStockFirst,
   SUBSTITUTION_POLICY_OPTIONS,
   toggleRestockWatchId,
   toggleSubscriptionPause,
@@ -3160,6 +3161,48 @@ test('44. Inline bundleProducts, targeted Store API bundle fallback, and NVMe st
   assert.ok(appSrc.includes('bundleProductsRef.current'));
   assert.ok(appSrc.includes('staticCatalogUrl: staticCatalogUrlRef.current'));
   assert.ok(appSrc.includes('fetchProductsByIds(missingBundleIds)'));
+});
+
+test('45. sortProductsInStockFirst preserves relative order, does not mutate, and is wired across all product list views', () => {
+  const input = [
+    { id: 1, inStock: false, label: 'oos-1' },
+    { id: 2, inStock: true, label: 'in-1' },
+    { id: 3, inStock: false, label: 'oos-2' },
+    { id: 4, inStock: true, label: 'in-2' },
+    { id: 5, inStock: true, label: 'in-3' },
+  ];
+  const sorted = sortProductsInStockFirst(input);
+  assert.deepEqual(
+    sorted.map((p) => p.id),
+    [2, 4, 5, 1, 3]
+  );
+  // Does not mutate original array
+  assert.deepEqual(
+    input.map((p) => p.id),
+    [1, 2, 3, 4, 5]
+  );
+  assert.deepEqual(sortProductsInStockFirst([]), []);
+  assert.deepEqual(
+    sortProductsInStockFirst([{ id: 9, inStock: false }]).map((p) => p.id),
+    [9]
+  );
+
+  // Also guaranteed in searchCatalogProducts
+  const outOfStockMilk = { ...milk, id: 901, inStock: false };
+  const inStockMilk = { ...milk, id: 902, inStock: true, name: 'شیر تازه میهن ویژه' };
+  const searchRes = searchCatalogProducts([outOfStockMilk, inStockMilk], 'شیر');
+  assert.equal(searchRes[0]?.id, 902);
+  assert.equal(searchRes[1]?.id, 901);
+
+  for (const rel of [
+    'src/components/HomeView.tsx',
+    'src/components/SearchView.tsx',
+    'src/components/QuickBuyView.tsx',
+    'src/components/FavoritesModal.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+    assert.ok(src.includes('sortProductsInStockFirst('), `Expected sortProductsInStockFirst in ${rel}`);
+  }
 });
 
 

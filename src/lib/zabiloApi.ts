@@ -1345,34 +1345,6 @@ export async function getStoreCatalog(
     }
   }
 
-  const safeStaticUrl = !forceSync
-    ? sanitizeSameOriginStaticUrl(options?.staticCatalogUrl)
-    : undefined;
-  if (safeStaticUrl) {
-    const staticRes = await fetchJsonWithRetry<{
-      ok?: boolean;
-      products?: WooProductRaw[];
-      categories?: WooCategoryRaw[];
-    }>(safeStaticUrl, {
-      timeoutMs: 25000,
-      retries: 0,
-    });
-    if (staticRes.ok && staticRes.data?.ok && Array.isArray(staticRes.data.products)) {
-      const staticResult: CatalogResponse = {
-        source: 'wordpress',
-        products: staticRes.data.products.map(mapWooProductToAppProduct),
-        categories: Array.isArray(staticRes.data.categories)
-          ? staticRes.data.categories
-              .filter(isValidWooCategory)
-              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-          : partialResult?.categories || [],
-        lastSyncAt: new Date().toISOString(),
-      };
-      persistCachedStoreCatalog(staticResult);
-      return staticResult;
-    }
-  }
-
   const fullQs = new URLSearchParams();
   if (forceSync) fullQs.set('sync', '1');
   fullQs.set('compact', '1');

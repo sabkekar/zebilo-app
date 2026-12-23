@@ -2707,6 +2707,22 @@ export function productMatchesSearchQuery(product: AppProduct, rawQuery: string)
   return fields.some((field) => normalizeSearchText(field).includes(q));
 }
 
+export function sortProductsInStockFirst<T extends { inStock: boolean }>(products: T[]): T[] {
+  if (!Array.isArray(products) || products.length <= 1) {
+    return Array.isArray(products) ? products.slice() : [];
+  }
+  const inStock: T[] = [];
+  const outOfStock: T[] = [];
+  for (const p of products) {
+    if (p && p.inStock) {
+      inStock.push(p);
+    } else {
+      outOfStock.push(p);
+    }
+  }
+  return outOfStock.length === 0 ? inStock : [...inStock, ...outOfStock];
+}
+
 export function searchCatalogProducts(
   products: AppProduct[],
   rawQuery: string,
@@ -2736,7 +2752,7 @@ export function searchCatalogProducts(
   }
 
   scored.sort((a, b) => b.score - a.score);
-  const list = scored.map((entry) => entry.product);
+  const list = sortProductsInStockFirst(scored.map((entry) => entry.product));
   return typeof limit === 'number' && limit > 0 ? list.slice(0, limit) : list;
 }
 

@@ -19,6 +19,7 @@ import {
   formatToman,
   productMatchesCategory,
   productMatchesSearchQuery,
+  sortProductsInStockFirst,
   toPersianDigits,
   type AppCategory,
   type AppProduct,
@@ -187,7 +188,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       default:
         break;
     }
-    return sorted;
+    return sortProductsInStockFirst(sorted);
   }, [products, categories, query, selectedCategory, onlyInStock, onlyDiscounted, sortMode]);
 
   const handleRequestSubmit = async (e: React.FormEvent) => {

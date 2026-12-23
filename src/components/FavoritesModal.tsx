@@ -3,6 +3,7 @@ import { CheckCircle2, Heart, Minus, Plus, ShoppingBasket, X } from 'lucide-reac
 import {
   buildFavoritesBulkAddPlan,
   formatToman,
+  sortProductsInStockFirst,
   toPersianDigits,
   type AppProduct,
 } from '../lib/storeLogic';
@@ -31,9 +32,14 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
 }) => {
   const [bulkStatus, setBulkStatus] = useState('');
 
+  const sortedFavorites = useMemo(
+    () => sortProductsInStockFirst(favoriteProducts),
+    [favoriteProducts]
+  );
+
   const bulkPlan = useMemo(
-    () => buildFavoritesBulkAddPlan(favoriteProducts, cartQuantities),
-    [favoriteProducts, cartQuantities]
+    () => buildFavoritesBulkAddPlan(sortedFavorites, cartQuantities),
+    [sortedFavorites, cartQuantities]
   );
 
   if (!open) return null;
@@ -134,7 +140,7 @@ export const FavoritesModal: React.FC<FavoritesModalProps> = ({
               </p>
             </div>
           ) : (
-            favoriteProducts.map((product) => {
+            sortedFavorites.map((product) => {
               const qty = cartQuantities[product.id] || 0;
               return (
                 <div

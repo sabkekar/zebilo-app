@@ -21,6 +21,7 @@ import {
   deriveFrequentProductIdsFromOrders,
   formatToman,
   getDueSubscriptions,
+  sortProductsInStockFirst,
   SUBSCRIPTION_CADENCE_OPTIONS,
   toPersianDigits,
   type AppOrder,
@@ -139,20 +140,23 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
         : products.filter((p) => p.inStock).slice(0, 6).map((p) => p.id);
 
   const flaggedRecent = products.filter((p) => p.isRecent);
-  const recentProducts =
+  const recentProducts = sortProductsInStockFirst(
     recentOrderedProducts.length > 0
       ? recentOrderedProducts
-      : (flaggedRecent.length > 0 ? flaggedRecent : products).slice(0, 4);
+      : sortProductsInStockFirst(flaggedRecent.length > 0 ? flaggedRecent : products).slice(0, 4)
+  );
 
   const frequentProducts = useMemo(() => {
     const byId = new Map<number, AppProduct>(products.map((p) => [p.id, p]));
-    return effectiveFrequentIds
-      .map((id) => byId.get(id))
-      .filter((p): p is AppProduct => Boolean(p));
+    return sortProductsInStockFirst(
+      effectiveFrequentIds
+        .map((id) => byId.get(id))
+        .filter((p): p is AppProduct => Boolean(p))
+    );
   }, [effectiveFrequentIds, products]);
 
-  const addableProducts = products.filter(
-    (p) => !effectiveFrequentIds.includes(p.id)
+  const addableProducts = sortProductsInStockFirst(
+    products.filter((p) => !effectiveFrequentIds.includes(p.id))
   );
 
   const toggleFrequentItem = (id: number) => {

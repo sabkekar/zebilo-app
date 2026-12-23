@@ -27,6 +27,7 @@ import {
   resolveBannerAction,
   resolveBundleProducts,
   searchCatalogProducts,
+  sortProductsInStockFirst,
   toPersianDigits,
   type AppCategory,
   type AppOrder,
@@ -166,11 +167,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const visibleProducts = useMemo(
     () =>
-      activeCategory === 'all'
-        ? products
-        : products.filter((p) =>
-            productMatchesCategory(p, activeCategoryObj || activeCategory)
-          ),
+      sortProductsInStockFirst(
+        activeCategory === 'all'
+          ? products
+          : products.filter((p) =>
+              productMatchesCategory(p, activeCategoryObj || activeCategory)
+            )
+      ),
     [activeCategory, activeCategoryObj, products]
   );
 
