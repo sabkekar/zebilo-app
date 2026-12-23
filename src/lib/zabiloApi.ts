@@ -23,6 +23,7 @@ import {
   normalizePromoBundles,
   parseCachedCatalog,
   safeDecodeSlug,
+  sanitizeSafeUpdateUrl,
   serializeCachedCatalog,
   toPersianDigits,
   validateProductReviewInput,
@@ -454,6 +455,36 @@ export async function getWpPluginSnippet(): Promise<string> {
   return WP_PLUGIN_SNIPPET;
 }
 
+function normalizeInlineBundleProducts(raw: unknown): AppProduct[] {
+  if (!Array.isArray(raw)) return [];
+  const mapped: AppProduct[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if ('visualKey' in rec && typeof rec.price === 'number' && typeof rec.inStock === 'boolean') {
+      mapped.push(rec as unknown as AppProduct);
+    } else {
+      mapped.push(mapWooProductToAppProduct(rec as unknown as WooProductRaw));
+    }
+  }
+  return mapped;
+}
+
+function sanitizeSameOriginStaticUrl(rawUrl: unknown): string | undefined {
+  const safe = sanitizeSafeUpdateUrl(typeof rawUrl === 'string' ? rawUrl : undefined);
+  if (!safe) return undefined;
+  try {
+    const parsed = new URL(safe);
+    const allowedOrigin = new URL(DEFAULT_WP_SITE_URL).origin;
+    if (parsed.origin !== allowedOrigin || !parsed.pathname.endsWith('.json')) {
+      return undefined;
+    }
+    return safe;
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloRemoteConfig {
   return {
     ...SEED_REMOTE_CONFIG,
@@ -472,6 +503,12 @@ function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloR
           : SEED_REMOTE_CONFIG.delivery.slots,
     },
     bundles: normalizePromoBundles(raw.bundles),
+    bundleProducts: normalizeInlineBundleProducts(
+      (raw as { bundleProducts?: unknown }).bundleProducts
+    ),
+    staticCatalogUrl: sanitizeSameOriginStaticUrl(
+      (raw as { staticCatalogUrl?: unknown }).staticCatalogUrl
+    ),
     cashback:
       raw.cashback && typeof raw.cashback === 'object'
         ? {
@@ -1202,9 +1239,25 @@ async function fetchJsonWithRetry<T>(
   return { ok: false, status: lastStatus, data: null };
 }
 
+export async function fetchProductsByIds(ids: number[]): Promise<AppProduct[]> {
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => Math.round(Number(id) || 0)).filter((id) => id > 0))
+  ).slice(0, 50);
+  if (uniqueIds.length === 0) return [];
+
+  const res = await fetchJsonWithRetry<WooStoreProductRaw[]>(
+    `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?include=${uniqueIds.join(',')}&per_page=${uniqueIds.length}`,
+    { timeoutMs: 12000, retries: 1, retryDelayMs: 600 }
+  );
+  if (res.ok && Array.isArray(res.data)) {
+    return res.data.map(mapWooStoreProductToAppProduct);
+  }
+  return [];
+}
+
 export async function getStoreCatalog(
   forceSync = false,
-  options?: { onPartial?: (partial: CatalogResponse) => void }
+  options?: { onPartial?: (partial: CatalogResponse) => void; staticCatalogUrl?: string }
 ): Promise<CatalogResponse> {
   if (await hasBackendServer()) {
     try {
@@ -1261,6 +1314,62 @@ export async function getStoreCatalog(
       }
     } catch {
       // Continue to full bridge catalog fetch below
+    }
+  }
+
+  const safeStaticUrl = !forceSync
+    ? sanitizeSameOriginStaticUrl(options?.staticCatalogUrl)
+    : undefined;
+  if (safeStaticUrl) {
+    const staticRes = await fetchJsonWithRetry<{
+      ok?: boolean;
+      products?: WooProductRaw[];
+      categories?: WooCategoryRaw[];
+    }>(safeStaticUrl, {
+      timeoutMs: 25000,
+      retries: 0,
+    });
+    if (staticRes.ok && staticRes.data?.ok && Array.isArray(staticRes.data.products)) {
+      const staticResult: CatalogResponse = {
+        source: 'wordpress',
+        products: staticRes.data.products.map(mapWooProductToAppProduct),
+        categories: Array.isArray(staticRes.data.categories)
+          ? staticRes.data.categories
+              .filter(isValidWooCategory)
+              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+          : partialResult?.categories || [],
+        lastSyncAt: new Date().toISOString(),
+      };
+      persistCachedStoreCatalog(staticResult);
+      return staticResult;
+    }
+  }
+
+  const safeStaticUrl = !forceSync
+    ? sanitizeSameOriginStaticUrl(options?.staticCatalogUrl)
+    : undefined;
+  if (safeStaticUrl) {
+    const staticRes = await fetchJsonWithRetry<{
+      ok?: boolean;
+      products?: WooProductRaw[];
+      categories?: WooCategoryRaw[];
+    }>(safeStaticUrl, {
+      timeoutMs: 25000,
+      retries: 0,
+    });
+    if (staticRes.ok && staticRes.data?.ok && Array.isArray(staticRes.data.products)) {
+      const staticResult: CatalogResponse = {
+        source: 'wordpress',
+        products: staticRes.data.products.map(mapWooProductToAppProduct),
+        categories: Array.isArray(staticRes.data.categories)
+          ? staticRes.data.categories
+              .filter(isValidWooCategory)
+              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+          : partialResult?.categories || [],
+        lastSyncAt: new Date().toISOString(),
+      };
+      persistCachedStoreCatalog(staticResult);
+      return staticResult;
     }
   }
 

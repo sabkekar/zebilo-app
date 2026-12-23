@@ -3041,7 +3041,8 @@ test('40. WordPress-managed promo bundles replace hardcoded seeds and validate s
   assert.ok(mainPhp.includes('zabilo_bundles_form_present'));
   assert.ok(mainPhp.includes('wp_ajax_zabilo_search_wc_products'));
   assert.ok(mainPhp.includes('zabilo_evaluate_order_bundle_discount'));
-  assert.ok(mainPhp.includes("'bundles'               => zabilo_get_active_bundles_for_app($s)"));
+  assert.ok(mainPhp.includes('$active_bundles = zabilo_get_active_bundles_for_app($s);'));
+  assert.ok(mainPhp.includes("'bundles'               => $active_bundles"));
 });
 
 test('41. Mobile catalog loads progressively with retries/compact JSON and splash eliminates white flash', () => {
@@ -3120,11 +3121,45 @@ test('43. Remote config (banners, bundles, slots) caches locally, retries with l
   assert.ok(apiSrc.includes('return readCachedRemoteConfig() || SEED_REMOTE_CONFIG;'));
 
   // App hydrates from cache, never clobbers live config with fallback, and staggers catalogTask behind configTask
-  assert.ok(appSrc.includes('() => readCachedRemoteConfig() || SEED_REMOTE_CONFIG'));
+  assert.ok(appSrc.includes('() => initialCachedRemoteConfig || SEED_REMOTE_CONFIG'));
   assert.ok(appSrc.includes('loadedRemoteConfig.pluginDetected || !prev.pluginDetected'));
   assert.ok(appSrc.includes('await Promise.race(['));
   assert.ok(appSrc.includes('configTask,'));
   assert.ok(appSrc.includes('window.setTimeout(resolve, 4500)'));
+});
+
+test('44. Inline bundleProducts, targeted Store API bundle fallback, and NVMe static catalog snapshot eliminate missing bundles and PHP bottlenecks', () => {
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+
+  // WP plugin inline bundle products + atomic static JSON snapshot
+  assert.ok(mainPhp.includes('function zabilo_serialize_wc_product('));
+  assert.ok(mainPhp.includes('function zabilo_get_bundle_products_for_app('));
+  assert.ok(mainPhp.includes('function zabilo_write_static_catalog_snapshot('));
+  assert.ok(mainPhp.includes('function zabilo_get_static_catalog_url('));
+  assert.ok(mainPhp.includes("'bundleProducts'        => zabilo_get_bundle_products_for_app($active_bundles)"));
+  assert.ok(mainPhp.includes("'staticCatalogUrl'      => $static_catalog_url"));
+  assert.ok(mainPhp.includes('catalog-compact.json'));
+  assert.ok(mainPhp.includes('LOCK_EX'));
+  assert.ok(mainPhp.includes('AddOutputFilterByType DEFLATE application/json'));
+
+  // Client API & server preserve bundleProducts and validate same-origin staticCatalogUrl
+  assert.ok(apiSrc.includes('function sanitizeSameOriginStaticUrl('));
+  assert.ok(apiSrc.includes("parsed.origin !== allowedOrigin || !parsed.pathname.endsWith('.json')"));
+  assert.ok(apiSrc.includes('export async function fetchProductsByIds(ids: number[])'));
+  assert.ok(apiSrc.includes('staticCatalogUrl?: string'));
+  assert.ok(serverSrc.includes('bundleProducts:'));
+  assert.ok(serverSrc.includes('staticCatalogUrl: sanitizeSafeUpdateUrl('));
+
+  // App hydrates & preserves bundleProducts and fetches missing IDs independent of full catalog
+  assert.ok(appSrc.includes('bundleProductsRef.current'));
+  assert.ok(appSrc.includes('staticCatalogUrl: staticCatalogUrlRef.current'));
+  assert.ok(appSrc.includes('fetchProductsByIds(missingBundleIds)'));
 });
 
 

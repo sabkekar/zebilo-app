@@ -318,6 +318,8 @@ export interface ZabiloRemoteConfig {
   payment?: RemotePaymentConfig;
   appUpdate?: AppUpdateConfig;
   bundles?: PromoBundle[];
+  bundleProducts?: AppProduct[];
+  staticCatalogUrl?: string;
   cashback?: CashbackConfig;
   updatedAt?: string;
 }

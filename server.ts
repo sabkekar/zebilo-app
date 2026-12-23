@@ -677,6 +677,18 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
             : SEED_REMOTE_CONFIG.delivery.slots,
       },
       bundles: normalizePromoBundles(raw.bundles),
+      bundleProducts: Array.isArray((raw as { bundleProducts?: unknown }).bundleProducts)
+        ? ((raw as { bundleProducts?: unknown[] }).bundleProducts || [])
+            .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+            .map((entry) =>
+              'visualKey' in entry && typeof entry.price === 'number' && typeof entry.inStock === 'boolean'
+                ? (entry as unknown as AppProduct)
+                : mapWooProductToAppProduct(entry as unknown as Parameters<typeof mapWooProductToAppProduct>[0])
+            )
+        : [],
+      staticCatalogUrl: sanitizeSafeUpdateUrl(
+        (raw as { staticCatalogUrl?: string }).staticCatalogUrl
+      ),
       cashback:
         raw.cashback && typeof raw.cashback === 'object'
           ? {

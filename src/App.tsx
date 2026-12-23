@@ -99,6 +99,7 @@ import {
 import {
   addItemsToActiveOrder,
   cancelPendingOrder,
+  fetchProductsByIds,
   fetchPushNotifications,
   fetchStoreProductsByFilter,
   getAqayepardakhtPaymentStatus,
@@ -223,15 +224,30 @@ export default function App() {
       readCachedStoreCatalog(false) || readCachedStoreCatalog(true);
   }
   const initialCachedCatalog = initialCachedCatalogRef.current;
+  const initialCachedRemoteConfigRef = useRef<ZabiloRemoteConfig | null>(null);
+  if (initialCachedRemoteConfigRef.current === null) {
+    initialCachedRemoteConfigRef.current = readCachedRemoteConfig();
+  }
+  const initialCachedRemoteConfig = initialCachedRemoteConfigRef.current;
 
-  const [products, setProducts] = useState<AppProduct[]>(
-    () => initialCachedCatalog?.products ?? []
-  );
+  const [products, setProducts] = useState<AppProduct[]>(() => {
+    const cachedProds = initialCachedCatalog?.products ?? [];
+    const cachedBundleProds = initialCachedRemoteConfig?.bundleProducts ?? [];
+    return cachedBundleProds.length > 0
+      ? mergeCatalogProducts(cachedProds, cachedBundleProds)
+      : cachedProds;
+  });
   const [categories, setCategories] = useState<AppCategory[]>(
     () => initialCachedCatalog?.categories ?? []
   );
   const [remoteConfig, setRemoteConfig] = useState<ZabiloRemoteConfig>(
-    () => readCachedRemoteConfig() || SEED_REMOTE_CONFIG
+    () => initialCachedRemoteConfig || SEED_REMOTE_CONFIG
+  );
+  const bundleProductsRef = useRef<AppProduct[]>(
+    initialCachedRemoteConfig?.bundleProducts ?? []
+  );
+  const staticCatalogUrlRef = useRef<string | undefined>(
+    initialCachedRemoteConfig?.staticCatalogUrl
   );
   const [catalogSource, setCatalogSource] = useState<
     'wordpress' | 'unconfigured' | 'error'
@@ -450,6 +466,57 @@ export default function App() {
               ? loadedRemoteConfig
               : prev
           );
+          if (loadedRemoteConfig.pluginDetected) {
+            staticCatalogUrlRef.current = loadedRemoteConfig.staticCatalogUrl;
+          }
+          const inlineBundleProds = Array.isArray(loadedRemoteConfig.bundleProducts)
+            ? loadedRemoteConfig.bundleProducts
+            : [];
+          if (inlineBundleProds.length > 0) {
+            bundleProductsRef.current = mergeCatalogProducts(
+              bundleProductsRef.current,
+              inlineBundleProds
+            );
+            setProducts((prev) => mergeCatalogProducts(prev, inlineBundleProds));
+          }
+          // Backwards-compatible fast fallback for older WP plugin versions without inline bundleProducts:
+          // fetch only the few product IDs referenced by active bundles (~15KB, <1s) so bundles never
+          // vanish while waiting on the full catalog download.
+          const activeBundles = Array.isArray(loadedRemoteConfig.bundles)
+            ? loadedRemoteConfig.bundles
+            : [];
+          const knownIds = new Set<number>();
+          for (const bp of bundleProductsRef.current) {
+            knownIds.add(bp.id);
+            if (typeof bp.wpProductId === 'number' && bp.wpProductId > 0) {
+              knownIds.add(bp.wpProductId);
+            }
+          }
+          const missingBundleIds: number[] = [];
+          for (const b of activeBundles) {
+            if (!b || b.enabled === false) continue;
+            for (const spec of b.items || []) {
+              const pid = spec.wpProductId || spec.productId;
+              if (pid > 0 && !knownIds.has(pid) && !missingBundleIds.includes(pid)) {
+                missingBundleIds.push(pid);
+              }
+            }
+          }
+          if (missingBundleIds.length > 0) {
+            fetchProductsByIds(missingBundleIds)
+              .then((fetched) => {
+                if (fetched.length > 0) {
+                  bundleProductsRef.current = mergeCatalogProducts(
+                    bundleProductsRef.current,
+                    fetched
+                  );
+                  setProducts((prev) => mergeCatalogProducts(prev, fetched));
+                }
+              })
+              .catch(() => {
+                // Keep existing products if targeted bundle fetch fails transiently
+              });
+          }
           const checked = await checkForAppUpdate(loadedRemoteConfig.appUpdate);
           setUpdateEvaluation(checked.evaluation);
           setIsNativeAndroidUpdate(checked.isNativeAndroid);
@@ -471,8 +538,8 @@ export default function App() {
 
     const catalogTask = (async () => {
       try {
-        // Give the lightweight 6.7KB /config (banners, bundles, slots) a brief head start
-        // so the shared WordPress host isn't starved by the heavy full catalog query on cold start.
+        // Give the lightweight /config (banners, bundles, inline bundle products, staticCatalogUrl)
+        // a brief head start so the shared WordPress host isn't starved on cold start.
         if (!forceSync) {
           await Promise.race([
             configTask,
@@ -480,6 +547,7 @@ export default function App() {
           ]);
         }
         const catData = await getStoreCatalog(forceSync, {
+          staticCatalogUrl: staticCatalogUrlRef.current,
           onPartial: (partial) => {
             if (Array.isArray(partial.categories) && partial.categories.length > 0) {
               setCategories((prev) =>
@@ -487,9 +555,15 @@ export default function App() {
               );
             }
             if (Array.isArray(partial.products) && partial.products.length > 0) {
-              setProducts((prev) =>
-                prev.length === 0 ? partial.products : mergeCatalogProducts(prev, partial.products)
-              );
+              setProducts((prev) => {
+                const next =
+                  prev.length === 0
+                    ? partial.products
+                    : mergeCatalogProducts(prev, partial.products);
+                return bundleProductsRef.current.length > 0
+                  ? mergeCatalogProducts(next, bundleProductsRef.current)
+                  : next;
+              });
               setCatalogSource('wordpress');
             }
           },
@@ -499,9 +573,15 @@ export default function App() {
         const syncedCats = Array.isArray(catData.categories) ? catData.categories : [];
 
         if (syncedProds.length > 0) {
-          setProducts((prev) =>
-            forceSync || prev.length === 0 ? syncedProds : mergeCatalogProducts(prev, syncedProds)
-          );
+          setProducts((prev) => {
+            const base =
+              forceSync || prev.length === 0
+                ? syncedProds
+                : mergeCatalogProducts(prev, syncedProds);
+            return bundleProductsRef.current.length > 0
+              ? mergeCatalogProducts(base, bundleProductsRef.current)
+              : base;
+          });
         }
         if (syncedCats.length > 0) {
           setCategories(syncedCats);
