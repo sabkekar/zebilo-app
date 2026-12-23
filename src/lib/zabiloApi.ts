@@ -2245,6 +2245,58 @@ export async function validateCoupon(
   }
 }
 
+export async function reportOutOfStockDemand(payload: {
+  productId: number;
+  wpProductId?: number;
+  productName: string;
+  source: 'watch' | 'view';
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!payload || !payload.productName?.trim()) return;
+  try {
+    const token = await ensureNativeTokenLoaded();
+    const headers = token
+      ? buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' })
+      : { 'Content-Type': 'application/json', Accept: 'application/json' };
+    await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/demand/restock`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        productId: Math.max(0, Math.floor(Number(payload.productId) || 0)),
+        wpProductId: Math.max(0, Math.floor(Number(payload.wpProductId) || 0)),
+        productName: payload.productName.trim().slice(0, 120),
+        source: payload.source === 'watch' ? 'watch' : 'view',
+      }),
+    });
+  } catch {
+    // Silent fire-and-forget telemetry
+  }
+}
+
+export async function sendCartHeartbeat(payload: {
+  itemsCount: number;
+  totalPrice: number;
+  sampleItemName?: string;
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return;
+  try {
+    const headers = buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' });
+    await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/cart/heartbeat`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        itemsCount: Math.max(0, Math.floor(Number(payload.itemsCount) || 0)),
+        totalPrice: Math.max(0, Math.round(Number(payload.totalPrice) || 0)),
+        sampleItemName: (payload.sampleItemName || '').trim().slice(0, 120),
+      }),
+    });
+  } catch {
+    // Silent fire-and-forget heartbeat
+  }
+}
+
 export async function submitProductRequest(
   rawQuery: string,
   phone?: string

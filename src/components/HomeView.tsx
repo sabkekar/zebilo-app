@@ -25,6 +25,7 @@ import {
   findConsumptionReorderReminders,
   formatToman,
   getRootCategories,
+  getTopDiscountedProducts,
   resolveBannerAction,
   resolveBundleProducts,
   searchCatalogProducts,
@@ -57,7 +58,11 @@ interface HomeViewProps {
   catalogSource: 'wordpress' | 'unconfigured' | 'error';
   isSyncing: boolean;
   onSyncCatalog: () => void;
-  onOpenSearch: (initialQuery?: string, categoryId?: string) => void;
+  onOpenSearch: (
+    initialQuery?: string,
+    categoryId?: string,
+    options?: { onlyDiscounted?: boolean }
+  ) => void;
   onSelectCategory: (categoryId: string) => void;
   onSelectCategoryFilter?: (categoryId: string) => void;
   onOpenProduct: (product: AppProduct) => void;
@@ -164,6 +169,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const visibleProducts = useMemo(
     () => sortProductsInStockFirst(products),
+    [products]
+  );
+
+  const discountedProducts = useMemo(
+    () => getTopDiscountedProducts(products, 12),
     [products]
   );
 
@@ -957,7 +967,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onTouchMove={handleBannerTouchMove}
         onTouchEnd={handleBannerTouchEnd}
         onTouchCancel={handleBannerTouchEnd}
-        className="relative rounded-2xl sm:rounded-3xl overflow-hidden min-h-[132px] sm:min-h-[156px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
+        className="relative rounded-2xl overflow-hidden min-h-[108px] sm:min-h-[126px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
       >
         <div
           className={`flex w-full ${
@@ -977,7 +987,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             return (
               <div
                 key={slideKey}
-                className="relative w-full shrink-0 min-h-[132px] sm:min-h-[156px]"
+                className="relative w-full shrink-0 min-h-[108px] sm:min-h-[126px]"
               >
                 <img
                   src={imgSrc}
@@ -991,12 +1001,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 />
                 <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
 
-                <div className="relative z-10 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between min-h-[132px] sm:min-h-[156px] gap-2.5">
-                  <div className="max-w-md space-y-0.5 sm:space-y-1">
-                    <h2 className="text-base sm:text-xl font-extrabold text-white leading-snug line-clamp-1">
+                <div className="relative z-10 px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col justify-between min-h-[108px] sm:min-h-[126px] gap-2">
+                  <div className="max-w-md space-y-0.5">
+                    <h2 className="text-sm sm:text-lg font-extrabold text-white leading-snug line-clamp-1">
                       {slide.title}
                     </h2>
-                    <p className="text-sm sm:text-lg font-black text-[#86EFAC] leading-snug line-clamp-1">
+                    <p className="text-xs sm:text-base font-black text-[#86EFAC] leading-snug line-clamp-1">
                       {slide.highlight}
                     </p>
                     {slide.subtitle && (
@@ -1015,7 +1025,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         onClick={(e) => {
                           if (didSwipeRef.current) e.preventDefault();
                         }}
-                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
                         <ArrowLeft className="w-3.5 h-3.5" />
@@ -1033,7 +1043,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             onOpenSearch('');
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
                         <ArrowLeft className="w-3.5 h-3.5" />
@@ -1047,7 +1057,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {activeBanners.length > 1 && (
-          <div className="absolute bottom-4 left-4 sm:left-6 z-20 flex items-center gap-1.5">
+          <div className="absolute bottom-3 left-4 sm:left-5 z-20 flex items-center gap-1.5">
             {activeBanners.map((s, idx) => (
               <button
                 key={s.id || idx}
@@ -1311,6 +1321,50 @@ export const HomeView: React.FC<HomeViewProps> = ({
           const displayedShelves = categoryShelves.slice(0, visibleShelfCount);
           return (
             <div className="space-y-6">
+              {discountedProducts.length > 0 && (
+                <section
+                  data-testid="home-discounted-shelf"
+                  aria-label="پرتخفیف‌ترین‌ها"
+                  className="space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                        پرتخفیف‌ترین‌ها
+                      </h2>
+                      <span className="text-[11px] font-semibold text-rose-600 shrink-0 tabular-nums">
+                        {toPersianDigits(discountedProducts.length)} کالا
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
+                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
+                    >
+                      <span>مشاهده همه</span>
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory">
+                    {discountedProducts.map((product) => renderProductCard(product, true))}
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
+                      className="w-[132px] shrink-0 snap-start rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 hover:bg-rose-50 transition flex flex-col items-center justify-center gap-2 p-4 text-rose-600"
+                    >
+                      <span className="w-10 h-10 rounded-full bg-white border border-rose-200 flex items-center justify-center">
+                        <ArrowLeft className="w-5 h-5" />
+                      </span>
+                      <span className="text-xs font-extrabold text-center leading-5">
+                        همه تخفیف‌ها
+                      </span>
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {displayedShelves.map((shelf) => (
                 <section
                   key={shelf.category.id}

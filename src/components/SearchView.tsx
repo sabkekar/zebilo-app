@@ -16,10 +16,14 @@ import {
 } from 'lucide-react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
+  extractProductBrand,
   formatToman,
+  getAvailableBrands,
   getCategoryAncestorTrail,
   getCategoryTreeFilterTargets,
   getChildCategories,
+  matchesPriceFilter,
+  PRICE_FILTER_OPTIONS,
   productMatchesCategory,
   productMatchesSearchQuery,
   sortProductsInStockFirst,
@@ -35,6 +39,7 @@ interface SearchViewProps {
   categories: AppCategory[];
   initialQuery?: string;
   initialCategoryId?: string;
+  initialOnlyDiscounted?: boolean;
   userPhone?: string;
   cartQuantities: Record<number, number>;
   favoriteIds: Set<number>;
@@ -59,6 +64,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   categories,
   initialQuery = '',
   initialCategoryId,
+  initialOnlyDiscounted = false,
   userPhone,
   cartQuantities,
   favoriteIds,
@@ -80,8 +86,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
     initialCategoryId
   );
   const [sortMode, setSortMode] = useState<SortMode>('relevant');
-  const [onlyDiscounted, setOnlyDiscounted] = useState(false);
+  const [onlyDiscounted, setOnlyDiscounted] = useState(Boolean(initialOnlyDiscounted));
   const [onlyInStock, setOnlyInStock] = useState(false);
+  const [selectedBrand, setSelectedBrand] = useState('');
+  const [maxPrice, setMaxPrice] = useState(0);
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [requestText, setRequestText] = useState('');
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
@@ -214,9 +222,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
         selectedCategory
       : '');
 
-  const filteredProducts = useMemo(() => {
+  const scopedProducts = useMemo(() => {
     const q = query.trim();
-    const list = products.filter((p) => {
+    return products.filter((p) => {
       if (selectedCategory) {
         const matches =
           selectedCategoryFilterTargets.length > 0
@@ -226,10 +234,35 @@ export const SearchView: React.FC<SearchViewProps> = ({
             : productMatchesCategory(p, selectedCatObj || selectedCategory);
         if (!matches) return false;
       }
-      if (onlyInStock && !p.inStock) return false;
-      if (onlyDiscounted && !p.discountPercent) return false;
       if (!q) return true;
       return productMatchesSearchQuery(p, q);
+    });
+  }, [products, query, selectedCategory, selectedCatObj, selectedCategoryFilterTargets]);
+
+  const availableBrands = useMemo(
+    () => getAvailableBrands(scopedProducts),
+    [scopedProducts]
+  );
+
+  React.useEffect(() => {
+    if (selectedBrand && !availableBrands.includes(selectedBrand)) {
+      setSelectedBrand('');
+    }
+  }, [availableBrands, selectedBrand]);
+
+  const hasActiveFilters = Boolean(
+    onlyInStock || onlyDiscounted || selectedBrand || maxPrice > 0
+  );
+
+  const filteredProducts = useMemo(() => {
+    const list = scopedProducts.filter((p) => {
+      if (onlyInStock && !p.inStock) return false;
+      if (onlyDiscounted && !(p.discountPercent && p.discountPercent > 0)) return false;
+      if (selectedBrand && extractProductBrand(p) !== selectedBrand) return false;
+      if (maxPrice > 0 && (!p.inStock || !matchesPriceFilter(p.price, maxPrice))) {
+        return false;
+      }
+      return true;
     });
 
     const sorted = [...list];
@@ -251,13 +284,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
     }
     return sortProductsInStockFirst(sorted);
   }, [
-    products,
-    query,
-    selectedCategory,
-    selectedCatObj,
-    selectedCategoryFilterTargets,
+    scopedProducts,
     onlyInStock,
     onlyDiscounted,
+    selectedBrand,
+    maxPrice,
     sortMode,
   ]);
 
@@ -621,16 +652,89 @@ export const SearchView: React.FC<SearchViewProps> = ({
             <span>فقط تخفیف‌دار</span>
           </button>
         </div>
+
+        {/* Brand & Quick Price Filters */}
+        <div className="w-full pt-2 mt-1 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          {availableBrands.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+              <span className="text-[11px] font-semibold text-slate-500">برند:</span>
+              <select
+                data-testid="brand-filter-select"
+                aria-label="فیلتر بر اساس برند"
+                value={selectedBrand}
+                onChange={(e) => setSelectedBrand(e.target.value)}
+                className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer max-w-[140px]"
+              >
+                <option value="">همه برندها</option>
+                {availableBrands.map((brand) => (
+                  <option key={brand} value={brand}>
+                    {brand}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+            <span className="text-[11px] font-semibold text-slate-500">قیمت:</span>
+            <select
+              data-testid="price-filter-select"
+              aria-label="فیلتر بر اساس بازه قیمت"
+              value={maxPrice}
+              onChange={(e) => setMaxPrice(Number(e.target.value) || 0)}
+              className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer"
+            >
+              {PRICE_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.maxPrice} value={opt.maxPrice}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyInStock(false);
+                setOnlyDiscounted(false);
+                setSelectedBrand('');
+                setMaxPrice(0);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition mr-auto"
+            >
+              <X className="w-3 h-3" />
+              <span>پاک کردن فیلترها</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Product Results List */}
       {filteredProducts.length === 0 ? (
         isLoadingMore ? (
-          <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-2">
-            <p className="text-sm font-bold text-[#0F7B33]">
-              در حال دریافت محصولات این دسته‌بندی...
-            </p>
-            <p className="text-xs text-slate-500">لطفاً چند لحظه صبر کنید.</p>
+          <div
+            data-testid="category-loading-skeleton"
+            aria-label="در حال دریافت محصولات"
+            className="grid grid-cols-1 lg:grid-cols-2 gap-3"
+          >
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={`skeleton-${idx}`}
+                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex items-center gap-3 animate-pulse"
+              >
+                <div className="w-24 h-24 rounded-2xl bg-slate-200/75 shrink-0" />
+                <div className="flex-1 min-w-0 space-y-2.5">
+                  <div className="h-3.5 w-3/4 rounded-md bg-slate-200/80" />
+                  <div className="h-2.5 w-1/2 rounded-md bg-slate-100" />
+                  <div className="h-3 w-1/3 rounded-md bg-slate-100" />
+                  <div className="flex items-center justify-between pt-1">
+                    <div className="h-4 w-20 rounded-md bg-slate-200/80" />
+                    <div className="h-8 w-24 rounded-xl bg-slate-200/70" />
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-3">
@@ -647,6 +751,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
               setSelectedCategory(undefined);
               setOnlyDiscounted(false);
               setOnlyInStock(false);
+              setSelectedBrand('');
+              setMaxPrice(0);
             }}
             className="px-5 py-2.5 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-xs font-bold"
           >

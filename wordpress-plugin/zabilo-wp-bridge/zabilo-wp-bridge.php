@@ -21,6 +21,9 @@ define('ZABILO_REFERRALS_OPTION', 'zabilo_referrals_v1');
 define('ZABILO_WALLET_SETTINGS_OPTION', 'zabilo_wallet_referral_settings_v1');
 define('ZABILO_WALLET_DB_VERSION', '1');
 define('ZABILO_WALLET_DB_VERSION_OPTION', 'zabilo_wallet_db_version');
+define('ZABILO_RESTOCK_DEMAND_OPTION', 'zabilo_restock_demand_stats');
+define('ZABILO_ABANDONED_CARTS_OPTION', 'zabilo_abandoned_carts');
+define('ZABILO_ABANDONED_CART_NOTICES_OPTION', 'zabilo_abandoned_cart_notices');
 
 function zabilo_default_settings() {
   return array(
@@ -53,6 +56,8 @@ function zabilo_default_settings() {
     'scheduled_only_categories'=> '',
     'same_day_cutoff_hour'     => 20,
     'pending_expire_minutes'   => 15,
+    'abandoned_cart_enabled'       => true,
+    'abandoned_cart_delay_minutes' => 90,
     'auto_assign_single_courier' => false,
     'app_latest_version'       => '2.9.7',
     'app_min_version'          => '1.0.0',
@@ -1370,6 +1375,9 @@ function zabilo_schedule_pending_cleanup_cron() {
   if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_expire_pending_orders')) {
     wp_schedule_event(time() + 60, 'zabilo_five_minutes', 'zabilo_cron_expire_pending_orders');
   }
+  if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_abandoned_carts')) {
+    wp_schedule_event(time() + 180, 'zabilo_five_minutes', 'zabilo_cron_abandoned_carts');
+  }
 }
 
 function zabilo_activate_bridge_plugin() {
@@ -1386,6 +1394,7 @@ function zabilo_activate_bridge_plugin() {
 function zabilo_deactivate_bridge_plugin() {
   if (function_exists('wp_clear_scheduled_hook')) {
     wp_clear_scheduled_hook('zabilo_cron_expire_pending_orders');
+    wp_clear_scheduled_hook('zabilo_cron_abandoned_carts');
   }
 }
 
@@ -1669,6 +1678,155 @@ function zabilo_expire_abandoned_pending_orders($force = false) {
 add_action('zabilo_cron_expire_pending_orders', function () {
   zabilo_expire_abandoned_pending_orders(true);
 });
+
+function zabilo_clear_abandoned_cart_for_phone($phone) {
+  $clean_phone = zabilo_normalize_iran_phone($phone);
+  if ($clean_phone === '') {
+    return;
+  }
+  $carts = get_option(ZABILO_ABANDONED_CARTS_OPTION, array());
+  if (!is_array($carts) || !isset($carts[$clean_phone])) {
+    return;
+  }
+  unset($carts[$clean_phone]);
+  update_option(ZABILO_ABANDONED_CARTS_OPTION, $carts, false);
+}
+
+function zabilo_customer_placed_order_since($phone, $since_ts) {
+  if (!function_exists('wc_get_orders') || $phone === '') {
+    return false;
+  }
+  $args = array(
+    'limit'        => 1,
+    'return'       => 'ids',
+    'status'       => array('wc-pending', 'wc-processing', 'wc-on-hold', 'wc-out-for-delivery', 'wc-completed'),
+    'date_created' => '>=' . (int) max(0, $since_ts),
+    'meta_key'     => '_billing_phone',
+    'meta_value'   => $phone,
+  );
+  $ids = wc_get_orders($args);
+  if (!empty($ids)) {
+    return true;
+  }
+  $wp_user = zabilo_find_user_by_phone($phone);
+  if ($wp_user instanceof WP_User) {
+    $user_ids = wc_get_orders(array(
+      'limit'        => 1,
+      'return'       => 'ids',
+      'status'       => array('wc-pending', 'wc-processing', 'wc-on-hold', 'wc-out-for-delivery', 'wc-completed'),
+      'date_created' => '>=' . (int) max(0, $since_ts),
+      'customer_id'  => (int) $wp_user->ID,
+    ));
+    if (!empty($user_ids)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function zabilo_process_abandoned_carts_cron() {
+  $s = zabilo_get_settings();
+  if (empty($s['abandoned_cart_enabled'])) {
+    return 0;
+  }
+  $delay_minutes = min(720, max(30, (int) ($s['abandoned_cart_delay_minutes'] ?? 90)));
+  $delay_seconds = $delay_minutes * 60;
+  $now = time();
+  $prune_after = 48 * 3600;
+
+  $carts = get_option(ZABILO_ABANDONED_CARTS_OPTION, array());
+  if (!is_array($carts) || empty($carts)) {
+    return 0;
+  }
+
+  $dirty = false;
+  $sent_count = 0;
+  $notices = get_option(ZABILO_ABANDONED_CART_NOTICES_OPTION, array());
+  if (!is_array($notices)) {
+    $notices = array();
+  }
+
+  foreach ($carts as $phone => $entry) {
+    if (!is_array($entry)) {
+      unset($carts[$phone]);
+      $dirty = true;
+      continue;
+    }
+    $updated_at = (int) ($entry['updatedAt'] ?? 0);
+    $items_count = (int) ($entry['itemsCount'] ?? 0);
+    if ($items_count <= 0 || $updated_at <= 0 || ($now - $updated_at) > $prune_after) {
+      unset($carts[$phone]);
+      $dirty = true;
+      continue;
+    }
+    if (!empty($entry['reminded'])) {
+      continue;
+    }
+    if (($now - $updated_at) < $delay_seconds) {
+      continue;
+    }
+
+    if (zabilo_customer_placed_order_since((string) $phone, $updated_at)) {
+      unset($carts[$phone]);
+      $dirty = true;
+      continue;
+    }
+
+    $user_id = (int) ($entry['userId'] ?? 0);
+    $carts[$phone]['reminded'] = true;
+    $carts[$phone]['remindedAt'] = $now;
+    $dirty = true;
+    $sent_count++;
+
+    $sample_name = sanitize_text_field((string) ($entry['sampleItemName'] ?? ''));
+    $total_price = (int) ($entry['totalPrice'] ?? 0);
+    $title = 'سبد خرید شما هنوز منتظر است';
+    $message = $sample_name !== ''
+      ? '«' . $sample_name . '» و اقلام سبد خرید شما آماده ثبت سفارش هستند.'
+      : 'اقلام انتخاب‌شده در سبد خرید شما هنوز ثبت نهایی نشده‌اند.';
+
+    $notice_item = array(
+      'phone'       => (string) $phone,
+      'userId'      => $user_id,
+      'title'       => $title,
+      'message'     => $message,
+      'itemsCount'  => $items_count,
+      'totalPrice'  => $total_price,
+      'createdAt'   => gmdate('c'),
+    );
+    array_unshift($notices, $notice_item);
+
+    /**
+     * Extension hook for companion push/SMS plugins to deliver abandoned cart reminders.
+     */
+    do_action('zabilo_abandoned_cart_reminder', $user_id, (string) $phone, $notice_item);
+  }
+
+  if ($dirty) {
+    update_option(ZABILO_ABANDONED_CARTS_OPTION, $carts, false);
+  }
+  if ($sent_count > 0) {
+    update_option(ZABILO_ABANDONED_CART_NOTICES_OPTION, array_slice($notices, 0, 100), false);
+  }
+  return $sent_count;
+}
+add_action('zabilo_cron_abandoned_carts', 'zabilo_process_abandoned_carts_cron');
+
+function zabilo_on_order_clear_abandoned_cart($order_id) {
+  if (!function_exists('wc_get_order')) {
+    return;
+  }
+  $order = wc_get_order($order_id);
+  if (!$order) {
+    return;
+  }
+  $phone = (string) $order->get_billing_phone();
+  if ($phone !== '') {
+    zabilo_clear_abandoned_cart_for_phone($phone);
+  }
+}
+add_action('woocommerce_new_order', 'zabilo_on_order_clear_abandoned_cart', 20);
+add_action('woocommerce_checkout_order_processed', 'zabilo_on_order_clear_abandoned_cart', 20);
 
 function zabilo_count_slot_orders($slot_id, $delivery_date_ymd) {
   $clean_slot = sanitize_key((string) $slot_id);
@@ -5510,6 +5668,120 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  // Track out-of-stock product demand (watch clicks & out-of-stock views) with lightweight dedupe
+  register_rest_route('zabilo/v1', '/demand/restock', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => function (WP_REST_Request $req) {
+      $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+      $wp_product_id = absint($req->get_param('wpProductId') ?? 0);
+      $product_id = absint($req->get_param('productId') ?? 0);
+      $canonical_id = $wp_product_id > 0 ? $wp_product_id : $product_id;
+      $product_name = sanitize_text_field((string) ($req->get_param('productName') ?? ''));
+      $source = sanitize_key((string) ($req->get_param('source') ?? 'view'));
+      if ($source !== 'watch') {
+        $source = 'view';
+      }
+      if ($canonical_id <= 0 || $product_name === '') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'اطلاعات کالا ناقص است.'), 400);
+      }
+
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $actor = $verified_phone !== '' ? $verified_phone : $ip;
+      $dedupe_key = 'zabilo_rst_' . md5($actor . '|' . $canonical_id . '|' . $source);
+      if (get_transient($dedupe_key)) {
+        return rest_ensure_response(array('ok' => true, 'deduped' => true));
+      }
+      set_transient($dedupe_key, 1, 6 * HOUR_IN_SECONDS);
+
+      $stats = get_option(ZABILO_RESTOCK_DEMAND_OPTION, array());
+      if (!is_array($stats)) {
+        $stats = array();
+      }
+      $key = (string) $canonical_id;
+      $existing = isset($stats[$key]) && is_array($stats[$key]) ? $stats[$key] : array(
+        'productId'   => $product_id,
+        'wpProductId' => $wp_product_id,
+        'productName' => $product_name,
+        'watchCount'  => 0,
+        'viewCount'   => 0,
+        'lastAt'      => gmdate('c'),
+      );
+      $existing['productName'] = $product_name;
+      if ($wp_product_id > 0) {
+        $existing['wpProductId'] = $wp_product_id;
+      }
+      if ($source === 'watch') {
+        $existing['watchCount'] = (int) ($existing['watchCount'] ?? 0) + 1;
+      } else {
+        $existing['viewCount'] = (int) ($existing['viewCount'] ?? 0) + 1;
+      }
+      $existing['lastAt'] = gmdate('c');
+      $stats[$key] = $existing;
+
+      uasort($stats, function ($a, $b) {
+        $score_a = ((int) ($a['watchCount'] ?? 0)) * 3 + (int) ($a['viewCount'] ?? 0);
+        $score_b = ((int) ($b['watchCount'] ?? 0)) * 3 + (int) ($b['viewCount'] ?? 0);
+        if ($score_b !== $score_a) {
+          return $score_b - $score_a;
+        }
+        return strcmp((string) ($b['lastAt'] ?? ''), (string) ($a['lastAt'] ?? ''));
+      });
+      if (count($stats) > 200) {
+        $stats = array_slice($stats, 0, 200, true);
+      }
+      update_option(ZABILO_RESTOCK_DEMAND_OPTION, $stats, false);
+
+      return rest_ensure_response(array('ok' => true));
+    },
+  ));
+
+  // Authenticated customer cart heartbeat for abandoned-cart reminders
+  register_rest_route('zabilo/v1', '/cart/heartbeat', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => function (WP_REST_Request $req) {
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      if ($verified_phone === '') {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'نیاز به ورود به حساب کاربری.'), 401);
+      }
+
+      $items_count = max(0, (int) $req->get_param('itemsCount'));
+      $total_price = max(0, (int) $req->get_param('totalPrice'));
+      $sample_item = sanitize_text_field((string) ($req->get_param('sampleItemName') ?? ''));
+
+      if ($items_count <= 0) {
+        zabilo_clear_abandoned_cart_for_phone($verified_phone);
+        return rest_ensure_response(array('ok' => true, 'cleared' => true));
+      }
+
+      $carts = get_option(ZABILO_ABANDONED_CARTS_OPTION, array());
+      if (!is_array($carts)) {
+        $carts = array();
+      }
+      $wp_user = zabilo_find_user_by_phone($verified_phone);
+      $carts[$verified_phone] = array(
+        'phone'          => $verified_phone,
+        'userId'         => $wp_user instanceof WP_User ? (int) $wp_user->ID : 0,
+        'itemsCount'     => $items_count,
+        'totalPrice'     => $total_price,
+        'sampleItemName' => $sample_item,
+        'updatedAt'      => time(),
+        'reminded'       => false,
+      );
+
+      if (count($carts) > 300) {
+        uasort($carts, function ($a, $b) {
+          return ((int) ($b['updatedAt'] ?? 0)) - ((int) ($a['updatedAt'] ?? 0));
+        });
+        $carts = array_slice($carts, 0, 300, true);
+      }
+      update_option(ZABILO_ABANDONED_CARTS_OPTION, $carts, false);
+
+      return rest_ensure_response(array('ok' => true));
+    },
+  ));
+
   // Public FAQs managed from WordPress Admin
   register_rest_route('zabilo/v1', '/faqs', array(
     'methods'             => 'GET',
@@ -6677,6 +6949,10 @@ function zabilo_render_admin_page() {
   }
 
   $saved_notice = '';
+  if (isset($_POST['zabilo_clear_restock_demand']) && check_admin_referer('zabilo_clear_restock_demand')) {
+    delete_option(ZABILO_RESTOCK_DEMAND_OPTION);
+    $saved_notice = 'گزارش کالاهای ناموجودِ پرتقاضا با موفقیت پاک‌سازی شد.';
+  }
   if (isset($_POST['zabilo_save_btn']) && check_admin_referer('zabilo_save_settings')) {
     $current = zabilo_get_settings();
 
@@ -6796,6 +7072,12 @@ function zabilo_render_admin_page() {
       'scheduled_only_categories' => sanitize_text_field($_POST['scheduled_only_categories'] ?? ''),
       'same_day_cutoff_hour'      => min(23, max(0, (int) ($_POST['same_day_cutoff_hour'] ?? 20))),
       'pending_expire_minutes'    => min(120, max(5, (int) ($_POST['pending_expire_minutes'] ?? 15))),
+      'abandoned_cart_enabled'       => !empty($_POST['zabilo_abandoned_cart_form_present'])
+        ? !empty($_POST['abandoned_cart_enabled'])
+        : !empty($current['abandoned_cart_enabled']),
+      'abandoned_cart_delay_minutes' => !empty($_POST['zabilo_abandoned_cart_form_present'])
+        ? min(720, max(30, (int) ($_POST['abandoned_cart_delay_minutes'] ?? 90)))
+        : min(720, max(30, (int) ($current['abandoned_cart_delay_minutes'] ?? 90))),
       'auto_assign_single_courier'=> !empty($_POST['auto_assign_single_courier']),
       'app_latest_version'        => sanitize_text_field(wp_unslash($_POST['app_latest_version'] ?? '2.9.7')),
       'app_min_version'           => sanitize_text_field(wp_unslash($_POST['app_min_version'] ?? '1.0.0')),
@@ -6975,6 +7257,21 @@ function zabilo_render_admin_page() {
             <td>
               <input type="text" dir="ltr" class="regular-text" name="support_phone" value="<?php echo esc_attr($s['support_phone']); ?>" placeholder="02188001234" />
               <p class="description">این شماره برای تماس مستقیم در بخش پشتیبانی و کارت سفارش‌های لغو شده اپلیکیشن نمایش داده می‌شود.</p>
+            </td>
+          </tr>
+          <tr>
+            <th>یادآوری خودکار سبد خرید رهاشده</th>
+            <td>
+              <input type="hidden" name="zabilo_abandoned_cart_form_present" value="1" />
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-left:14px;">
+                <input type="checkbox" name="abandoned_cart_enabled" value="1" <?php checked(!empty($s['abandoned_cart_enabled'])); ?> />
+                <span>فعال‌سازی یادآوری خودکار برای مشتریان واردشده</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;">
+                <span>زمان ارسال یادآوری (دقیقه پس از رها شدن سبد):</span>
+                <input type="number" dir="ltr" name="abandoned_cart_delay_minutes" min="30" max="720" value="<?php echo (int) ($s['abandoned_cart_delay_minutes'] ?? 90); ?>" style="width:90px;" />
+              </label>
+              <p class="description">برای هر سبد رهاشده حداکثر یک یادآوری ارسال می‌شود (در صورتی که مشتری پس از آن سفارشی ثبت نکرده باشد). مقدار مجاز: ۳۰ تا ۷۲۰ دقیقه.</p>
             </td>
           </tr>
         </table>
@@ -7376,6 +7673,72 @@ function zabilo_render_admin_page() {
         </ul>
       <?php else: ?>
         <p style="margin:0;color:#646970;">هنوز درخواست محصولی ثبت نشده است. درخواست‌های ثبت‌شده از بخش جستجوی اپلیکیشن در این بخش و منوی «درخواست‌های محصول» نمایش داده می‌شوند.</p>
+      <?php endif; ?>
+    </div>
+
+    <?php
+      $restock_stats = get_option(ZABILO_RESTOCK_DEMAND_OPTION, array());
+      if (!is_array($restock_stats)) {
+        $restock_stats = array();
+      }
+      $abandoned_carts_list = get_option(ZABILO_ABANDONED_CARTS_OPTION, array());
+      $active_abandoned_count = is_array($abandoned_carts_list) ? count($abandoned_carts_list) : 0;
+    ?>
+    <div style="background:#fff;padding:16px;border:1px solid #dcdcde;border-radius:8px;margin-top:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
+        <div>
+          <h2 style="margin:0;">گزارش کالاهای ناموجودِ پرتقاضا</h2>
+          <p class="description" style="margin:4px 0 0 0;">
+            کالاهایی که کاربران با وجود ناموجودی روی «موجود شد خبرم کن» زده‌اند یا صفحه آن‌ها را بازدید کرده‌اند (سبدهای رهاشده فعال در صف یادآوری: <?php echo (int) $active_abandoned_count; ?>).
+          </p>
+        </div>
+        <?php if (!empty($restock_stats)): ?>
+          <form method="post" style="margin:0;">
+            <?php wp_nonce_field('zabilo_clear_restock_demand'); ?>
+            <button type="submit" name="zabilo_clear_restock_demand" value="1" class="button button-secondary" onclick="return confirm('آیا از پاک کردن گزارش کالاهای ناموجودِ پرتقاضا مطمئن هستید؟');">
+              پاک کردن گزارش
+            </button>
+          </form>
+        <?php endif; ?>
+      </div>
+      <?php if (!empty($restock_stats)): ?>
+        <table class="widefat fixed striped" style="margin-top:8px;">
+          <thead>
+            <tr>
+              <th>نام کالا</th>
+              <th style="width:170px;">تعداد «موجود شد خبرم کن»</th>
+              <th style="width:150px;">تعداد بازدید ناموجود</th>
+              <th style="width:170px;">آخرین درخواست</th>
+              <th style="width:130px;">اقدام</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach (array_slice($restock_stats, 0, 30, true) as $rst_item): ?>
+              <?php
+                $wp_pid = (int) ($rst_item['wpProductId'] ?? 0);
+                $edit_link = $wp_pid > 0 ? admin_url('post.php?post=' . $wp_pid . '&action=edit') : '';
+                $last_raw = (string) ($rst_item['lastAt'] ?? '');
+                $last_ts = $last_raw !== '' ? strtotime($last_raw) : false;
+                $last_display = $last_ts ? date_i18n('Y/m/d H:i', $last_ts) : '—';
+              ?>
+              <tr>
+                <td><strong><?php echo esc_html((string) ($rst_item['productName'] ?? '—')); ?></strong></td>
+                <td><strong><?php echo (int) ($rst_item['watchCount'] ?? 0); ?></strong></td>
+                <td><?php echo (int) ($rst_item['viewCount'] ?? 0); ?></td>
+                <td><span dir="ltr"><?php echo esc_html($last_display); ?></span></td>
+                <td>
+                  <?php if ($edit_link !== ''): ?>
+                    <a class="button button-small" href="<?php echo esc_url($edit_link); ?>">ویرایش کالا</a>
+                  <?php else: ?>
+                    <span style="color:#646970;">—</span>
+                  <?php endif; ?>
+                </td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      <?php else: ?>
+        <p style="margin:0;color:#646970;">هنوز تقاضایی برای کالاهای ناموجود ثبت نشده است.</p>
       <?php endif; ?>
     </div>
   </div>

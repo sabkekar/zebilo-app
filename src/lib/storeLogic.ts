@@ -4396,6 +4396,101 @@ export function buildHomeCategoryShelves(
   return shelves.sort((a, b) => b.score - a.score).slice(0, maxShelves);
 }
 
+export interface PriceFilterOption {
+  label: string;
+  maxPrice: number;
+}
+
+export const PRICE_FILTER_OPTIONS: PriceFilterOption[] = [
+  { label: 'همه قیمت‌ها', maxPrice: 0 },
+  { label: 'تا ۱۰۰ هزار تومان', maxPrice: 100000 },
+  { label: 'تا ۲۵۰ هزار تومان', maxPrice: 250000 },
+  { label: 'تا ۵۰۰ هزار تومان', maxPrice: 500000 },
+  { label: 'تا ۱ میلیون تومان', maxPrice: 1000000 },
+];
+
+export function matchesPriceFilter(price: number, maxPrice: number): boolean {
+  if (!Number.isFinite(maxPrice) || maxPrice <= 0) return true;
+  if (!Number.isFinite(price) || price < 0) return false;
+  return price <= maxPrice;
+}
+
+export function getTopDiscountedProducts(
+  products: AppProduct[],
+  limit = 12
+): AppProduct[] {
+  const safeLimit = Math.max(0, Math.floor(limit));
+  if (safeLimit === 0) return [];
+  return products
+    .filter((p) => Boolean(p && p.inStock && (p.discountPercent || 0) > 0))
+    .sort((a, b) => {
+      const discDiff = (b.discountPercent || 0) - (a.discountPercent || 0);
+      if (discDiff !== 0) return discDiff;
+      return (b.salesCount || 0) - (a.salesCount || 0);
+    })
+    .slice(0, safeLimit);
+}
+
+const IGNORED_BRAND_VALUES = new Set([
+  '',
+  '-',
+  '—',
+  '–',
+  'نامشخص',
+  'ندارد',
+  'بدون برند',
+  'متفرقه',
+  'سایر',
+  'unknown',
+  'n/a',
+  'na',
+  'none',
+]);
+
+function normalizeBrandLabel(raw: unknown): string {
+  const clean = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.length > 40) return '';
+  const lowered = clean.toLowerCase();
+  if (IGNORED_BRAND_VALUES.has(lowered)) return '';
+  return clean;
+}
+
+export function extractProductBrand(product: AppProduct): string {
+  const fromSpec = normalizeBrandLabel(product.specs?.brand);
+  if (fromSpec) return fromSpec;
+
+  if (Array.isArray(product.attributeSpecs)) {
+    for (const attr of product.attributeSpecs) {
+      if (!attr || !attr.name) continue;
+      if (/(برند|brand)/i.test(attr.name)) {
+        const val = normalizeBrandLabel(attr.value);
+        if (val) return val;
+      }
+    }
+  }
+
+  return '';
+}
+
+export function getAvailableBrands(products: AppProduct[]): string[] {
+  const counts = new Map<string, number>();
+  for (const product of products) {
+    const brand = extractProductBrand(product);
+    if (!brand) continue;
+    counts.set(brand, (counts.get(brand) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0].localeCompare(b[0], 'fa');
+    })
+    .map(([brand]) => brand);
+}
+
+
 
 
 

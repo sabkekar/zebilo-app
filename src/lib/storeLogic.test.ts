@@ -3468,4 +3468,142 @@ test('47. Category parent-child hierarchy (2-row Home roots + below-banner subca
   assert.ok(mainPhp.includes("'parent' => (int) $t->parent,"));
 });
 
+test('Top discounted shelf, brand/price filters, skeleton loader, restock demand report, and abandoned-cart reminder wire cleanly', async () => {
+  const {
+    extractProductBrand,
+    getAvailableBrands,
+    getTopDiscountedProducts,
+    matchesPriceFilter,
+    PRICE_FILTER_OPTIONS,
+  } = await import('./storeLogic');
+
+  const mkProd = (overrides: Partial<import('./storeLogic').AppProduct>): import('./storeLogic').AppProduct => ({
+    id: 1,
+    name: 'کالا',
+    subtitle: '',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    price: 100000,
+    rating: 4,
+    reviewCount: 10,
+    salesCount: 1,
+    inStock: true,
+    stockQuantity: 10,
+    visualKey: 'dairy',
+    description: '',
+    specs: { brand: '', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+    ...overrides,
+  });
+
+  const sampleProducts = [
+    mkProd({
+      id: 1,
+      name: 'شیر کاله',
+      price: 85000,
+      discountPercent: 15,
+      salesCount: 50,
+      specs: { brand: 'کاله', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+    }),
+    mkProd({
+      id: 2,
+      name: 'پنیر کاله',
+      price: 140000,
+      discountPercent: 30,
+      salesCount: 10,
+      specs: { brand: 'کاله', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+    }),
+    mkProd({
+      id: 3,
+      name: 'ماست ناموجود پرتخفیف',
+      price: 90000,
+      discountPercent: 50,
+      salesCount: 999,
+      inStock: false,
+      specs: { brand: 'رامک', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+    }),
+    mkProd({
+      id: 4,
+      name: 'کره میهن',
+      price: 260000,
+      discountPercent: 30,
+      salesCount: 40,
+      specs: { brand: 'نامشخص', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+      attributeSpecs: [{ name: 'برند سازنده', value: 'میهن' }],
+    }),
+    mkProd({
+      id: 5,
+      name: 'نوشابه بدون تخفیف',
+      price: 45000,
+      discountPercent: 0,
+      specs: { brand: '—', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+      attributeSpecs: [{ name: 'Brand', value: 'بدون برند' }],
+    }),
+  ];
+
+  // Top discounted strictly excludes out-of-stock & 0% items and sorts by discount then sales
+  const topDisc = getTopDiscountedProducts(sampleProducts, 10);
+  assert.deepEqual(
+    topDisc.map((p) => p.id),
+    [4, 2, 1]
+  );
+  assert.equal(getTopDiscountedProducts(sampleProducts, 2).length, 2);
+
+  // Brand extraction ignores placeholders and falls back to attributeSpecs
+  assert.equal(extractProductBrand(sampleProducts[0]), 'کاله');
+  assert.equal(extractProductBrand(sampleProducts[3]), 'میهن');
+  assert.equal(extractProductBrand(sampleProducts[4]), '');
+
+  // Available brands sorted by frequency desc then Persian alphabetical
+  assert.deepEqual(getAvailableBrands(sampleProducts), ['کاله', 'رامک', 'میهن']);
+
+  // Quick price filter options and matching
+  assert.ok(PRICE_FILTER_OPTIONS.length >= 5);
+  assert.equal(matchesPriceFilter(9999999, 0), true);
+  assert.equal(matchesPriceFilter(85000, 100000), true);
+  assert.equal(matchesPriceFilter(100000, 100000), true);
+  assert.equal(matchesPriceFilter(140000, 100000), false);
+  assert.equal(matchesPriceFilter(260000, 250000), false);
+  assert.equal(matchesPriceFilter(260000, 500000), true);
+
+  // Structural checks across frontend and WordPress plugin
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  assert.ok(homeSrc.includes('data-testid="home-discounted-shelf"'));
+  assert.ok(homeSrc.includes('getTopDiscountedProducts(products, 12)'));
+  assert.ok(homeSrc.includes('onlyDiscounted: true'));
+  assert.ok(homeSrc.includes('min-h-[108px] sm:min-h-[126px]'));
+
+  const searchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SearchView.tsx'), 'utf-8');
+  assert.ok(searchSrc.includes('initialOnlyDiscounted'));
+  assert.ok(searchSrc.includes('data-testid="brand-filter-select"'));
+  assert.ok(searchSrc.includes('data-testid="price-filter-select"'));
+  assert.ok(searchSrc.includes('data-testid="category-loading-skeleton"'));
+  assert.ok(searchSrc.includes('getAvailableBrands('));
+  assert.ok(searchSrc.includes('matchesPriceFilter('));
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(appSrc.includes('searchInitOnlyDiscounted'));
+  assert.ok(appSrc.includes('reportOutOfStockDemand('));
+  assert.ok(appSrc.includes('sendCartHeartbeat('));
+
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.ok(apiSrc.includes('/wp-json/zabilo/v1/demand/restock'));
+  assert.ok(apiSrc.includes('/wp-json/zabilo/v1/cart/heartbeat'));
+
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes('* Version: 2.2.9'));
+  assert.ok(mainPhp.includes("define('ZABILO_RESTOCK_DEMAND_OPTION', 'zabilo_restock_demand_stats');"));
+  assert.ok(mainPhp.includes("define('ZABILO_ABANDONED_CARTS_OPTION', 'zabilo_abandoned_carts');"));
+  assert.ok(mainPhp.includes("'/demand/restock'"));
+  assert.ok(mainPhp.includes("'/cart/heartbeat'"));
+  assert.ok(mainPhp.includes('zabilo_cron_abandoned_carts'));
+  assert.ok(mainPhp.includes('zabilo_abandoned_cart_form_present'));
+  assert.ok(mainPhp.includes('zabilo_clear_restock_demand'));
+  assert.ok(mainPhp.includes('گزارش کالاهای ناموجودِ پرتقاضا'));
+  assert.ok(mainPhp.includes('یادآوری خودکار سبد خرید رهاشده'));
+});
+
+
 

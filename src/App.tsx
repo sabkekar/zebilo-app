@@ -117,8 +117,10 @@ import {
   markPushNotificationReadLocal,
   readCachedRemoteConfig,
   readCachedStoreCatalog,
+  reportOutOfStockDemand,
   retryAqayepardakhtPayment,
   saveCustomerAddresses,
+  sendCartHeartbeat,
   syncOrderToWp,
   trackPushNotificationOpen,
   updateUserProfile,
@@ -214,6 +216,7 @@ export default function App() {
   const [searchInitCategory, setSearchInitCategory] = useState<string | undefined>(
     undefined
   );
+  const [searchInitOnlyDiscounted, setSearchInitOnlyDiscounted] = useState(false);
   const [ordersFilter, setOrdersFilter] = useState<OrderStatus | 'all'>('all');
 
   const initialCachedCatalogRef = useRef<ReturnType<typeof readCachedStoreCatalog> | undefined>(
@@ -413,6 +416,31 @@ export default function App() {
       }
     }
   }, [cartItems]);
+
+  const hadCartItemsRef = useRef(false);
+  useEffect(() => {
+    if (!isAuthenticated || !userPhone) return;
+    const itemsCount = cartItems.reduce((sum, item) => sum + (item.quantity || 0), 0);
+    if (itemsCount === 0 && !hadCartItemsRef.current) return;
+    if (itemsCount > 0) {
+      hadCartItemsRef.current = true;
+    } else {
+      hadCartItemsRef.current = false;
+    }
+    const totalPrice = cartItems.reduce(
+      (sum, item) => sum + (item.product?.price || 0) * (item.quantity || 0),
+      0
+    );
+    const sampleItemName = cartItems[0]?.product?.name || '';
+    const timer = window.setTimeout(() => {
+      void sendCartHeartbeat({
+        itemsCount,
+        totalPrice,
+        sampleItemName,
+      });
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [cartItems, isAuthenticated, userPhone]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -1223,6 +1251,7 @@ export default function App() {
 
   const handleToggleRestockWatch = (product: AppProduct) => {
     if (!product || product.inStock) return;
+    const togglePreview = toggleRestockWatchId(restockWatchIdsRef.current, product.id, 40);
     setRestockWatchIds((prev) => {
       const res = toggleRestockWatchId(prev, product.id, 40);
       const next = res.watching
@@ -1238,6 +1267,14 @@ export default function App() {
       }
       return next;
     });
+    if (togglePreview.watching) {
+      void reportOutOfStockDemand({
+        productId: product.id,
+        wpProductId: product.wpProductId,
+        productName: product.name,
+        source: 'watch',
+      });
+    }
   };
 
   const handleToggleFavorite = (productId: number) => {
@@ -1512,9 +1549,14 @@ export default function App() {
     []
   );
 
-  const handleOpenSearch = (query = '', categoryId?: string) => {
+  const handleOpenSearch = (
+    query = '',
+    categoryId?: string,
+    options?: { onlyDiscounted?: boolean }
+  ) => {
     setSearchInitQuery(query);
     setSearchInitCategory(categoryId);
+    setSearchInitOnlyDiscounted(Boolean(options?.onlyDiscounted));
     navigateTo('search');
     if (categoryId || query.trim().length >= 2) {
       void ensureProductsForFilter({ categoryId, search: query });
@@ -1535,6 +1577,14 @@ export default function App() {
   const handleOpenProduct = (product: AppProduct) => {
     setSelectedProduct(product);
     navigateTo('product-detail');
+    if (!product.inStock) {
+      void reportOutOfStockDemand({
+        productId: product.id,
+        wpProductId: product.wpProductId,
+        productName: product.name,
+        source: 'view',
+      });
+    }
   };
 
   const handleOpenBanner = (banner: AppPromoBanner) => {
@@ -2031,11 +2081,12 @@ export default function App() {
 
         {route === 'search' && (
           <SearchView
-            key={`${searchInitQuery}-${searchInitCategory ?? ''}`}
+            key={`${searchInitQuery}-${searchInitCategory ?? ''}-${searchInitOnlyDiscounted ? 'disc' : 'all'}`}
             products={products}
             categories={categories}
             initialQuery={searchInitQuery}
             initialCategoryId={searchInitCategory}
+            initialOnlyDiscounted={searchInitOnlyDiscounted}
             userPhone={userPhone}
             cartQuantities={cartQuantities}
             favoriteIds={favoriteIds}
@@ -2149,6 +2200,9 @@ export default function App() {
               setCartItems([]);
               setAppliedCoupon(null);
               setReorderBannerMessage(null);
+              if (isAuthenticated && userPhone) {
+                void sendCartHeartbeat({ itemsCount: 0, totalPrice: 0 });
+              }
             }}
             onApplyCoupon={setAppliedCoupon}
             onAddAddress={handleAddAddress}
@@ -2162,6 +2216,9 @@ export default function App() {
             onOrderCreated={(order, newWalletBalance) => {
               setOrders((prev) => [order, ...prev]);
               setReorderBannerMessage(null);
+              if (isAuthenticated && userPhone) {
+                void sendCartHeartbeat({ itemsCount: 0, totalPrice: 0 });
+              }
               if (typeof newWalletBalance === 'number') {
                 handleWalletBalanceSync(newWalletBalance);
               } else {
