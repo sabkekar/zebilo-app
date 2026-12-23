@@ -24,11 +24,7 @@ import {
   buildReorderCartPlan,
   findConsumptionReorderReminders,
   formatToman,
-  getCategoryAncestorTrail,
-  getCategoryTreeFilterTargets,
-  getChildCategories,
   getRootCategories,
-  productMatchesCategory,
   resolveBannerAction,
   resolveBundleProducts,
   searchCatalogProducts,
@@ -160,57 +156,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const firstName = userName.split(' ')[0] || 'کاربر';
 
-  // Only top-level categories appear in the main Home strip (subcategories show below the banner on selection)
+  // Only top-level parent categories appear in the main Home 2-row grid
   const visibleCategories = useMemo(
     () => getRootCategories(categories),
     [categories]
   );
 
-  const activeCategoryObj =
-    activeCategory === 'all'
-      ? undefined
-      : categories.find((c) => c.id === activeCategory);
-
-  const activeAncestorTrail = useMemo(
-    () =>
-      activeCategory === 'all'
-        ? []
-        : getCategoryAncestorTrail(categories, activeCategoryObj || activeCategory),
-    [activeCategory, activeCategoryObj, categories]
-  );
-
-  const activeRootCategoryId = activeAncestorTrail[0]?.id || activeCategory;
-
-  const activeChildCategories = useMemo(
-    () =>
-      activeCategory === 'all'
-        ? []
-        : getChildCategories(categories, activeCategoryObj || activeCategory),
-    [activeCategory, activeCategoryObj, categories]
-  );
-
-  const activeCategoryFilterTargets = useMemo(
-    () =>
-      activeCategory === 'all'
-        ? []
-        : getCategoryTreeFilterTargets(categories, activeCategoryObj || activeCategory),
-    [activeCategory, activeCategoryObj, categories]
-  );
-
   const visibleProducts = useMemo(
-    () =>
-      sortProductsInStockFirst(
-        activeCategory === 'all'
-          ? products
-          : products.filter((p) =>
-              activeCategoryFilterTargets.length > 0
-                ? activeCategoryFilterTargets.some((target) =>
-                    productMatchesCategory(p, target)
-                  )
-                : productMatchesCategory(p, activeCategoryObj || activeCategory)
-            )
-      ),
-    [activeCategory, activeCategoryFilterTargets, activeCategoryObj, products]
+    () => sortProductsInStockFirst(products),
+    [products]
   );
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
@@ -770,107 +724,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
         >
           <button
             type="button"
-            onClick={() => setActiveCategory('all')}
+            onClick={() => onOpenSearch('')}
             className="flex flex-col items-center gap-1.5"
           >
-            <div
-              className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
-                activeCategory === 'all'
-                  ? 'bg-[#E9F5EC] border-[#0F7B33]'
-                  : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
-              }`}
-            >
+            <div className="w-16 h-16 rounded-2xl flex items-center justify-center border bg-[#E9F5EC] border-[#0F7B33]/30 hover:border-[#0F7B33] transition">
               <ShoppingBasket className="w-7 h-7 text-[#0F7B33]" />
             </div>
-            <span
-              className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 ${
-                activeCategory === 'all'
-                  ? 'bg-[#0F7B33] text-white'
-                  : 'text-slate-700'
-              }`}
-            >
+            <span className="w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 text-slate-800">
               همه
             </span>
           </button>
 
-          {visibleCategories.map((cat) => {
-            const isActive =
-              activeCategory === cat.id || activeRootCategoryId === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  const nextCat = activeCategory === cat.id ? 'all' : cat.id;
-                  setActiveCategory(nextCat);
-                  if (nextCat !== 'all') {
-                    onSelectCategoryFilter?.(nextCat);
-                  }
-                }}
-                className="flex flex-col items-center gap-1.5"
-              >
-                <div
-                  className={`w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition ${
-                    isActive
-                      ? 'bg-[#E9F5EC] border-[#0F7B33] ring-2 ring-[#0F7B33]/25'
-                      : 'bg-white border-slate-200/80 hover:border-[#0F7B33]/40'
-                  }`}
-                >
-                  <CategoryVisual
-                    visualKey={cat.visualKey}
-                    image={cat.image}
-                    name={cat.name}
-                    size="sm"
-                  />
-                </div>
-                <span
-                  className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 break-words ${
-                    isActive ? 'bg-[#0F7B33] text-white' : 'text-slate-700'
-                  }`}
-                >
-                  {cat.name}
-                </span>
-              </button>
-            );
-          })}
+          {visibleCategories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              data-testid={`home-category-${cat.id}`}
+              onClick={() => {
+                onSelectCategoryFilter?.(cat.id);
+                onSelectCategory(cat.id);
+              }}
+              className="flex flex-col items-center gap-1.5 group"
+            >
+              <div className="w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition bg-white border-slate-200/80 group-hover:border-[#0F7B33]/60 group-active:scale-[0.97]">
+                <CategoryVisual
+                  visualKey={cat.visualKey}
+                  image={cat.image}
+                  name={cat.name}
+                  size="sm"
+                />
+              </div>
+              <span className="w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 break-words text-slate-700 group-hover:text-[#0F7B33]">
+                {cat.name}
+              </span>
+            </button>
+          ))}
         </div>
       </section>
-
-      {/* Subcategories Strip (Below Categories — shown only when selected category has children) */}
-      {activeCategory !== 'all' && activeChildCategories.length > 0 && (
-        <section
-          aria-label="زیرمجموعه‌های دسته‌بندی انتخاب‌شده"
-          data-testid="home-subcategories-section"
-          className="bg-white rounded-2xl border border-[#D4EAD9] p-3 shadow-2xs"
-        >
-          <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
-            {activeChildCategories.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                data-testid={`home-subcategory-${sub.id}`}
-                onClick={() => {
-                  setActiveCategory(sub.id);
-                  onSelectCategoryFilter?.(sub.id);
-                }}
-                className="flex flex-col items-center gap-1 shrink-0 w-[76px] group"
-              >
-                <div className="w-14 h-14 rounded-2xl bg-[#F8FCF9] border border-[#D4EAD9] overflow-hidden flex items-center justify-center group-hover:border-[#0F7B33] transition">
-                  <CategoryVisual
-                    visualKey={sub.visualKey}
-                    image={sub.image}
-                    name={sub.name}
-                    size="sm"
-                  />
-                </div>
-                <span className="w-full text-[11px] font-semibold text-slate-700 text-center leading-4 line-clamp-2 break-words group-hover:text-[#0F7B33]">
-                  {sub.name}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* One-Tap Repeat Last Order Shortcut */}
       {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (

@@ -1561,7 +1561,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
   assert.ok(serverSrc.includes("app.get('/api/store/products'"));
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
   assert.ok(searchViewSrc.includes('productMatchesCategory'));
-  assert.ok(homeViewSrc.includes('productMatchesCategory'));
+  assert.ok(homeViewSrc.includes('onSelectCategory(cat.id)'));
   assert.ok(mainPhp.includes('* Version: 2.2.9'));
   assert.ok(mainPhp.includes("'filteredByCategory'"));
   assert.ok(mainPhp.includes("'filteredBySearch'"));
@@ -3438,10 +3438,15 @@ test('47. Category parent-child hierarchy (2-row Home roots + below-banner subca
   // Structural checks
   const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
   assert.ok(homeSrc.includes('grid-rows-2'));
-  assert.ok(homeSrc.includes('data-testid="home-subcategories-section"'));
+  assert.ok(homeSrc.includes('onSelectCategory(cat.id)'));
+  assert.equal(homeSrc.includes('data-testid="home-subcategories-section"'), false);
   assert.equal(homeSrc.includes('aria-label="مسیر دسته‌بندی"'), false);
   assert.ok(homeSrc.includes('getRootCategories(categories)'));
-  assert.ok(homeSrc.includes('getChildCategories('));
+
+  const searchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SearchView.tsx'), 'utf-8');
+  assert.ok(searchSrc.includes('data-testid="category-subcategories-strip"'));
+  assert.ok(searchSrc.includes('getChildCategories('));
+  assert.ok(searchSrc.includes('getCategoryTreeFilterTargets('));
 
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   assert.ok(apiSrc.includes('fetchAllDirectStoreCategories'));

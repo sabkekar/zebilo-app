@@ -17,6 +17,9 @@ import {
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   formatToman,
+  getCategoryAncestorTrail,
+  getCategoryTreeFilterTargets,
+  getChildCategories,
   productMatchesCategory,
   productMatchesSearchQuery,
   sortProductsInStockFirst,
@@ -25,7 +28,7 @@ import {
   type AppProduct,
 } from '../lib/storeLogic';
 import { submitProductRequest } from '../lib/zabiloApi';
-import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
+import { CategoryVisual, ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface SearchViewProps {
   products: AppProduct[];
@@ -151,19 +154,77 @@ export const SearchView: React.FC<SearchViewProps> = ({
     return terms;
   }, [categories, products]);
 
+  const selectedCatObj = useMemo(
+    () =>
+      selectedCategory
+        ? categories.find(
+            (c) =>
+              c.id === selectedCategory ||
+              c.slug === selectedCategory ||
+              (c.wpCategoryId !== undefined && String(c.wpCategoryId) === selectedCategory)
+          )
+        : undefined,
+    [categories, selectedCategory]
+  );
+
+  const selectedAncestorTrail = useMemo(
+    () =>
+      selectedCategory
+        ? getCategoryAncestorTrail(categories, selectedCatObj || selectedCategory)
+        : [],
+    [categories, selectedCatObj, selectedCategory]
+  );
+
+  const directChildCategories = useMemo(
+    () =>
+      selectedCategory
+        ? getChildCategories(categories, selectedCatObj || selectedCategory)
+        : [],
+    [categories, selectedCatObj, selectedCategory]
+  );
+
+  // When viewing a leaf subcategory, keep displaying its parent's subcategories so users can switch easily
+  const parentCatObj =
+    selectedAncestorTrail.length >= 2
+      ? selectedAncestorTrail[selectedAncestorTrail.length - 2]
+      : undefined;
+  const siblingCategories = useMemo(
+    () => (parentCatObj ? getChildCategories(categories, parentCatObj) : []),
+    [categories, parentCatObj]
+  );
+  const stripParentCat =
+    directChildCategories.length > 0 ? selectedCatObj : parentCatObj;
+  const stripSubcategories =
+    directChildCategories.length > 0 ? directChildCategories : siblingCategories;
+
+  const selectedCategoryFilterTargets = useMemo(
+    () =>
+      selectedCategory
+        ? getCategoryTreeFilterTargets(categories, selectedCatObj || selectedCategory)
+        : [],
+    [categories, selectedCatObj, selectedCategory]
+  );
+
+  const isCategoryBrowseMode = Boolean(selectedCategory && !query.trim());
+
+  const activeCategoryTitle =
+    selectedCatObj?.name ||
+    (selectedCategory
+      ? products.find((p) => productMatchesCategory(p, selectedCategory))?.categoryName ||
+        selectedCategory
+      : '');
+
   const filteredProducts = useMemo(() => {
     const q = query.trim();
-    const selectedCatObj = selectedCategory
-      ? categories.find(
-          (c) =>
-            c.id === selectedCategory ||
-            c.slug === selectedCategory ||
-            (c.wpCategoryId !== undefined && String(c.wpCategoryId) === selectedCategory)
-        )
-      : undefined;
     const list = products.filter((p) => {
       if (selectedCategory) {
-        if (!productMatchesCategory(p, selectedCatObj || selectedCategory)) return false;
+        const matches =
+          selectedCategoryFilterTargets.length > 0
+            ? selectedCategoryFilterTargets.some((target) =>
+                productMatchesCategory(p, target)
+              )
+            : productMatchesCategory(p, selectedCatObj || selectedCategory);
+        if (!matches) return false;
       }
       if (onlyInStock && !p.inStock) return false;
       if (onlyDiscounted && !p.discountPercent) return false;
@@ -189,7 +250,16 @@ export const SearchView: React.FC<SearchViewProps> = ({
         break;
     }
     return sortProductsInStockFirst(sorted);
-  }, [products, categories, query, selectedCategory, onlyInStock, onlyDiscounted, sortMode]);
+  }, [
+    products,
+    query,
+    selectedCategory,
+    selectedCatObj,
+    selectedCategoryFilterTargets,
+    onlyInStock,
+    onlyDiscounted,
+    sortMode,
+  ]);
 
   const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,9 +305,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <ArrowRight className="w-5 h-5" />
         </button>
 
-        <div className="text-center">
-          <h1 className="text-base sm:text-lg font-extrabold text-slate-900">جستجو</h1>
-          <p className="text-xs text-slate-500">نتایج جستجوی شما</p>
+        <div className="text-center min-w-0">
+          <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+            {selectedCategory ? activeCategoryTitle : 'جستجو'}
+          </h1>
+          <p className="text-xs text-slate-500 tabular-nums">
+            {selectedCategory
+              ? `${toPersianDigits(filteredProducts.length)} محصول`
+              : 'نتایج جستجوی شما'}
+          </p>
         </div>
 
         <ZabiloBasketBadgeIcon count={cartUnits} onClick={onOpenCart} />
@@ -253,7 +329,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="نام محصول یا برند را بنویسید..."
+          placeholder={
+            selectedCategory
+              ? `جستجو در ${activeCategoryTitle}...`
+              : 'نام محصول یا برند را بنویسید...'
+          }
           className="w-full h-12 rounded-2xl bg-white border border-slate-200 pr-11 pl-16 text-sm text-slate-900 focus:outline-none focus:border-[#0F7B33]"
         />
         <Search className="w-5 h-5 text-[#0F7B33] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -320,8 +400,78 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Recent Searches Chips */}
-      {recentSearches.length > 0 && (
+      {/* Subcategories Strip (Inside Category Page) */}
+      {selectedCategory && stripParentCat && stripSubcategories.length > 0 && (
+        <section
+          aria-label={`زیرمجموعه‌های ${stripParentCat.name}`}
+          data-testid="category-subcategories-strip"
+          className="flex items-start gap-2 overflow-x-auto no-scrollbar pb-1"
+        >
+          <button
+            type="button"
+            data-testid="category-subcategory-all"
+            onClick={() => setSelectedCategory(stripParentCat.id)}
+            className="flex flex-col items-center gap-1 shrink-0 w-[72px] group"
+          >
+            <div
+              className={`w-14 h-14 rounded-2xl border flex items-center justify-center transition ${
+                selectedCategory === stripParentCat.id
+                  ? 'bg-[#E9F5EC] border-[#0F7B33] ring-2 ring-[#0F7B33]/20'
+                  : 'bg-white border-slate-200/80 group-hover:border-[#0F7B33]/50'
+              }`}
+            >
+              <ShoppingBasket className="w-6 h-6 text-[#0F7B33]" />
+            </div>
+            <span
+              className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-bold text-center leading-4 line-clamp-2 ${
+                selectedCategory === stripParentCat.id
+                  ? 'bg-[#0F7B33] text-white'
+                  : 'text-slate-700'
+              }`}
+            >
+              همه
+            </span>
+          </button>
+
+          {stripSubcategories.map((sub) => {
+            const isActiveSub = selectedCatObj?.id === sub.id;
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                data-testid={`category-subcategory-${sub.id}`}
+                onClick={() => setSelectedCategory(sub.id)}
+                className="flex flex-col items-center gap-1 shrink-0 w-[72px] group"
+              >
+                <div
+                  className={`w-14 h-14 rounded-2xl border overflow-hidden flex items-center justify-center transition ${
+                    isActiveSub
+                      ? 'bg-[#E9F5EC] border-[#0F7B33] ring-2 ring-[#0F7B33]/20'
+                      : 'bg-white border-slate-200/80 group-hover:border-[#0F7B33]/50'
+                  }`}
+                >
+                  <CategoryVisual
+                    visualKey={sub.visualKey}
+                    image={sub.image}
+                    name={sub.name}
+                    size="sm"
+                  />
+                </div>
+                <span
+                  className={`w-full px-1 py-0.5 rounded-lg text-[11px] font-semibold text-center leading-4 line-clamp-2 break-words ${
+                    isActiveSub ? 'bg-[#0F7B33] text-white' : 'text-slate-700'
+                  }`}
+                >
+                  {sub.name}
+                </span>
+              </button>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Recent Searches Chips (hidden in focused category browse mode) */}
+      {!isCategoryBrowseMode && recentSearches.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
@@ -375,8 +525,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       )}
 
-      {/* Suggested Searches + Active Category Filter */}
-      {(suggestedQueries.length > 0 || selectedCategory) && (
+      {/* Suggested Searches (hidden in focused category browse mode) */}
+      {!isCategoryBrowseMode && suggestedQueries.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700">دسته‌ها و پیشنهادها</span>
@@ -386,47 +536,35 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 onClick={() => setSelectedCategory(undefined)}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F7B33] hover:underline"
               >
-                <span>
-                  دسته:{' '}
-                  {categories.find(
-                    (c) =>
-                      c.id === selectedCategory ||
-                      c.slug === selectedCategory ||
-                      (c.wpCategoryId !== undefined && String(c.wpCategoryId) === selectedCategory)
-                  )?.name ||
-                    products.find((p) => productMatchesCategory(p, selectedCategory))?.categoryName ||
-                    selectedCategory}
-                </span>
+                <span>دسته: {activeCategoryTitle}</span>
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {suggestedQueries.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {suggestedQueries.map((term) => {
-                const active = query.trim() === term;
-                return (
-                  <button
-                    key={term}
-                    type="button"
-                    onClick={() => {
-                      if (!active) onRecordRecentSearch?.(term);
-                      setQuery(active ? '' : term);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border shrink-0 transition ${
-                      active
-                        ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
-                        : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
-                    }`}
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    <span>{term}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {suggestedQueries.map((term) => {
+              const active = query.trim() === term;
+              return (
+                <button
+                  key={term}
+                  type="button"
+                  onClick={() => {
+                    if (!active) onRecordRecentSearch?.(term);
+                    setQuery(active ? '' : term);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border shrink-0 transition ${
+                    active
+                      ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-[#0F7B33]/50'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{term}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
