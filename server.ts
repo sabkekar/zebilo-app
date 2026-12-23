@@ -23,6 +23,7 @@ import {
   isValidWooCategory,
   mapWooCategoryToAppCategory,
   mapWooOrderToAppOrder,
+  mergeCategoryParentIds,
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
   mapWooStoreReviewToProductReview,
@@ -689,6 +690,17 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
       staticCatalogUrl: sanitizeSafeUpdateUrl(
         (raw as { staticCatalogUrl?: string }).staticCatalogUrl
       ),
+      personalBundle: (() => {
+        const pb = (raw as { personalBundle?: { enabled?: unknown; discountPercent?: unknown } }).personalBundle;
+        if (!pb || typeof pb !== 'object') {
+          return { enabled: true, discountPercent: 0 };
+        }
+        const pct = Number(pb.discountPercent);
+        return {
+          enabled: pb.enabled !== false,
+          discountPercent: Number.isFinite(pct) ? Math.max(0, Math.min(50, Math.round(pct))) : 0,
+        };
+      })(),
       cashback:
         raw.cashback && typeof raw.cashback === 'object'
           ? {
@@ -1197,6 +1209,31 @@ async function startServer() {
     }
 
     // 1. Primary secure default: zabilo/v1/catalog bridge endpoint (no admin keys required)
+    const fetchAllStoreCategories = async (): Promise<AppCategory[]> => {
+      const collected: WooCategoryRaw[] = [];
+      for (let page = 1; page <= 5; page += 1) {
+        try {
+          const r = await fetch(
+            `${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=100&page=${page}`,
+            {
+              headers: { Accept: 'application/json' },
+              signal: AbortSignal.timeout(8000),
+            }
+          );
+          if (!r.ok) break;
+          const chunk = (await r.json()) as WooCategoryRaw[];
+          if (!Array.isArray(chunk) || chunk.length === 0) break;
+          collected.push(...chunk);
+          if (chunk.length < 100) break;
+        } catch {
+          break;
+        }
+      }
+      return collected
+        .filter(isValidWooCategory)
+        .map((c, idx) => mapWooCategoryToAppCategory(c, idx));
+    };
+
     try {
       const bridgeRes = await fetch(
         `${siteUrl}/wp-json/zabilo/v1/catalog${forceSync ? '?sync=1' : ''}`,
@@ -1214,15 +1251,25 @@ async function startServer() {
         if (data.ok && Array.isArray(data.products)) {
           wpConfig.lastSyncAt = new Date().toISOString();
           wpConfig.lastError = undefined;
+          let mappedCats = Array.isArray(data.categories)
+            ? data.categories
+                .filter(isValidWooCategory)
+                .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+            : [];
+          const hasParentInfo = mappedCats.some(
+            (c) => typeof c.parentId === 'number' && c.parentId > 0
+          );
+          if (!hasParentInfo && mappedCats.length > 0) {
+            const storeRefCats = await fetchAllStoreCategories();
+            if (storeRefCats.length > 0) {
+              mappedCats = mergeCategoryParentIds(mappedCats, storeRefCats);
+            }
+          }
           const payload = {
             source: 'wordpress' as const,
             syncedAt: wpConfig.lastSyncAt,
             products: data.products.map(mapWooProductToAppProduct),
-            categories: Array.isArray(data.categories)
-              ? data.categories
-                  .filter(isValidWooCategory)
-                  .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-              : [],
+            categories: mappedCats,
           };
           catalogCache.set(siteUrl, {
             expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
@@ -1238,21 +1285,15 @@ async function startServer() {
 
     // 2. Public WooCommerce Store API fallback (/wc/store/v1 - zero admin keys required)
     try {
-      const [storeProdRes, storeCatRes] = await Promise.all([
+      const [storeProdRes, storeCats] = await Promise.all([
         fetch(`${siteUrl}/wp-json/wc/store/v1/products?per_page=100`, {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
         }),
-        fetch(`${siteUrl}/wp-json/wc/store/v1/products/categories?per_page=100`, {
-          headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(8000),
-        }),
+        fetchAllStoreCategories(),
       ]);
       if (storeProdRes.ok) {
         const rawProds = (await storeProdRes.json()) as WooStoreProductRaw[];
-        const rawCats = storeCatRes.ok
-          ? ((await storeCatRes.json()) as WooCategoryRaw[])
-          : [];
         if (Array.isArray(rawProds)) {
           wpConfig.lastSyncAt = new Date().toISOString();
           wpConfig.lastError = undefined;
@@ -1260,11 +1301,7 @@ async function startServer() {
             source: 'wordpress' as const,
             syncedAt: wpConfig.lastSyncAt,
             products: rawProds.map(mapWooStoreProductToAppProduct),
-            categories: Array.isArray(rawCats)
-              ? rawCats
-                  .filter(isValidWooCategory)
-                  .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-              : [],
+            categories: storeCats,
           };
           catalogCache.set(siteUrl, {
             expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,

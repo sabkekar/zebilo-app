@@ -28,6 +28,7 @@ import {
   Truck,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   appendQuickOrderNote,
@@ -231,9 +232,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     return parseCheckoutPreferences(window.localStorage.getItem('zabilo_checkout_prefs_v1'));
   }, []);
 
-  const [step, setStep] = useState<'cart' | 'checkout' | 'awaiting_payment' | 'confirmed'>(
+  const [step, setStep] = useState<'cart' | 'checkout' | 'payment' | 'awaiting_payment' | 'confirmed'>(
     initialStep
   );
+  const [shippingStepError, setShippingStepError] = useState('');
   const [couponOpen, setCouponOpen] = useState(false);
   const [couponCodeInput, setCouponCodeInput] = useState('');
   const [couponMessage, setCouponMessage] = useState<{ ok: boolean; text: string } | null>(
@@ -569,6 +571,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       if (newAddressOpen) {
         ev.preventDefault();
         setNewAddressOpen(false);
+        return;
+      }
+      if (step === 'payment') {
+        ev.preventDefault();
+        setStep('checkout');
         return;
       }
       if (step === 'checkout' && initialStep === 'cart') {
@@ -1155,7 +1162,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       <header className="flex items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => (step === 'checkout' ? setStep('cart') : onBack())}
+          onClick={() => {
+            if (step === 'payment') {
+              setStep('checkout');
+            } else if (step === 'checkout') {
+              setStep('cart');
+            } else {
+              onBack();
+            }
+          }}
           aria-label="بازگشت"
           className="min-w-[44px] min-h-[44px] rounded-full bg-white border border-slate-200/80 flex items-center justify-center text-[#0F7B33]"
         >
@@ -1164,12 +1179,18 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
 
         <div className="text-center">
           <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-            {step === 'cart' ? 'زنبیل خرید' : 'تسویه حساب'}
+            {step === 'cart'
+              ? 'زنبیل خرید'
+              : step === 'checkout'
+                ? 'اطلاعات ارسال'
+                : 'خلاصه سفارش و پرداخت'}
           </h1>
           <p className="text-xs text-slate-500 tabular-nums">
             {step === 'cart'
               ? `${toPersianDigits(summary.itemCount)} محصول در سبد شما`
-              : 'اطلاعات سفارش و پرداخت خود را تکمیل کنید'}
+              : step === 'checkout'
+                ? 'آدرس، روش و زمان ارسال را انتخاب کنید'
+                : 'جزئیات فاکتور را بررسی و پرداخت کنید'}
           </p>
         </div>
 
@@ -1177,36 +1198,59 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       </header>
 
       {/* Checkout 4-Step Progress Bar */}
-      {step === 'checkout' && (
+      {(step === 'checkout' || step === 'payment') && (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5">
           <div className="grid grid-cols-4 gap-2 text-center">
             {[
-              { n: '۱', label: 'زنبیل خرید', active: true },
-              { n: '۲', label: 'اطلاعات ارسال', active: true },
-              { n: '۳', label: 'پرداخت', active: true },
-              { n: '۴', label: 'تایید سفارش', active: false },
-            ].map((st, idx) => (
-              <div key={st.n} className="flex flex-col items-center gap-1">
-                <div
-                  className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold ${
-                    idx === 1
-                      ? 'bg-[#E9F5EC] text-[#0F7B33] ring-2 ring-[#0F7B33]'
-                      : st.active
-                        ? 'bg-[#0F7B33] text-white'
-                        : 'bg-slate-100 text-slate-400'
-                  }`}
+              { n: '۱', label: 'زنبیل خرید', target: 'cart' as const },
+              { n: '۲', label: 'اطلاعات ارسال', target: 'checkout' as const },
+              { n: '۳', label: 'پرداخت', target: 'payment' as const },
+              { n: '۴', label: 'تایید سفارش', target: null },
+            ].map((st, idx) => {
+              const currentIdx = step === 'checkout' ? 1 : 2;
+              const isCompleted = idx < currentIdx;
+              const isCurrent = idx === currentIdx;
+              const canClick = isCompleted && st.target !== null;
+              return (
+                <button
+                  key={st.n}
+                  type="button"
+                  disabled={!canClick}
+                  onClick={() => {
+                    if (canClick && st.target) {
+                      setStep(st.target);
+                      if (typeof window !== 'undefined') window.scrollTo(0, 0);
+                    }
+                  }}
+                  className="flex flex-col items-center gap-1 disabled:cursor-default"
                 >
-                  {idx === 0 ? <ShoppingBasket className="w-4 h-4" /> : st.n}
-                </div>
-                <span
-                  className={`text-[11px] font-semibold ${
-                    st.active ? 'text-[#0F7B33]' : 'text-slate-400'
-                  }`}
-                >
-                  {st.label}
-                </span>
-              </div>
-            ))}
+                  <div
+                    className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold transition ${
+                      isCurrent
+                        ? 'bg-[#E9F5EC] text-[#0F7B33] ring-2 ring-[#0F7B33]'
+                        : isCompleted
+                          ? 'bg-[#0F7B33] text-white'
+                          : 'bg-slate-100 text-slate-400'
+                    }`}
+                  >
+                    {idx === 0 ? (
+                      <ShoppingBasket className="w-4 h-4" />
+                    ) : isCompleted ? (
+                      <Check className="w-4 h-4" strokeWidth={2.5} />
+                    ) : (
+                      st.n
+                    )}
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      isCurrent || isCompleted ? 'text-[#0F7B33]' : 'text-slate-400'
+                    }`}
+                  >
+                    {st.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1475,9 +1519,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               {items.map(({ product, quantity }) => (
                 <div
                   key={product.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 p-3 flex items-center justify-between gap-3"
+                  className="bg-white rounded-2xl border border-slate-200/80 p-3 space-y-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct?.(product)}
+                    disabled={!onOpenProduct}
+                    aria-label={`مشاهده ${product.name}`}
+                    className="w-full flex items-center gap-3 text-right active:opacity-80 transition cursor-pointer disabled:cursor-default"
+                  >
                     <div className="w-16 h-16 rounded-2xl bg-[#FAFDFB] border border-slate-100 shrink-0 flex items-center justify-center overflow-hidden">
                       <ProductVisual
                         image={product.image}
@@ -1485,27 +1535,31 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         name={product.name}
                       />
                     </div>
-                    <div className="min-w-0 space-y-1">
-                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <h3 className="text-sm font-bold text-slate-900 leading-5">
                         {product.name}
                       </h3>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {toPersianDigits(quantity)} عدد ·{' '}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 tabular-nums">
+                        <span>{toPersianDigits(quantity)} عدد</span>
+                        <span aria-hidden="true">·</span>
                         {product.inStock ? (
                           <span className="text-[#0F7B33] font-semibold">موجود</span>
                         ) : (
                           <span className="text-rose-600 font-semibold">ناموجود</span>
                         )}
-                      </p>
-                      {product.inStock && (
-                        <p className="text-xs text-slate-400 tabular-nums">
-                          (هر عدد {formatToman(product.price)})
-                        </p>
-                      )}
+                        {product.inStock && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-400">
+                              قیمت واحد: {formatToman(product.price)}
+                            </span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </button>
 
-                  <div className="flex flex-col items-end gap-2 shrink-0">
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <div className="h-9 px-1 rounded-xl bg-[#F4F9F5] border border-[#D4EAD9] flex items-center gap-2">
                         <button
@@ -1517,7 +1571,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                        <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[16px] text-center">
                           {toPersianDigits(quantity)}
                         </span>
                         <button
@@ -1541,11 +1595,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     </div>
 
                     {product.inStock ? (
-                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
+                      <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums whitespace-nowrap">
                         {formatToman(product.price * quantity)}
                       </p>
                     ) : (
-                      <p className="text-sm font-extrabold text-rose-600">ناموجود</p>
+                      <p className="text-sm font-extrabold text-rose-600 whitespace-nowrap">ناموجود</p>
                     )}
                   </div>
                 </div>
@@ -1968,10 +2022,10 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             </div>
           </div>
         </div>
-      ) : (
-        /* Checkout Form */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <div className="lg:col-span-7 space-y-4">
+      ) : step === 'checkout' ? (
+        /* Step 2: Shipping Information */
+        <div className="max-w-2xl mx-auto space-y-4">
+          <div className="space-y-4">
             {/* Delivery Address */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -2092,59 +2146,102 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     <Truck className="w-4 h-4 text-[#0F7B33]" />
                     <span>روش ارسال</span>
                   </div>
-                  {deliveryEval.hasColdChainItems && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-lg">
-                      <Snowflake className="w-3.5 h-3.5" />
-                      <span>شامل اقلام یخچالی</span>
-                    </span>
-                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div
+                  className={`grid gap-2.5 ${
+                    deliveryEval.methods.length >= 2 ? 'grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
                   {deliveryEval.methods.map((method) => {
                     const selected = shippingMethod === method.id;
                     const isRecommended =
                       deliveryEval.recommendedShippingMethod === method.id;
+                    const shortLabel =
+                      method.id === 'express' ? 'ارسال سریع' : 'ارسال عادی';
+                    const titleHint =
+                      !method.available && method.disabledReason
+                        ? method.disabledReason
+                        : method.subtitle;
                     return (
                       <button
                         key={method.id}
                         type="button"
+                        data-testid={`shipping-method-${method.id}`}
                         disabled={!method.available}
-                        onClick={() => setShippingMethod(method.id)}
-                        className={`text-right rounded-2xl border p-3 transition relative ${
+                        aria-pressed={selected}
+                        title={titleHint}
+                        onClick={() => {
+                          setShippingMethod(method.id);
+                          setShippingStepError('');
+                        }}
+                        className={`relative rounded-2xl border px-3 py-3 flex items-center gap-2.5 text-right transition touch-manipulation ${
                           !method.available
-                            ? 'border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed'
+                            ? 'border-slate-200 bg-slate-50 opacity-45 cursor-not-allowed'
                             : selected
-                              ? 'border-[#0F7B33] bg-[#EFF7F1]'
+                              ? 'border-[#0F7B33] bg-[#EFF7F1] ring-1 ring-[#0F7B33]/20'
                               : 'border-slate-200 bg-white hover:border-slate-300'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-extrabold text-slate-900">
-                            {method.title}
+                        {selected && method.available && (
+                          <span className="absolute top-2 left-2 w-4 h-4 rounded-full bg-[#0F7B33] text-white flex items-center justify-center">
+                            <Check className="w-2.5 h-2.5" strokeWidth={3} />
                           </span>
-                          {isRecommended && method.available && (
-                            <span className="text-[10px] font-bold text-[#0F7B33]">
-                              پیشنهادی
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-1 leading-4">
-                          {!method.available && method.disabledReason
-                            ? method.disabledReason
-                            : method.subtitle}
-                        </p>
-                        {method.available && (
-                          <p className="text-[11px] font-bold text-[#0F7B33] mt-1.5 tabular-nums">
-                            {method.extraFee > 0
-                              ? `+ ${formatToman(method.extraFee)}`
-                              : 'تعرفه پایه'}
-                          </p>
                         )}
+                        {isRecommended && method.available && !selected && (
+                          <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-[#E9F5EC] text-[#0F7B33] text-[9px] font-bold leading-none">
+                            پیشنهادی
+                          </span>
+                        )}
+                        <span
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            selected && method.available
+                              ? 'bg-white text-[#0F7B33]'
+                              : 'bg-slate-50 text-slate-600'
+                          }`}
+                        >
+                          {method.id === 'express' ? (
+                            <Zap className="w-4.5 h-4.5" />
+                          ) : (
+                            <Truck className="w-4.5 h-4.5" />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex flex-col gap-0.5">
+                          <span className="text-xs font-extrabold text-slate-900 leading-tight whitespace-nowrap">
+                            {shortLabel}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#0F7B33] tabular-nums leading-tight whitespace-nowrap">
+                            {!method.available
+                              ? 'غیرفعال'
+                              : method.extraFee > 0
+                                ? `+ ${formatToman(method.extraFee)}`
+                                : 'تعرفه پایه'}
+                          </span>
+                        </span>
                       </button>
                     );
                   })}
                 </div>
+                {deliveryEval.hasColdChainItems && (
+                  <div
+                    data-testid="cold-items-shipping-notice"
+                    className="rounded-xl bg-sky-50 border border-sky-200/80 px-3 py-2 flex items-start gap-2 text-[11px] font-semibold text-sky-800 leading-5"
+                  >
+                    <Snowflake className="w-4 h-4 shrink-0 mt-0.5 text-sky-600" />
+                    <span>
+                      سفارش شما شامل <strong>کالای یخچالی</strong> است و با بسته‌بندی خنک، همراه با سایر اقلام در همان ارسال تحویل داده می‌شود.
+                    </span>
+                  </div>
+                )}
+                {deliveryEval.methods.some((m) => !m.available && m.disabledReason) && (
+                  <p className="text-[11px] text-slate-500 leading-5">
+                    {deliveryEval.methods
+                      .filter((m) => !m.available && m.disabledReason)
+                      .map((m) => m.disabledReason)
+                      .slice(0, 1)
+                      .join(' ')}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-2.5 pt-2 border-t border-slate-100">
@@ -2283,8 +2380,82 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
             </div>
           </div>
 
-          {/* Payment & Summary Column */}
-          <div className="lg:col-span-5 space-y-4">
+          {shippingStepError && (
+            <div
+              role="alert"
+              className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 font-semibold flex items-start gap-2 leading-5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{shippingStepError}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="proceed-to-payment-btn"
+            onClick={() => {
+              if (!activeAddress) {
+                setShippingStepError('لطفاً ابتدا یک آدرس تحویل انتخاب یا اضافه کنید.');
+                return;
+              }
+              if (!isValidCoordinatePair(activeAddress.lat, activeAddress.lng)) {
+                setShippingStepError('برای ادامه، موقعیت دقیق آدرس انتخاب‌شده را روی نقشه مشخص کنید.');
+                setFixingLocationAddr(activeAddress);
+                setFixingCoords(null);
+                setFixingCoordsError('');
+                return;
+              }
+              if (!activeSlot || !activeSlot.available) {
+                setShippingStepError('لطفاً یک بازه زمانی تحویل فعال انتخاب کنید.');
+                return;
+              }
+              setShippingStepError('');
+              setSubmitError('');
+              setStep('payment');
+              if (typeof window !== 'undefined') window.scrollTo(0, 0);
+            }}
+            className="w-full h-12 rounded-2xl bg-[#0F7B33] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:bg-[#0A5F26] touch-manipulation transition"
+          >
+            <span>ادامه به خلاصه سفارش و پرداخت</span>
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </div>
+      ) : (
+        /* Step 3: Order Summary & Payment */
+        <div className="max-w-xl mx-auto space-y-4">
+          {/* Compact Shipping Recap */}
+          {activeAddress && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-extrabold text-slate-900 truncate">
+                  {activeAddress.label} ·{' '}
+                  {shippingMethod === 'express' ? 'ارسال سریع' : 'ارسال عادی'}
+                  {deliveryEval.hasColdChainItems ? ' (همراه با بسته‌بندی خنک)' : ''}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {activeAddress.city ? `${activeAddress.city}، ` : ''}
+                  {activeAddress.addressLine}
+                </p>
+                {activeSlot && (
+                  <p className="text-[11px] font-semibold text-[#0F7B33] tabular-nums">
+                    زمان تحویل: {activeSlot.dayLabel} ({activeSlot.timeLabel})
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('checkout');
+                  if (typeof window !== 'undefined') window.scrollTo(0, 0);
+                }}
+                className="px-3 h-8 rounded-xl bg-[#EFF7F1] border border-[#D4EAD9] text-[#0F7B33] text-[11px] font-bold shrink-0 hover:bg-[#E1F1E5] transition"
+              >
+                ویرایش
+              </button>
+            </div>
+          )}
+
+          <div className="space-y-4">
             {/* Order Summary */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5">
               <h2 className="text-sm font-extrabold text-slate-900">خلاصه سفارش</h2>

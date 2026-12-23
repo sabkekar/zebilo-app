@@ -16,6 +16,7 @@ import {
   mapWooOrderToAppOrder,
   mapWooProductToAppProduct,
   mapWooStoreProductToAppProduct,
+  mergeCategoryParentIds,
   mapWooStoreReviewToProductReview,
   mergeProductReviews,
   mergePushNotifications,
@@ -509,6 +510,17 @@ function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloR
     staticCatalogUrl: sanitizeSameOriginStaticUrl(
       (raw as { staticCatalogUrl?: unknown }).staticCatalogUrl
     ),
+    personalBundle: (() => {
+      const pb = (raw as { personalBundle?: { enabled?: unknown; discountPercent?: unknown } }).personalBundle;
+      if (!pb || typeof pb !== 'object') {
+        return { enabled: true, discountPercent: 0 };
+      }
+      const pct = Number(pb.discountPercent);
+      return {
+        enabled: pb.enabled !== false,
+        discountPercent: Number.isFinite(pct) ? Math.max(0, Math.min(50, Math.round(pct))) : 0,
+      };
+    })(),
     cashback:
       raw.cashback && typeof raw.cashback === 'object'
         ? {
@@ -1274,27 +1286,55 @@ export async function getStoreCatalog(
     }
   }
 
+  const fetchAllDirectStoreCategories = async (
+    timeoutMs = 15000,
+    retries = 1,
+    retryDelayMs = 700
+  ): Promise<AppCategory[]> => {
+    const collected: WooCategoryRaw[] = [];
+    for (let page = 1; page <= 5; page += 1) {
+      const pageRes = await fetchJsonWithRetry<WooCategoryRaw[]>(
+        `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100&page=${page}`,
+        { timeoutMs, retries, retryDelayMs }
+      );
+      if (!pageRes.ok || !Array.isArray(pageRes.data) || pageRes.data.length === 0) break;
+      collected.push(...pageRes.data);
+      if (pageRes.data.length < 100) break;
+    }
+    return collected
+      .filter(isValidWooCategory)
+      .map((c, idx) => mapWooCategoryToAppCategory(c, idx));
+  };
+
+  let cachedStoreCatsRef: AppCategory[] | null = null;
+  const ensureCategoriesHaveParents = async (cats: AppCategory[]): Promise<AppCategory[]> => {
+    if (cats.length === 0) return cats;
+    if (cats.some((c) => typeof c.parentId === 'number' && c.parentId > 0)) {
+      return cats;
+    }
+    if (!cachedStoreCatsRef || cachedStoreCatsRef.length === 0) {
+      cachedStoreCatsRef = await fetchAllDirectStoreCategories(12000, 0, 500);
+    }
+    return cachedStoreCatsRef.length > 0
+      ? mergeCategoryParentIds(cats, cachedStoreCatsRef)
+      : cats;
+  };
+
   // Fast progressive first-paint for mobile/direct WordPress mode:
   // WooCommerce Store API categories + first 80 products is ~250KB (~2s) vs 5.7MB full catalog.
   let partialResult: CatalogResponse | null = null;
   if (options?.onPartial) {
     try {
-      const [fastCatsRes, fastProdsRes] = await Promise.all([
-        fetchJsonWithRetry<WooCategoryRaw[]>(
-          `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`,
-          { timeoutMs: 15000, retries: 1, retryDelayMs: 700 }
-        ),
+      const [fastCats, fastProdsRes] = await Promise.all([
+        fetchAllDirectStoreCategories(15000, 1, 700),
         fetchJsonWithRetry<WooStoreProductRaw[]>(
           `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=80`,
           { timeoutMs: 15000, retries: 1, retryDelayMs: 700 }
         ),
       ]);
-      const fastCats =
-        fastCatsRes.ok && Array.isArray(fastCatsRes.data)
-          ? fastCatsRes.data
-              .filter(isValidWooCategory)
-              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-          : [];
+      if (fastCats.length > 0) {
+        cachedStoreCatsRef = fastCats;
+      }
       const fastProds =
         fastProdsRes.ok && Array.isArray(fastProdsRes.data)
           ? fastProdsRes.data.map(mapWooStoreProductToAppProduct)
@@ -1330,14 +1370,15 @@ export async function getStoreCatalog(
       retries: 0,
     });
     if (staticRes.ok && staticRes.data?.ok && Array.isArray(staticRes.data.products)) {
+      const staticCatsRaw = Array.isArray(staticRes.data.categories)
+        ? staticRes.data.categories
+            .filter(isValidWooCategory)
+            .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+        : partialResult?.categories || [];
       const staticResult: CatalogResponse = {
         source: 'wordpress',
         products: staticRes.data.products.map(mapWooProductToAppProduct),
-        categories: Array.isArray(staticRes.data.categories)
-          ? staticRes.data.categories
-              .filter(isValidWooCategory)
-              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-          : partialResult?.categories || [],
+        categories: await ensureCategoriesHaveParents(staticCatsRaw),
         lastSyncAt: new Date().toISOString(),
       };
       persistCachedStoreCatalog(staticResult);
@@ -1359,14 +1400,15 @@ export async function getStoreCatalog(
   });
 
   if (fullCatalogRes.ok && fullCatalogRes.data?.ok && Array.isArray(fullCatalogRes.data.products)) {
+    const bridgeCatsRaw = Array.isArray(fullCatalogRes.data.categories)
+      ? fullCatalogRes.data.categories
+          .filter(isValidWooCategory)
+          .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+      : partialResult?.categories || [];
     const result: CatalogResponse = {
       source: 'wordpress',
       products: fullCatalogRes.data.products.map(mapWooProductToAppProduct),
-      categories: Array.isArray(fullCatalogRes.data.categories)
-        ? fullCatalogRes.data.categories
-            .filter(isValidWooCategory)
-            .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-        : partialResult?.categories || [],
+      categories: await ensureCategoriesHaveParents(bridgeCatsRaw),
       lastSyncAt: new Date().toISOString(),
     };
     persistCachedStoreCatalog(result);
@@ -1379,40 +1421,30 @@ export async function getStoreCatalog(
   }
 
   // Fallback to WooCommerce public Store API (/wc/store/v1) with retries (even if bridge timed out)
-  const [storeProdRes, storeCatRes] = await Promise.all([
+  const [storeProdRes, storeCats] = await Promise.all([
     fetchJsonWithRetry<WooStoreProductRaw[]>(
       `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products?per_page=100`,
       { timeoutMs: 18000, retries: 1, retryDelayMs: 800 }
     ),
-    fetchJsonWithRetry<WooCategoryRaw[]>(
-      `${DEFAULT_WP_SITE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`,
-      { timeoutMs: 18000, retries: 1, retryDelayMs: 800 }
-    ),
+    fetchAllDirectStoreCategories(18000, 1, 800),
   ]);
 
   if (storeProdRes.ok && Array.isArray(storeProdRes.data)) {
     const result: CatalogResponse = {
       source: 'wordpress',
       products: storeProdRes.data.map(mapWooStoreProductToAppProduct),
-      categories:
-        storeCatRes.ok && Array.isArray(storeCatRes.data)
-          ? storeCatRes.data
-              .filter(isValidWooCategory)
-              .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-          : [],
+      categories: storeCats,
       lastSyncAt: new Date().toISOString(),
     };
     persistCachedStoreCatalog(result);
     return result;
   }
 
-  if (storeCatRes.ok && Array.isArray(storeCatRes.data) && storeCatRes.data.length > 0) {
+  if (storeCats.length > 0) {
     return {
       source: 'wordpress',
       products: [],
-      categories: storeCatRes.data
-        .filter(isValidWooCategory)
-        .map((c, idx) => mapWooCategoryToAppCategory(c, idx)),
+      categories: storeCats,
       lastSyncAt: new Date().toISOString(),
     };
   }

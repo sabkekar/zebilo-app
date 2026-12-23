@@ -10,6 +10,7 @@ import {
   buildCourierMapUrl,
   buildFavoritesBulkAddPlan,
   buildInviteMessage,
+  buildPersonalSmartBundle,
   buildReorderCartPlan,
   buildSavedListCartPlan,
   buildWooOrderPayload,
@@ -33,10 +34,14 @@ import {
   formatToman,
   getActiveAddableOrder,
   getCartComplementSuggestions,
+  getCategoryAncestorTrail,
+  getCategoryTreeFilterTargets,
+  getChildCategories,
   getDueSubscriptions,
   getOrderTimelineState,
   getProductDisplaySpecs,
   getRelatedInStockProducts,
+  getRootCategories,
   getSubstitutionPolicyLabel,
   getTehranClockParts,
   gregorianToJalali,
@@ -51,6 +56,7 @@ import {
   mapWooStoreProductToAppProduct,
   markSubscriptionOrdered,
   mergeCatalogProducts,
+  mergeCategoryParentIds,
   normalizeIranPhone,
   normalizePromoBundles,
   normalizeSearchText,
@@ -454,11 +460,22 @@ test('computeAvailableDeliverySlots adapts shipping methods and time slots to ca
     ],
   };
 
-  // Cold-chain item recommends cold_chain
+  // Cold-chain items keep 2 clear speed choices (express/standard) with a refrigerated packaging notice
   const coldEval = computeAvailableDeliverySlots([{ product: milk, quantity: 1 }], 'cold_chain', rules, 14);
   assert.equal(coldEval.hasColdChainItems, true);
-  assert.equal(coldEval.recommendedShippingMethod, 'cold_chain');
-  assert.equal(coldEval.slots.every((s) => s.available), true);
+  assert.equal(coldEval.recommendedShippingMethod, 'express');
+  assert.deepEqual(
+    coldEval.methods.map((m) => m.id),
+    ['express', 'standard']
+  );
+  assert.ok(coldEval.ruleNotice.includes('کالای یخچالی'));
+  // Legacy 'cold_chain' maps safely to 'standard' (matching standard slots)
+  assert.equal(coldEval.slots.find((s) => s.id === 'today-eve')?.available, true);
+  assert.equal(coldEval.slots.find((s) => s.id === 'tomorrow-am')?.available, true);
+  assert.equal(coldEval.slots.find((s) => s.id === 'express-2h')?.available, false);
+
+  const coldExpressEval = computeAvailableDeliverySlots([{ product: milk, quantity: 1 }], 'express', rules, 14);
+  assert.equal(coldExpressEval.slots.find((s) => s.id === 'express-2h')?.available, true);
 
   // Scheduled-only item locks express shipping method
   const cleaner: AppProduct = {
@@ -3203,6 +3220,247 @@ test('45. sortProductsInStockFirst preserves relative order, does not mutate, an
     const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
     assert.ok(src.includes('sortProductsInStockFirst('), `Expected sortProductsInStockFirst in ${rel}`);
   }
+});
+
+test('46. Smart bundles (same-category auto-replace + personal smart bundle), 4-step checkout, compact 1-row shipping, and WP plugin toggles', () => {
+  // Model 1: same-category auto-replacement when a bundle item is out of stock
+  const dairyOos: AppProduct = {
+    ...milk,
+    id: 701,
+    wpProductId: 7010,
+    name: 'ماست کم‌چرب ویژه',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    inStock: false,
+    price: 45000,
+    salesCount: 10,
+  };
+  const dairyAltLow: AppProduct = {
+    ...milk,
+    id: 702,
+    wpProductId: 7020,
+    name: 'پنیر سفید صبحانه',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    inStock: true,
+    price: 60000,
+    salesCount: 5,
+  };
+  const dairyAltBest: AppProduct = {
+    ...milk,
+    id: 703,
+    wpProductId: 7030,
+    name: 'خامه صبحانه تازه',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    inStock: true,
+    price: 50000,
+    salesCount: 80,
+  };
+  const dairyFixed: AppProduct = {
+    ...milk,
+    id: 704,
+    wpProductId: 7040,
+    name: 'شیر پرچرب بطری',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    inStock: true,
+    price: 30000,
+    salesCount: 200,
+  };
+  const bundleSpec: PromoBundle = {
+    id: 'bundle-smart-test',
+    title: 'پکیج صبحانه هوشمند',
+    subtitle: 'تست جایگزین',
+    badge: '۱۰٪ تخفیف',
+    discountPercent: 10,
+    enabled: true,
+    autoReplace: true,
+    items: [
+      { productId: dairyFixed.id, wpProductId: dairyFixed.wpProductId, categoryId: 'dairy', quantity: 1 },
+      { productId: dairyOos.id, wpProductId: dairyOos.wpProductId, categoryId: 'dairy', quantity: 1 },
+    ],
+  };
+
+  const catalog = [dairyFixed, dairyOos, dairyAltLow, dairyAltBest];
+  const replaced = resolveBundleProducts(bundleSpec, catalog);
+  assert.equal(replaced.available, true);
+  assert.equal(replaced.missingCount, 0);
+  assert.equal(replaced.replacedCount, 1);
+  // Picks highest salesCount unused product in same category (dairyAltBest, not already-used dairyFixed)
+  assert.deepEqual(
+    replaced.matchedItems.map((m) => m.product.id),
+    [dairyFixed.id, dairyAltBest.id]
+  );
+  assert.equal(replaced.originalTotal, 80000);
+  assert.equal(replaced.discountAmount, 8000);
+  assert.equal(replaced.finalPrice, 72000);
+
+  // Refuses replacement when disabled on option or bundle
+  const noReplaceOpt = resolveBundleProducts(bundleSpec, catalog, { autoReplace: false });
+  assert.equal(noReplaceOpt.available, false);
+  assert.equal(noReplaceOpt.missingCount, 1);
+  assert.equal(noReplaceOpt.replacedCount, 0);
+
+  const noReplaceBundle = resolveBundleProducts({ ...bundleSpec, autoReplace: false }, catalog);
+  assert.equal(noReplaceBundle.available, false);
+  assert.equal(noReplaceBundle.missingCount, 1);
+  assert.equal(noReplaceBundle.replacedCount, 0);
+
+  // Model 3: personal smart bundle built from non-cancelled past orders (only live in-stock items)
+  const makeOrder = (id: string, status: AppOrder['status'], items: AppOrder['items']): AppOrder => ({
+    id,
+    orderNumber: id,
+    wpSynced: true,
+    createdAtLabel: '۱۴۰۵/۱۰/۰۱',
+    createdAtIso: '2026-12-22T10:00:00.000Z',
+    status,
+    deliveryWindowLabel: '۱۰ تا ۱۳',
+    paymentMethod: 'online',
+    paymentMethodTitle: 'پرداخت آنلاین',
+    addressLabel: 'خانه',
+    addressLine: 'تهران، خیابان نمونه',
+    customerName: 'مشتری تست',
+    customerPhone: '09120000000',
+    subtotal: 100000,
+    totalAmount: 100000,
+    shippingFee: 0,
+    discountAmount: 0,
+    items,
+  });
+
+  const orders: AppOrder[] = [
+    makeOrder('o1', 'cancelled', [
+      { productId: dairyAltLow.id, name: dairyAltLow.name, quantity: 9, unitPrice: 60000, visualKey: 'dairy' },
+    ]),
+    makeOrder('o2', 'completed', [
+      { productId: dairyOos.id, name: dairyOos.name, quantity: 5, unitPrice: 45000, visualKey: 'dairy' }, // out of stock -> skipped
+      { productId: dairyFixed.id, name: dairyFixed.name, quantity: 2, unitPrice: 30000, visualKey: 'dairy' },
+      { productId: dairyAltBest.id, name: dairyAltBest.name, quantity: 1, unitPrice: 50000, visualKey: 'dairy' },
+    ]),
+    makeOrder('o3', 'completed', [
+      { productId: dairyAltLow.id, name: dairyAltLow.name, quantity: 1, unitPrice: 60000, visualKey: 'dairy' },
+    ]),
+  ];
+
+  const personal = buildPersonalSmartBundle(orders, catalog, { discountPercent: 5, limit: 3 });
+  assert.ok(personal);
+  assert.equal(personal.isPersonal, true);
+  assert.equal(personal.available, true);
+  assert.deepEqual(
+    personal.matchedItems.map((m) => m.product.id),
+    [dairyFixed.id, dairyAltBest.id, dairyAltLow.id]
+  );
+  assert.equal(personal.originalTotal, 140000);
+  assert.equal(personal.discountAmount, 7000);
+  assert.equal(personal.finalPrice, 133000);
+
+  // Discount clamping + minimum 2 distinct in-stock items requirement
+  const personalZero = buildPersonalSmartBundle(orders, catalog, { discountPercent: -10 });
+  assert.ok(personalZero);
+  assert.equal(personalZero.discountAmount, 0);
+  assert.equal(personalZero.bundle.badge, 'پیشنهاد هوشمند');
+
+  const onlyOneInStock = buildPersonalSmartBundle(
+    [
+      makeOrder('o4', 'completed', [
+        { productId: dairyFixed.id, name: dairyFixed.name, quantity: 2, unitPrice: 30000, visualKey: 'dairy' },
+      ]),
+    ],
+    catalog
+  );
+  assert.equal(onlyOneInStock, null);
+
+  // Structural checks for 4-step checkout, compact 1-row shipping, and WP plugin smart bundle controls
+  const cartSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  assert.ok(cartSrc.includes("'payment'"));
+  assert.ok(cartSrc.includes('shipping-method-${method.id}'));
+  assert.ok(cartSrc.includes('grid-cols-3'));
+  assert.ok(cartSrc.includes('data-testid="proceed-to-payment-btn"'));
+  assert.ok(cartSrc.includes('data-testid="submit-order-btn"'));
+
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes('auto_replace_bundle_items'));
+  assert.ok(mainPhp.includes('personal_bundle_enabled'));
+  assert.ok(mainPhp.includes('personal_bundle_discount_percent'));
+  assert.ok(mainPhp.includes("'personalBundle'"));
+});
+
+test('47. Category parent-child hierarchy (2-row Home roots + below-banner subcategories) and simplified refrigerated shipping notice', () => {
+  const dairyRoot = mapWooCategoryToAppCategory({ id: 10, name: 'لبنیات', slug: 'dairy', count: 12, parent: 0 });
+  const milkSub = mapWooCategoryToAppCategory({ id: 11, name: 'شیر و خامه', slug: 'milk-cream', count: 5, parent: 10 });
+  const cheeseLeaf = mapWooCategoryToAppCategory({ id: 12, name: 'پنیر صبحانه', slug: 'cheese', count: 3, parent: 11 });
+  const emptySub = mapWooCategoryToAppCategory({ id: 13, name: 'زیرمجموعه خالی', slug: 'empty-sub', count: 0, parent: 10 });
+  const orphanChild = mapWooCategoryToAppCategory({ id: 21, name: 'تنقلات ویژه', slug: 'special-snacks', count: 4, parent: 999 });
+  const allCats = [dairyRoot, milkSub, cheeseLeaf, emptySub, orphanChild];
+
+  assert.equal(dairyRoot.parentId, undefined);
+  assert.equal(milkSub.parentId, 10);
+
+  // Root list shows strictly top-level parent categories (parent === 0 / undefined), never child subcategories
+  assert.deepEqual(
+    getRootCategories(allCats).map((c) => c.id),
+    ['dairy']
+  );
+
+  // mergeCategoryParentIds restores parentId onto categories from older bridge/cache snapshots
+  const strippedCats = allCats.map(({ parentId: _unused, ...rest }) => rest);
+  const enriched = mergeCategoryParentIds(strippedCats, allCats);
+  assert.deepEqual(
+    getRootCategories(enriched).map((c) => c.id),
+    ['dairy']
+  );
+  assert.equal(enriched.find((c) => c.id === 'milk-cream')?.parentId, 10);
+
+  // Direct children omit empty subcategories
+  assert.deepEqual(
+    getChildCategories(allCats, dairyRoot).map((c) => c.id),
+    ['milk-cream']
+  );
+  assert.deepEqual(
+    getChildCategories(allCats, 'milk-cream').map((c) => c.id),
+    ['cheese']
+  );
+
+  // Breadcrumb helper & full subtree filter targets
+  assert.deepEqual(
+    getCategoryAncestorTrail(allCats, 'cheese').map((c) => c.id),
+    ['dairy', 'milk-cream', 'cheese']
+  );
+  assert.deepEqual(
+    getCategoryTreeFilterTargets(allCats, 'dairy').map((c) => c.id),
+    ['dairy', 'milk-cream', 'empty-sub', 'cheese']
+  );
+
+  // Structural checks
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  assert.ok(homeSrc.includes('grid-rows-2'));
+  assert.ok(homeSrc.includes('data-testid="home-subcategories-section"'));
+  assert.equal(homeSrc.includes('aria-label="مسیر دسته‌بندی"'), false);
+  assert.ok(homeSrc.includes('getRootCategories(categories)'));
+  assert.ok(homeSrc.includes('getChildCategories('));
+
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.ok(apiSrc.includes('fetchAllDirectStoreCategories'));
+  assert.ok(apiSrc.includes('mergeCategoryParentIds('));
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes('fetchAllStoreCategories'));
+  assert.ok(serverSrc.includes('mergeCategoryParentIds('));
+
+  const cartSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  assert.ok(cartSrc.includes('data-testid="cold-items-shipping-notice"'));
+  assert.ok(cartSrc.includes('کالای یخچالی'));
+  assert.equal(cartSrc.includes('زنجیره سرد'), false);
+
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes("'parent' => (int) $t->parent,"));
 });
 
 

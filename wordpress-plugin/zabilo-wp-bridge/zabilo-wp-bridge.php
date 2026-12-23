@@ -125,7 +125,10 @@ function zabilo_default_settings() {
         'extraFee'               => 0,
       ),
     ),
-    'bundles' => array(),
+    'bundles'                          => array(),
+    'auto_replace_bundle_items'        => true,
+    'personal_bundle_enabled'          => true,
+    'personal_bundle_discount_percent' => 0,
   );
 }
 
@@ -222,11 +225,33 @@ function zabilo_normalize_bundle_config($bundle, $idx = 0) {
 
 function zabilo_get_active_bundles_for_app($settings) {
   $raw = isset($settings['bundles']) && is_array($settings['bundles']) ? $settings['bundles'] : array();
+  $global_auto_replace = array_key_exists('auto_replace_bundle_items', $settings)
+    ? !empty($settings['auto_replace_bundle_items'])
+    : true;
   $active = array();
   foreach (array_values($raw) as $idx => $b) {
     $norm = zabilo_normalize_bundle_config($b, $idx);
     if (!$norm || empty($norm['enabled'])) {
       continue;
+    }
+    $norm['autoReplace'] = $global_auto_replace;
+    if (!empty($norm['items']) && is_array($norm['items'])) {
+      foreach ($norm['items'] as $ii => $it) {
+        $pid = (int) ($it['wpProductId'] ?? ($it['productId'] ?? 0));
+        if ($pid > 0 && function_exists('get_the_terms')) {
+          $terms = get_the_terms($pid, 'product_cat');
+          if (is_array($terms)) {
+            foreach ($terms as $t) {
+              $slug = strtolower((string) $t->slug);
+              if ($slug === 'uncategorized' || $slug === 'all-products') {
+                continue;
+              }
+              $norm['items'][$ii]['categoryId'] = (string) $t->term_id;
+              break;
+            }
+          }
+        }
+      }
     }
     $active[] = $norm;
   }
@@ -489,8 +514,12 @@ function zabilo_evaluate_order_bundle_discount($resolved_items, $settings) {
     return array('discount' => 0, 'title' => '', 'id' => '');
   }
 
+  $allow_auto_replace = array_key_exists('auto_replace_bundle_items', $settings)
+    ? !empty($settings['auto_replace_bundle_items'])
+    : true;
   $qty_by_pid = array();
   $price_by_pid = array();
+  $cats_by_pid = array();
   foreach ($resolved_items as $entry) {
     if (!isset($entry['product']) || !is_object($entry['product'])) {
       continue;
@@ -504,6 +533,19 @@ function zabilo_evaluate_order_bundle_discount($resolved_items, $settings) {
     }
     $qty_by_pid[$pid] = ($qty_by_pid[$pid] ?? 0) + $qty;
     $price_by_pid[$pid] = $price;
+    if (!isset($cats_by_pid[$pid]) && function_exists('get_the_terms')) {
+      $cats_by_pid[$pid] = array();
+      $terms = get_the_terms($pid, 'product_cat');
+      if (is_array($terms)) {
+        foreach ($terms as $t) {
+          $slug = strtolower((string) $t->slug);
+          if ($slug === 'uncategorized' || $slug === 'all-products') {
+            continue;
+          }
+          $cats_by_pid[$pid][] = (int) $t->term_id;
+        }
+      }
+    }
   }
 
   $best_discount = 0;
@@ -517,14 +559,36 @@ function zabilo_evaluate_order_bundle_discount($resolved_items, $settings) {
     }
     $eligible = true;
     $bundle_original_total = 0.0;
+    $available_qty = $qty_by_pid;
     foreach ($bundle['items'] as $req) {
       $req_pid = (int) ($req['wpProductId'] ?? ($req['productId'] ?? 0));
       $req_qty = max(1, (int) ($req['quantity'] ?? 1));
-      if ($req_pid <= 0 || !isset($qty_by_pid[$req_pid]) || $qty_by_pid[$req_pid] < $req_qty || empty($price_by_pid[$req_pid])) {
+      if ($req_pid > 0 && isset($available_qty[$req_pid]) && $available_qty[$req_pid] >= $req_qty && !empty($price_by_pid[$req_pid])) {
+        $available_qty[$req_pid] -= $req_qty;
+        $bundle_original_total += $price_by_pid[$req_pid] * $req_qty;
+        continue;
+      }
+      $replaced = false;
+      if ($allow_auto_replace && !empty($req['categoryId'])) {
+        $req_cat_id = (int) $req['categoryId'];
+        if ($req_cat_id > 0) {
+          foreach ($available_qty as $cand_pid => $cand_qty) {
+            if ($cand_qty < $req_qty || empty($price_by_pid[$cand_pid])) {
+              continue;
+            }
+            if (!empty($cats_by_pid[$cand_pid]) && in_array($req_cat_id, $cats_by_pid[$cand_pid], true)) {
+              $available_qty[$cand_pid] -= $req_qty;
+              $bundle_original_total += $price_by_pid[$cand_pid] * $req_qty;
+              $replaced = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!$replaced) {
         $eligible = false;
         break;
       }
-      $bundle_original_total += $price_by_pid[$req_pid] * $req_qty;
     }
     if (!$eligible || $bundle_original_total <= 0) {
       continue;
@@ -3924,6 +3988,10 @@ add_action('rest_api_init', function () {
         'appUpdate'             => zabilo_build_app_update_payload($s),
         'bundles'               => $active_bundles,
         'bundleProducts'        => zabilo_get_bundle_products_for_app($active_bundles),
+        'personalBundle'        => array(
+          'enabled'         => !empty($s['personal_bundle_enabled']),
+          'discountPercent' => min(50, max(0, (int) ($s['personal_bundle_discount_percent'] ?? 0))),
+        ),
         'staticCatalogUrl'      => $static_catalog_url,
         'updatedAt'             => gmdate('c'),
       ));
@@ -4046,11 +4114,12 @@ add_action('rest_api_init', function () {
             ? (wp_get_attachment_image_url($thumb_id, 'woocommerce_thumbnail') ?: wp_get_attachment_image_url($thumb_id, 'medium') ?: wp_get_attachment_image_url($thumb_id, 'full'))
             : '';
           $categories[] = array(
-            'id'    => (int) $t->term_id,
-            'name'  => $t->name,
-            'slug'  => $t->slug,
-            'count' => (int) $t->count,
-            'image' => $thumb_url ? array('src' => $thumb_url) : null,
+            'id'     => (int) $t->term_id,
+            'name'   => $t->name,
+            'slug'   => $t->slug,
+            'count'  => (int) $t->count,
+            'parent' => (int) $t->parent,
+            'image'  => $thumb_url ? array('src' => $thumb_url) : null,
           );
         }
       }
@@ -6737,7 +6806,16 @@ function zabilo_render_admin_page() {
       'app_apk_url'               => '',
       'banners'                   => !empty($clean_banners) ? $clean_banners : $current['banners'],
       'slots'                     => !empty($clean_slots) ? $clean_slots : $current['slots'],
-      'bundles'                   => $clean_bundles,
+      'bundles'                          => $clean_bundles,
+      'auto_replace_bundle_items'        => !empty($_POST['zabilo_bundles_form_present'])
+        ? !empty($_POST['auto_replace_bundle_items'])
+        : !empty($current['auto_replace_bundle_items']),
+      'personal_bundle_enabled'          => !empty($_POST['zabilo_bundles_form_present'])
+        ? !empty($_POST['personal_bundle_enabled'])
+        : !empty($current['personal_bundle_enabled']),
+      'personal_bundle_discount_percent' => !empty($_POST['zabilo_bundles_form_present'])
+        ? min(50, max(0, (int) ($_POST['personal_bundle_discount_percent'] ?? 0)))
+        : min(50, max(0, (int) ($current['personal_bundle_discount_percent'] ?? 0))),
     );
     update_option(ZABILO_BRIDGE_OPTION, $updated);
     $saved_notice = 'تنظیمات اپلیکیشن زبیلو با موفقیت ذخیره شد و بلافاصله روی اپ موبایل اعمال می‌شود.';
@@ -7186,6 +7264,16 @@ function zabilo_render_admin_page() {
         <p class="description" style="margin-bottom:12px;">
           فقط پکیج‌های <strong>فعال</strong> این بخش در صفحه اصلی اپلیکیشن نمایش داده می‌شوند. اگر هیچ پکیج فعالی تعریف نکنید، بخش «پکیج‌های اقتصادی آماده» به‌صورت خودکار در اپلیکیشن مخفی می‌شود. تخفیف ترکیبی هنگام ثبت سفارش با <strong>قیمت واقعی محصولات در ووکامرس</strong> روی سرور محاسبه و اعمال می‌شود.
         </p>
+        <div style="border:1px solid #dcdcde;padding:12px 14px;border-radius:8px;margin-bottom:14px;background:#f0f6fc;display:flex;flex-direction:column;gap:8px;">
+          <strong>تنظیمات هوشمند پکیج‌ها</strong>
+          <label><input type="checkbox" name="auto_replace_bundle_items" value="1" <?php checked(!array_key_exists('auto_replace_bundle_items', $s) || !empty($s['auto_replace_bundle_items'])); ?> /> <strong>جایگزین خودکار کالای ناموجود:</strong> اگر یکی از محصولات پکیج تمام شود، یک کالای موجود و پرفروش از همان دسته‌بندی جایگزین شود.</label>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <label><input type="checkbox" name="personal_bundle_enabled" value="1" <?php checked(!array_key_exists('personal_bundle_enabled', $s) || !empty($s['personal_bundle_enabled'])); ?> /> <strong>نمایش پکیج شخصی هوشمند:</strong> برای هر مشتری ۲ تا ۳ کالای پرتکرار و موجودِ خریدهای قبلی‌اش به‌عنوان پکیج پیشنهادی نمایش داده شود.</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">تخفیف پکیج شخصی:
+              <input type="number" dir="ltr" min="0" max="50" name="personal_bundle_discount_percent" value="<?php echo esc_attr((int) ($s['personal_bundle_discount_percent'] ?? 0)); ?>" style="width:66px;" /> ٪
+            </label>
+          </div>
+        </div>
         <div id="zabilo-bundles-wrap" data-ajax-nonce="<?php echo esc_attr(wp_create_nonce('zabilo_admin_bundle_search')); ?>">
           <?php $saved_bundles = isset($s['bundles']) && is_array($s['bundles']) ? $s['bundles'] : array(); ?>
           <?php if (empty($saved_bundles)): ?>

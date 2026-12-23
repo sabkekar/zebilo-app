@@ -2000,6 +2000,7 @@ export default function App() {
             lastOrder={lastEligibleOrder}
             orders={orders}
             bundles={remoteConfig.bundles}
+            personalBundleConfig={remoteConfig.personalBundle}
             dueSubscriptions={dueSubscriptions}
             onReorderOrder={handleReorderOrder}
             onAddBundle={handleAddBundleToCart}

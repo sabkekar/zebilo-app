@@ -18,6 +18,7 @@ export interface AppCategory {
   name: string;
   productCount: number;
   wpCategoryId?: number;
+  parentId?: number;
   visualKey: CategoryId;
   image?: string;
 }
@@ -285,6 +286,7 @@ export interface PromoBundleItem {
   productId: number;
   wpProductId?: number;
   nameHint?: string;
+  categoryId?: string;
   quantity: number;
 }
 
@@ -296,7 +298,13 @@ export interface PromoBundle {
   discountPercent: number;
   visualKey?: string;
   enabled?: boolean;
+  autoReplace?: boolean;
   items: PromoBundleItem[];
+}
+
+export interface PersonalBundleConfig {
+  enabled: boolean;
+  discountPercent: number;
 }
 
 export interface CashbackConfig {
@@ -319,6 +327,7 @@ export interface ZabiloRemoteConfig {
   appUpdate?: AppUpdateConfig;
   bundles?: PromoBundle[];
   bundleProducts?: AppProduct[];
+  personalBundle?: PersonalBundleConfig;
   staticCatalogUrl?: string;
   cashback?: CashbackConfig;
   updatedAt?: string;
@@ -807,51 +816,44 @@ export function computeAvailableDeliverySlots(
   const expressAvailable = rules.expressEnabled && !hasScheduledOnlyItems;
   const recommendedShippingMethod: ShippingMethodId = hasScheduledOnlyItems
     ? 'standard'
-    : hasColdChainItems
-      ? 'cold_chain'
-      : expressAvailable
-        ? 'express'
-        : 'standard';
+    : expressAvailable
+      ? 'express'
+      : 'standard';
 
   const ruleNotice = hasScheduledOnlyItems
     ? 'به دلیل وجود اقلام زمان‌بندی‌شده/عمده در سبد، ارسال با ناوگان عادی در بازه انتخابی انجام می‌شود.'
     : hasColdChainItems
-      ? 'به دلیل وجود محصولات یخچالی/تازه (لبنیات یا پروتئین) در سبد، ارسال با باکس خنک‌کننده توصیه می‌شود.'
+      ? 'سفارش شما شامل کالای یخچالی است؛ هنگام ارسال در بسته‌بندی خنک و همراه با سایر اقلام تحویل داده می‌شود.'
       : 'تمام اقلام سبد شما آماده ارسال سریع و عادی هستند.';
 
   const methods: ManagedDeliveryEvaluation['methods'] = [
     {
       id: 'express',
-      title: 'پیک سریع زبیلو',
+      title: 'ارسال سریع',
       subtitle: 'تحویل فوری تا ۲ ساعت',
       available: expressAvailable,
       disabledReason: !rules.expressEnabled
-        ? 'پیک سریع در حال حاضر از پنل فروشگاه غیرفعال است'
+        ? 'ارسال سریع در حال حاضر از پنل فروشگاه غیرفعال است'
         : hasScheduledOnlyItems
           ? 'برای اقلام نیازمند زمان‌بندی در سبد فعال نیست'
           : undefined,
       extraFee: rules.expressDeliveryFee,
     },
     {
-      id: 'cold_chain',
-      title: 'ارسال یخچالی تازه',
-      subtitle: 'مخصوص لبنیات، پروتئین و محصولات تازه',
-      available: true,
-      extraFee: 0,
-    },
-    {
       id: 'standard',
-      title: 'ارسال زمان‌بندی‌شده عادی',
+      title: 'ارسال عادی',
       subtitle: 'انتخاب بازه ساعتی امروز یا فردا',
       available: true,
       extraFee: 0,
     },
   ];
 
-  const effectiveMethod =
-    selectedShippingMethod === 'express' && !expressAvailable
-      ? recommendedShippingMethod
-      : selectedShippingMethod;
+  const effectiveMethod: ShippingMethodId =
+    selectedShippingMethod === 'cold_chain'
+      ? 'standard'
+      : selectedShippingMethod === 'express' && !expressAvailable
+        ? recommendedShippingMethod
+        : selectedShippingMethod;
 
   const todayTehran = getTehranClockParts(undefined, 0);
   const tomorrowTehran = getTehranClockParts(undefined, 1);
@@ -1415,6 +1417,7 @@ export interface WooCategoryRaw {
   name: string;
   slug: string;
   count?: number;
+  parent?: number;
   image?: { src: string } | null;
 }
 
@@ -1610,9 +1613,152 @@ export function mapWooCategoryToAppCategory(wc: WooCategoryRaw, idx = 0): AppCat
     name: wc.name,
     productCount: wc.count ?? 0,
     wpCategoryId: wc.id,
+    ...(typeof wc.parent === 'number' && wc.parent > 0 ? { parentId: wc.parent } : {}),
     visualKey: inferCategoryVisualKey(wc.slug || '', wc.name || '', idx),
     image: sanitizeSafeAssetUrl(wc.image?.src),
   };
+}
+
+function resolveCategoryByRef(
+  categories: AppCategory[],
+  catOrId: AppCategory | string | undefined
+): AppCategory | undefined {
+  if (!catOrId) return undefined;
+  if (typeof catOrId !== 'string') return catOrId;
+  return categories.find(
+    (c) =>
+      c.id === catOrId ||
+      c.slug === catOrId ||
+      (c.wpCategoryId !== undefined && String(c.wpCategoryId) === catOrId)
+  );
+}
+
+/**
+ * Copies parentId values from a reference category list (e.g. WC Store API)
+ * onto categories returned by an older bridge/cache snapshot that omitted `parent`.
+ */
+export function mergeCategoryParentIds(
+  categories: AppCategory[],
+  reference: AppCategory[]
+): AppCategory[] {
+  if (!Array.isArray(categories) || categories.length === 0 || !Array.isArray(reference) || reference.length === 0) {
+    return categories;
+  }
+  const byWpId = new Map<number, number>();
+  const bySlug = new Map<string, number>();
+  for (const ref of reference) {
+    if (typeof ref.parentId === 'number' && ref.parentId > 0) {
+      if (typeof ref.wpCategoryId === 'number' && ref.wpCategoryId > 0) {
+        byWpId.set(ref.wpCategoryId, ref.parentId);
+      }
+      const slugKey = safeDecodeSlug(ref.slug || ref.id);
+      if (slugKey) bySlug.set(slugKey, ref.parentId);
+    }
+  }
+  if (byWpId.size === 0 && bySlug.size === 0) {
+    return categories;
+  }
+  return categories.map((cat) => {
+    if (typeof cat.parentId === 'number' && cat.parentId > 0) {
+      return cat;
+    }
+    const fromWp =
+      typeof cat.wpCategoryId === 'number' && cat.wpCategoryId > 0
+        ? byWpId.get(cat.wpCategoryId)
+        : undefined;
+    const fromSlug = bySlug.get(safeDecodeSlug(cat.slug || cat.id));
+    const resolvedParent = fromWp ?? fromSlug;
+    return typeof resolvedParent === 'number' && resolvedParent > 0
+      ? { ...cat, parentId: resolvedParent }
+      : cat;
+  });
+}
+
+/**
+ * Returns strictly top-level parent categories (no subcategories).
+ * Falls back to all non-empty categories only if zero top-level categories exist.
+ */
+export function getRootCategories(categories: AppCategory[]): AppCategory[] {
+  const nonEmpty = categories.filter((c) =>
+    typeof c.productCount === 'number' ? c.productCount > 0 : true
+  );
+  const roots = nonEmpty.filter((c) => !c.parentId || c.parentId <= 0);
+  return roots.length > 0 ? roots : nonEmpty;
+}
+
+/** Returns direct non-empty child subcategories for a given parent category. */
+export function getChildCategories(
+  categories: AppCategory[],
+  parentOrId: AppCategory | string | undefined
+): AppCategory[] {
+  const parent = resolveCategoryByRef(categories, parentOrId);
+  if (!parent || typeof parent.wpCategoryId !== 'number' || parent.wpCategoryId <= 0) {
+    return [];
+  }
+  return categories.filter(
+    (c) =>
+      c.parentId === parent.wpCategoryId &&
+      (typeof c.productCount === 'number' ? c.productCount > 0 : true)
+  );
+}
+
+/** Returns [root, ..., current] breadcrumb trail with cycle protection. */
+export function getCategoryAncestorTrail(
+  categories: AppCategory[],
+  activeOrId: AppCategory | string | undefined
+): AppCategory[] {
+  const current = resolveCategoryByRef(categories, activeOrId);
+  if (!current) return [];
+  const byWpId = new Map<number, AppCategory>();
+  for (const c of categories) {
+    if (typeof c.wpCategoryId === 'number' && c.wpCategoryId > 0) {
+      byWpId.set(c.wpCategoryId, c);
+    }
+  }
+  const trail: AppCategory[] = [];
+  const seen = new Set<string>();
+  let node: AppCategory | undefined = current;
+  while (node && !seen.has(node.id)) {
+    seen.add(node.id);
+    trail.unshift(node);
+    node = node.parentId ? byWpId.get(node.parentId) : undefined;
+  }
+  return trail;
+}
+
+/** Returns the active category plus all of its descendant subcategories (BFS, cycle-safe). */
+export function getCategoryTreeFilterTargets(
+  categories: AppCategory[],
+  activeOrId: AppCategory | string | undefined
+): AppCategory[] {
+  const root = resolveCategoryByRef(categories, activeOrId);
+  if (!root) return [];
+  const childrenByParent = new Map<number, AppCategory[]>();
+  for (const c of categories) {
+    if (typeof c.parentId === 'number' && c.parentId > 0) {
+      const list = childrenByParent.get(c.parentId);
+      if (list) list.push(c);
+      else childrenByParent.set(c.parentId, [c]);
+    }
+  }
+  const out: AppCategory[] = [];
+  const seen = new Set<string>();
+  const queue: AppCategory[] = [root];
+  while (queue.length > 0) {
+    const node = queue.shift()!;
+    if (seen.has(node.id)) continue;
+    seen.add(node.id);
+    out.push(node);
+    if (typeof node.wpCategoryId === 'number' && node.wpCategoryId > 0) {
+      const kids = childrenByParent.get(node.wpCategoryId);
+      if (kids) {
+        for (const kid of kids) {
+          if (!seen.has(kid.id)) queue.push(kid);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 export interface WooOrderCreateInput {
@@ -3436,6 +3582,8 @@ export interface ResolvedBundle {
   bundle: PromoBundle;
   matchedItems: Array<{ product: AppProduct; quantity: number }>;
   missingCount: number;
+  replacedCount?: number;
+  isPersonal?: boolean;
   originalTotal: number;
   discountAmount: number;
   finalPrice: number;
@@ -3489,6 +3637,10 @@ export function normalizePromoBundles(raw: unknown): PromoBundle[] {
         typeof itemRec.nameHint === 'string' && itemRec.nameHint.trim()
           ? itemRec.nameHint.trim()
           : undefined;
+      const categoryId =
+        typeof itemRec.categoryId === 'string' && itemRec.categoryId.trim()
+          ? itemRec.categoryId.trim()
+          : undefined;
       const existing = items.find(
         (x) => (x.wpProductId || x.productId) === (wpProductId || productId)
       );
@@ -3499,6 +3651,7 @@ export function normalizePromoBundles(raw: unknown): PromoBundle[] {
           productId,
           ...(wpProductId > 0 ? { wpProductId } : {}),
           ...(nameHint ? { nameHint } : {}),
+          ...(categoryId ? { categoryId } : {}),
           quantity,
         });
       }
@@ -3527,6 +3680,7 @@ export function normalizePromoBundles(raw: unknown): PromoBundle[] {
       discountPercent,
       ...(visualKey ? { visualKey } : {}),
       enabled: true,
+      autoReplace: rec.autoReplace !== false,
       items,
     });
   }
@@ -3536,13 +3690,15 @@ export function normalizePromoBundles(raw: unknown): PromoBundle[] {
 
 export function resolveBundleProducts(
   bundle: PromoBundle,
-  products: AppProduct[]
+  products: AppProduct[],
+  options?: { autoReplace?: boolean }
 ): ResolvedBundle {
   if (!bundle || bundle.enabled === false) {
     return {
       bundle,
       matchedItems: [],
       missingCount: (bundle?.items || []).length,
+      replacedCount: 0,
       originalTotal: 0,
       discountAmount: 0,
       finalPrice: 0,
@@ -3559,30 +3715,81 @@ export function resolveBundleProducts(
     }
   }
 
+  const allowAutoReplace = bundle.autoReplace !== false && options?.autoReplace !== false;
   const matchedItems: Array<{ product: AppProduct; quantity: number }> = [];
+  const usedIds = new Set<number>();
   let missingCount = 0;
+  let replacedCount = 0;
 
   for (const spec of bundle.items || []) {
     const qty = Math.max(1, Math.min(20, Math.round(spec.quantity || 1)));
-    let match =
+    const originalProduct =
       byId.get(spec.productId) ||
       (spec.wpProductId ? byId.get(spec.wpProductId) : undefined);
+    let match = originalProduct;
+    let wasReplaced = false;
 
     if ((!match || !match.inStock || match.price <= 0) && spec.nameHint) {
       const hint = normalizeSearchText(spec.nameHint);
       if (hint.length >= 2) {
-        match = products.find(
+        const hintMatch = products.find(
           (p) =>
             p.inStock &&
             p.price > 0 &&
+            !usedIds.has(p.id) &&
             normalizeSearchText(p.name).includes(hint)
         );
+        if (hintMatch) {
+          match = hintMatch;
+          wasReplaced = Boolean(originalProduct && originalProduct.id !== hintMatch.id);
+        }
+      }
+    }
+
+    if ((!match || !match.inStock || match.price <= 0) && allowAutoReplace) {
+      const targetCategoryKey =
+        spec.categoryId ||
+        (originalProduct && !isGenericProductCategory({ slug: originalProduct.categoryId, name: originalProduct.categoryName })
+          ? originalProduct.categoryId
+          : '');
+      const fallbackCategoryName =
+        originalProduct && !isGenericProductCategory({ slug: originalProduct.categoryId, name: originalProduct.categoryName })
+          ? originalProduct.categoryName
+          : '';
+      if (targetCategoryKey || fallbackCategoryName) {
+        const target = targetCategoryKey
+          ? { id: targetCategoryKey, name: fallbackCategoryName }
+          : { id: fallbackCategoryName, name: fallbackCategoryName };
+        const candidates = products
+          .filter(
+            (p) =>
+              p.inStock &&
+              p.price > 0 &&
+              !usedIds.has(p.id) &&
+              productMatchesCategory(p, target)
+          )
+          .sort((a, b) => {
+            const salesDiff = (b.salesCount || 0) - (a.salesCount || 0);
+            if (salesDiff !== 0) return salesDiff;
+            const discDiff = (b.discountPercent || 0) - (a.discountPercent || 0);
+            if (discDiff !== 0) return discDiff;
+            return a.price - b.price;
+          });
+        if (candidates.length > 0) {
+          match = candidates[0];
+          wasReplaced = true;
+        }
       }
     }
 
     if (!match || !match.inStock || match.price <= 0) {
       missingCount += 1;
       continue;
+    }
+
+    usedIds.add(match.id);
+    if (wasReplaced) {
+      replacedCount += 1;
     }
 
     const existing = matchedItems.find((m) => m.product.id === match!.id);
@@ -3605,10 +3812,96 @@ export function resolveBundleProducts(
     bundle,
     matchedItems,
     missingCount,
+    replacedCount,
     originalTotal,
     discountAmount,
     finalPrice,
     available: matchedItems.length > 0 && missingCount === 0,
+  };
+}
+
+export function buildPersonalSmartBundle(
+  orders: AppOrder[],
+  products: AppProduct[],
+  options?: { discountPercent?: number; limit?: number }
+): ResolvedBundle | null {
+  if (!Array.isArray(orders) || orders.length === 0 || !Array.isArray(products) || products.length === 0) {
+    return null;
+  }
+  const limit = Math.max(2, Math.min(4, Math.round(options?.limit ?? 3)));
+  const pct = Math.max(0, Math.min(50, Math.round(Number(options?.discountPercent) || 0)));
+
+  const prodById = new Map<number, AppProduct>();
+  const prodByName = new Map<string, AppProduct>();
+  for (const p of products) {
+    if (!p || !p.inStock || p.price <= 0) continue;
+    prodById.set(p.id, p);
+    if (typeof p.wpProductId === 'number' && p.wpProductId > 0) {
+      prodById.set(p.wpProductId, p);
+    }
+    const norm = normalizeSearchText(p.name);
+    if (norm && !prodByName.has(norm)) prodByName.set(norm, p);
+  }
+
+  const scoreByProdId = new Map<number, { product: AppProduct; score: number }>();
+  const activeOrders = orders.filter((o) => o && o.status !== 'cancelled');
+  activeOrders.forEach((order, orderIdx) => {
+    const recencyBoost = Math.max(1, 4 - Math.floor(orderIdx / 2));
+    for (const item of order.items || []) {
+      const matched =
+        prodById.get(item.productId) ||
+        (item.wpProductId ? prodById.get(item.wpProductId) : undefined) ||
+        prodByName.get(normalizeSearchText(item.name));
+      if (!matched) continue;
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const prev = scoreByProdId.get(matched.id);
+      if (prev) {
+        prev.score += qty * 10 + recencyBoost;
+      } else {
+        scoreByProdId.set(matched.id, { product: matched, score: qty * 10 + recencyBoost });
+      }
+    }
+  });
+
+  const topItems = Array.from(scoreByProdId.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((entry) => ({ product: entry.product, quantity: 1 }));
+
+  if (topItems.length < 2) {
+    return null;
+  }
+
+  const originalTotal = topItems.reduce(
+    (sum, entry) => sum + entry.product.price * entry.quantity,
+    0
+  );
+  const discountAmount = Math.round((originalTotal * pct) / 100);
+  const finalPrice = Math.max(0, originalTotal - discountAmount);
+
+  return {
+    bundle: {
+      id: 'personal-smart-bundle',
+      title: 'پکیج شخصی پیشنهادی شما',
+      subtitle: 'بر اساس خریدهای قبلی شما (همگی موجود)',
+      badge: pct > 0 ? `${toPersianDigits(pct)}٪ تخفیف ویژه` : 'پیشنهاد هوشمند',
+      discountPercent: pct,
+      enabled: true,
+      autoReplace: false,
+      items: topItems.map((entry) => ({
+        productId: entry.product.id,
+        ...(entry.product.wpProductId ? { wpProductId: entry.product.wpProductId } : {}),
+        quantity: entry.quantity,
+      })),
+    },
+    matchedItems: topItems,
+    missingCount: 0,
+    replacedCount: 0,
+    isPersonal: true,
+    originalTotal,
+    discountAmount,
+    finalPrice,
+    available: true,
   };
 }
 

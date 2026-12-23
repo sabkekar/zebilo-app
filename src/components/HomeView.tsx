@@ -20,9 +20,14 @@ import {
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
   buildHomeCategoryShelves,
+  buildPersonalSmartBundle,
   buildReorderCartPlan,
   findConsumptionReorderReminders,
   formatToman,
+  getCategoryAncestorTrail,
+  getCategoryTreeFilterTargets,
+  getChildCategories,
+  getRootCategories,
   productMatchesCategory,
   resolveBannerAction,
   resolveBundleProducts,
@@ -33,6 +38,7 @@ import {
   type AppOrder,
   type AppProduct,
   type AppPromoBanner,
+  type PersonalBundleConfig,
   type PromoBundle,
   type RecurringSubscription,
   type ResolvedBundle,
@@ -68,6 +74,7 @@ interface HomeViewProps {
   lastOrder?: AppOrder;
   orders?: AppOrder[];
   bundles?: PromoBundle[];
+  personalBundleConfig?: PersonalBundleConfig;
   dueSubscriptions?: RecurringSubscription[];
   onReorderOrder?: (order: AppOrder) => { ok: boolean; message?: string };
   onAddBundle?: (resolved: ResolvedBundle) => void;
@@ -114,6 +121,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   lastOrder,
   orders = [],
   bundles = [],
+  personalBundleConfig,
   dueSubscriptions = [],
   onReorderOrder,
   onAddBundle,
@@ -152,11 +160,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const firstName = userName.split(' ')[0] || 'کاربر';
 
+  // Only top-level categories appear in the main Home strip (subcategories show below the banner on selection)
   const visibleCategories = useMemo(
-    () =>
-      categories.filter((c) =>
-        typeof c.productCount === 'number' ? c.productCount > 0 : true
-      ),
+    () => getRootCategories(categories),
     [categories]
   );
 
@@ -165,16 +171,46 @@ export const HomeView: React.FC<HomeViewProps> = ({
       ? undefined
       : categories.find((c) => c.id === activeCategory);
 
+  const activeAncestorTrail = useMemo(
+    () =>
+      activeCategory === 'all'
+        ? []
+        : getCategoryAncestorTrail(categories, activeCategoryObj || activeCategory),
+    [activeCategory, activeCategoryObj, categories]
+  );
+
+  const activeRootCategoryId = activeAncestorTrail[0]?.id || activeCategory;
+
+  const activeChildCategories = useMemo(
+    () =>
+      activeCategory === 'all'
+        ? []
+        : getChildCategories(categories, activeCategoryObj || activeCategory),
+    [activeCategory, activeCategoryObj, categories]
+  );
+
+  const activeCategoryFilterTargets = useMemo(
+    () =>
+      activeCategory === 'all'
+        ? []
+        : getCategoryTreeFilterTargets(categories, activeCategoryObj || activeCategory),
+    [activeCategory, activeCategoryObj, categories]
+  );
+
   const visibleProducts = useMemo(
     () =>
       sortProductsInStockFirst(
         activeCategory === 'all'
           ? products
           : products.filter((p) =>
-              productMatchesCategory(p, activeCategoryObj || activeCategory)
+              activeCategoryFilterTargets.length > 0
+                ? activeCategoryFilterTargets.some((target) =>
+                    productMatchesCategory(p, target)
+                  )
+                : productMatchesCategory(p, activeCategoryObj || activeCategory)
             )
       ),
-    [activeCategory, activeCategoryObj, products]
+    [activeCategory, activeCategoryFilterTargets, activeCategoryObj, products]
   );
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
@@ -184,13 +220,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
     [lastOrder, onReorderOrder, products]
   );
   const canRepeatLastOrder = Boolean(lastOrder && lastOrderPlan && lastOrderPlan.addableItems.length > 0);
-  const resolvedBundles = useMemo(
-    () =>
-      bundles
-        .map((bundle) => resolveBundleProducts(bundle, products))
-        .filter((resolved) => resolved.available),
-    [bundles, products]
-  );
+  const resolvedBundles = useMemo(() => {
+    const adminBundles = bundles
+      .map((bundle) => resolveBundleProducts(bundle, products))
+      .filter((resolved) => resolved.available);
+    const personalEnabled = personalBundleConfig?.enabled !== false;
+    const personalBundle = personalEnabled
+      ? buildPersonalSmartBundle(orders, products, {
+          discountPercent: personalBundleConfig?.discountPercent ?? 0,
+          limit: 3,
+        })
+      : null;
+    return personalBundle ? [...adminBundles, personalBundle] : adminBundles;
+  }, [bundles, orders, personalBundleConfig, products]);
   const consumptionReminders = useMemo(
     () => findConsumptionReorderReminders(orders, products, { cartQuantities, limit: 4 }),
     [cartQuantities, orders, products]
@@ -720,13 +762,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </div>
 
-      {/* Horizontal Category Strip */}
+      {/* 2-Row Top-Level Category Grid */}
       <section aria-label="دسته‌بندی‌های سریع">
-        <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar pb-1">
+        <div
+          data-testid="home-categories-grid"
+          className="grid grid-rows-2 grid-flow-col auto-cols-[70px] sm:auto-cols-[76px] gap-x-1 gap-y-2.5 overflow-x-auto no-scrollbar pb-1"
+        >
           <button
             type="button"
             onClick={() => setActiveCategory('all')}
-            className="flex flex-col items-center gap-1.5 shrink-0 w-[82px]"
+            className="flex flex-col items-center gap-1.5"
           >
             <div
               className={`w-16 h-16 rounded-2xl flex items-center justify-center border transition ${
@@ -749,19 +794,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
 
           {visibleCategories.map((cat) => {
-            const isActive = activeCategory === cat.id;
+            const isActive =
+              activeCategory === cat.id || activeRootCategoryId === cat.id;
             return (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => {
-                  const nextCat = isActive ? 'all' : cat.id;
+                  const nextCat = activeCategory === cat.id ? 'all' : cat.id;
                   setActiveCategory(nextCat);
                   if (nextCat !== 'all') {
                     onSelectCategoryFilter?.(nextCat);
                   }
                 }}
-                className="flex flex-col items-center gap-1.5 shrink-0 w-[82px]"
+                className="flex flex-col items-center gap-1.5"
               >
                 <div
                   className={`w-16 h-16 rounded-2xl flex items-center justify-center border overflow-hidden transition ${
@@ -790,119 +836,41 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
-      <section
-        aria-label={currentSlide.title}
-        data-no-swipe-back="true"
-        onTouchStart={handleBannerTouchStart}
-        onTouchMove={handleBannerTouchMove}
-        onTouchEnd={handleBannerTouchEnd}
-        onTouchCancel={handleBannerTouchEnd}
-        className="relative rounded-2xl sm:rounded-3xl overflow-hidden min-h-[132px] sm:min-h-[156px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
-      >
-        <div
-          className={`flex w-full ${
-            isDraggingBanner ? '' : 'transition-transform duration-300 ease-out'
-          }`}
-          style={{
-            transform: `translate3d(calc(${safeSlideIdx * 100}% + ${dragOffsetX}px), 0, 0)`,
-          }}
+      {/* Subcategories Strip (Below Categories — shown only when selected category has children) */}
+      {activeCategory !== 'all' && activeChildCategories.length > 0 && (
+        <section
+          aria-label="زیرمجموعه‌های دسته‌بندی انتخاب‌شده"
+          data-testid="home-subcategories-section"
+          className="bg-white rounded-2xl border border-[#D4EAD9] p-3 shadow-2xs"
         >
-          {activeBanners.map((slide, idx) => {
-            const slideKey = slide.id || String(idx);
-            const action = resolveBannerAction(slide);
-            const imgSrc =
-              !failedBannerImgs[slideKey] && slide.imageUrl
-                ? slide.imageUrl
-                : '/src/assets/images/hero_veggie_basket_1796286039427.jpg';
-            return (
-              <div
-                key={slideKey}
-                className="relative w-full shrink-0 min-h-[132px] sm:min-h-[156px]"
-              >
-                <img
-                  src={imgSrc}
-                  alt={slide.title}
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  onError={() =>
-                    setFailedBannerImgs((prev) => ({ ...prev, [slideKey]: true }))
-                  }
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
-
-                <div className="relative z-10 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between min-h-[132px] sm:min-h-[156px] gap-2.5">
-                  <div className="max-w-md space-y-0.5 sm:space-y-1">
-                    <h2 className="text-base sm:text-xl font-extrabold text-white leading-snug line-clamp-1">
-                      {slide.title}
-                    </h2>
-                    <p className="text-sm sm:text-lg font-black text-[#86EFAC] leading-snug line-clamp-1">
-                      {slide.highlight}
-                    </p>
-                    {slide.subtitle && (
-                      <p className="text-[11px] sm:text-xs text-white/90 leading-4 line-clamp-1">
-                        {slide.subtitle}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3">
-                    {action.kind === 'url' ? (
-                      <a
-                        href={action.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => {
-                          if (didSwipeRef.current) e.preventDefault();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
-                      >
-                        <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (didSwipeRef.current) return;
-                          if (onOpenBanner) {
-                            onOpenBanner(slide);
-                          } else if (slide.targetCategoryId) {
-                            onSelectCategory(slide.targetCategoryId);
-                          } else {
-                            onOpenSearch('');
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
-                      >
-                        <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {activeBanners.length > 1 && (
-          <div className="absolute bottom-4 left-4 sm:left-6 z-20 flex items-center gap-1.5">
-            {activeBanners.map((s, idx) => (
+          <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+            {activeChildCategories.map((sub) => (
               <button
-                key={s.id || idx}
+                key={sub.id}
                 type="button"
-                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
-                onClick={() => setSlideIdx(idx)}
-                className={`h-2 rounded-full transition-all ${
-                  idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
-                }`}
-              />
+                data-testid={`home-subcategory-${sub.id}`}
+                onClick={() => {
+                  setActiveCategory(sub.id);
+                  onSelectCategoryFilter?.(sub.id);
+                }}
+                className="flex flex-col items-center gap-1 shrink-0 w-[76px] group"
+              >
+                <div className="w-14 h-14 rounded-2xl bg-[#F8FCF9] border border-[#D4EAD9] overflow-hidden flex items-center justify-center group-hover:border-[#0F7B33] transition">
+                  <CategoryVisual
+                    visualKey={sub.visualKey}
+                    image={sub.image}
+                    name={sub.name}
+                    size="sm"
+                  />
+                </div>
+                <span className="w-full text-[11px] font-semibold text-slate-700 text-center leading-4 line-clamp-2 break-words group-hover:text-[#0F7B33]">
+                  {sub.name}
+                </span>
+              </button>
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* One-Tap Repeat Last Order Shortcut */}
       {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (
@@ -1024,10 +992,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {resolved.bundle.subtitle}
                       </p>
                     </div>
-                    <span className="px-2 py-0.5 rounded-lg bg-[#FFE8E6] text-[#D9382E] text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums">
-                      {toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums ${
+                        resolved.bundle.discountPercent > 0
+                          ? 'bg-[#FFE8E6] text-[#D9382E]'
+                          : 'bg-[#E9F5EC] text-[#0F7B33]'
+                      }`}
+                    >
+                      {resolved.bundle.discountPercent > 0
+                        ? `${toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف`
+                        : resolved.bundle.badge || 'پیشنهاد هوشمند'}
                     </span>
                   </div>
+                  {resolved.replacedCount && resolved.replacedCount > 0 ? (
+                    <p className="text-[10px] font-semibold text-[#0F7B33]">
+                      شامل جایگزین موجود از همان دسته‌بندی
+                    </p>
+                  ) : null}
 
                   <div className="flex items-center gap-1.5">
                     {resolved.matchedItems.slice(0, 4).map(({ product, quantity }) => (
@@ -1053,9 +1034,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                   <div className="min-w-0">
-                    <p className="text-[10px] text-slate-400 line-through tabular-nums">
-                      {formatToman(resolved.originalTotal)}
-                    </p>
+                    {resolved.discountAmount > 0 && (
+                      <p className="text-[10px] text-slate-400 line-through tabular-nums">
+                        {formatToman(resolved.originalTotal)}
+                      </p>
+                    )}
                     <p className="text-sm font-black text-[#0F7B33] tabular-nums">
                       {formatToman(resolved.finalPrice)}
                     </p>
@@ -1075,6 +1058,120 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
+      <section
+        aria-label={currentSlide.title}
+        data-no-swipe-back="true"
+        onTouchStart={handleBannerTouchStart}
+        onTouchMove={handleBannerTouchMove}
+        onTouchEnd={handleBannerTouchEnd}
+        onTouchCancel={handleBannerTouchEnd}
+        className="relative rounded-2xl sm:rounded-3xl overflow-hidden min-h-[132px] sm:min-h-[156px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
+      >
+        <div
+          className={`flex w-full ${
+            isDraggingBanner ? '' : 'transition-transform duration-300 ease-out'
+          }`}
+          style={{
+            transform: `translate3d(calc(${safeSlideIdx * 100}% + ${dragOffsetX}px), 0, 0)`,
+          }}
+        >
+          {activeBanners.map((slide, idx) => {
+            const slideKey = slide.id || String(idx);
+            const action = resolveBannerAction(slide);
+            const imgSrc =
+              !failedBannerImgs[slideKey] && slide.imageUrl
+                ? slide.imageUrl
+                : '/src/assets/images/hero_veggie_basket_1796286039427.jpg';
+            return (
+              <div
+                key={slideKey}
+                className="relative w-full shrink-0 min-h-[132px] sm:min-h-[156px]"
+              >
+                <img
+                  src={imgSrc}
+                  alt={slide.title}
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedBannerImgs((prev) => ({ ...prev, [slideKey]: true }))
+                  }
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
+
+                <div className="relative z-10 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between min-h-[132px] sm:min-h-[156px] gap-2.5">
+                  <div className="max-w-md space-y-0.5 sm:space-y-1">
+                    <h2 className="text-base sm:text-xl font-extrabold text-white leading-snug line-clamp-1">
+                      {slide.title}
+                    </h2>
+                    <p className="text-sm sm:text-lg font-black text-[#86EFAC] leading-snug line-clamp-1">
+                      {slide.highlight}
+                    </p>
+                    {slide.subtitle && (
+                      <p className="text-[11px] sm:text-xs text-white/90 leading-4 line-clamp-1">
+                        {slide.subtitle}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    {action.kind === 'url' ? (
+                      <a
+                        href={action.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          if (didSwipeRef.current) e.preventDefault();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                      >
+                        <span>{slide.ctaText || 'مشاهده'}</span>
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (didSwipeRef.current) return;
+                          if (onOpenBanner) {
+                            onOpenBanner(slide);
+                          } else if (slide.targetCategoryId) {
+                            onSelectCategory(slide.targetCategoryId);
+                          } else {
+                            onOpenSearch('');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                      >
+                        <span>{slide.ctaText || 'مشاهده'}</span>
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {activeBanners.length > 1 && (
+          <div className="absolute bottom-4 left-4 sm:left-6 z-20 flex items-center gap-1.5">
+            {activeBanners.map((s, idx) => (
+              <button
+                key={s.id || idx}
+                type="button"
+                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+                onClick={() => setSlideIdx(idx)}
+                className={`h-2 rounded-full transition-all ${
+                  idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Smart Consumption-Cycle Reorder Reminders */}
       {consumptionReminders.length > 0 && (
