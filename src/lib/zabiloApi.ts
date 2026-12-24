@@ -494,10 +494,7 @@ function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloR
     ...SEED_REMOTE_CONFIG,
     ...raw,
     pluginDetected: Boolean(raw.pluginDetected ?? true),
-    banners:
-      Array.isArray(raw.banners) && raw.banners.length > 0
-        ? raw.banners
-        : SEED_REMOTE_CONFIG.banners,
+    banners: Array.isArray(raw.banners) ? raw.banners : SEED_REMOTE_CONFIG.banners,
     delivery: {
       ...SEED_REMOTE_CONFIG.delivery,
       ...(raw.delivery || {}),

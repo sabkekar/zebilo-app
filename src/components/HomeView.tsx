@@ -89,16 +89,6 @@ interface HomeViewProps {
   isActive?: boolean;
 }
 
-const FALLBACK_BANNER: AppPromoBanner = {
-  id: 'default',
-  title: 'فروشگاه اینترنتی زبیلو',
-  highlight: 'خرید آنلاین سریع',
-  subtitle: 'محصولات منتخب فروشگاه با ارسال مستقیم',
-  ctaText: 'مشاهده محصولات',
-  imageUrl: '/src/assets/images/hero_veggie_basket_1796286039427.jpg',
-  targetCategoryId: '',
-};
-
 export const HomeView: React.FC<HomeViewProps> = ({
   userName,
   userAvatar,
@@ -179,7 +169,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   );
 
   const totalCartUnits = Object.values(cartQuantities).reduce((a, b) => a + b, 0);
-  const activeBanners = banners.length > 0 ? banners : [FALLBACK_BANNER];
+  const activeBanners = banners;
   const lastOrderPlan = useMemo(
     () => (lastOrder && onReorderOrder ? buildReorderCartPlan(lastOrder, products) : null),
     [lastOrder, onReorderOrder, products]
@@ -217,7 +207,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hasMoreGridItems =
     (activeCategory !== 'all' || categoryShelves.length === 0) &&
     visibleGridCount < visibleProducts.length;
-  const safeSlideIdx = ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length;
+  const safeSlideIdx =
+    activeBanners.length > 0
+      ? ((slideIdx % activeBanners.length) + activeBanners.length) % activeBanners.length
+      : 0;
   const currentSlide = activeBanners[safeSlideIdx];
 
   useEffect(() => {
@@ -961,6 +954,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
+      {activeBanners.length > 0 && currentSlide && (
       <section
         aria-label={currentSlide.title}
         data-no-swipe-back="true"
@@ -1073,6 +1067,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* Smart Consumption-Cycle Reorder Reminders */}
       {consumptionReminders.length > 0 && (

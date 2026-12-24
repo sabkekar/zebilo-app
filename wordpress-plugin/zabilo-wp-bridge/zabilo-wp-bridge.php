@@ -7148,6 +7148,49 @@ function zabilo_render_admin_page() {
   $wc_product_list = function_exists('wc_get_products')
     ? wc_get_products(array('status' => 'publish', 'limit' => 80, 'orderby' => 'title', 'order' => 'ASC'))
     : array();
+  $wc_category_options = array();
+  if (taxonomy_exists('product_cat')) {
+    $raw_cats = get_terms(array(
+      'taxonomy'   => 'product_cat',
+      'hide_empty' => true,
+      'orderby'    => 'name',
+      'order'      => 'ASC',
+      'number'     => 0,
+    ));
+    if (is_array($raw_cats) && !is_wp_error($raw_cats)) {
+      $cats_by_parent = array();
+      $valid_term_ids = array();
+      foreach ($raw_cats as $cat_term) {
+        $valid_term_ids[(int) $cat_term->term_id] = true;
+      }
+      foreach ($raw_cats as $cat_term) {
+        $parent_id = (int) $cat_term->parent;
+        if ($parent_id > 0 && !isset($valid_term_ids[$parent_id])) {
+          $parent_id = 0;
+        }
+        if (!isset($cats_by_parent[$parent_id])) {
+          $cats_by_parent[$parent_id] = array();
+        }
+        $cats_by_parent[$parent_id][] = $cat_term;
+      }
+      $append_cat_tree = function ($parent_id, $depth) use (&$append_cat_tree, &$wc_category_options, $cats_by_parent) {
+        if (empty($cats_by_parent[$parent_id])) {
+          return;
+        }
+        foreach ($cats_by_parent[$parent_id] as $t) {
+          $prefix = $depth > 0 ? str_repeat('— ', min($depth, 3)) : '';
+          $wc_category_options[] = array(
+            'id'    => (int) $t->term_id,
+            'slug'  => (string) $t->slug,
+            'name'  => (string) $t->name,
+            'label' => $prefix . (string) $t->name . ' (' . (int) $t->count . ' کالا)',
+          );
+          $append_cat_tree((int) $t->term_id, $depth + 1);
+        }
+      };
+      $append_cat_tree(0, 0);
+    }
+  }
 
   $zabilo_allowed_tabs = array('otp', 'banners', 'delivery', 'version', 'aqayepardakht', 'zarinpal', 'behpardakht', 'bundles');
   $zabilo_tabs_meta = array(
@@ -7322,6 +7365,8 @@ function zabilo_render_admin_page() {
           <?php foreach ($s['banners'] as $i => $b): ?>
             <?php
               $b_link_type = (string) ($b['linkType'] ?? 'category');
+              $b_cat_slug = (string) ($b['targetCategoryId'] ?? '');
+              $b_cat_found = ($b_cat_slug === '');
               $b_pid = (int) ($b['targetProductId'] ?? 0);
               $b_url = (string) ($b['targetUrl'] ?? '');
             ?>
@@ -7338,14 +7383,36 @@ function zabilo_render_admin_page() {
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
                 <label><strong>نوع لینک دکمه:</strong>
-                  <select name="banners[<?php echo (int) $i; ?>][linkType]">
+                  <select class="zabilo-banner-link-type" name="banners[<?php echo (int) $i; ?>][linkType]">
                     <option value="category" <?php selected($b_link_type, 'category'); ?>>لینک به دسته‌بندی</option>
                     <option value="product" <?php selected($b_link_type, 'product'); ?>>لینک به محصول</option>
                     <option value="url" <?php selected($b_link_type, 'url'); ?>>لینک دلخواه (URL)</option>
                   </select>
                 </label>
-                <input type="text" dir="ltr" name="banners[<?php echo (int) $i; ?>][targetCategoryId]" value="<?php echo esc_attr($b['targetCategoryId'] ?? ''); ?>" placeholder="اسلاگ دسته (مثلاً dairy)" style="width:160px;" />
-                <select name="banners[<?php echo (int) $i; ?>][targetProductId]" style="max-width:220px;">
+                <select class="zabilo-banner-target-category" name="banners[<?php echo (int) $i; ?>][targetCategoryId]" style="min-width:220px;max-width:300px;<?php echo $b_link_type === 'category' ? '' : 'display:none;'; ?>">
+                  <option value="">— انتخاب دسته‌بندی —</option>
+                  <?php foreach ($wc_category_options as $cat_opt): ?>
+                    <?php
+                      $is_cat_selected = ($b_cat_slug !== '') && (
+                        $b_cat_slug === $cat_opt['slug'] ||
+                        rawurldecode($b_cat_slug) === rawurldecode($cat_opt['slug']) ||
+                        $b_cat_slug === (string) $cat_opt['id']
+                      );
+                      if ($is_cat_selected) {
+                        $b_cat_found = true;
+                      }
+                    ?>
+                    <option value="<?php echo esc_attr($cat_opt['slug']); ?>" <?php echo $is_cat_selected ? 'selected="selected"' : ''; ?>>
+                      <?php echo esc_html($cat_opt['label']); ?>
+                    </option>
+                  <?php endforeach; ?>
+                  <?php if (!$b_cat_found): ?>
+                    <option value="<?php echo esc_attr($b_cat_slug); ?>" selected="selected">
+                      <?php echo esc_html(rawurldecode($b_cat_slug) . ' (مقدار فعلی)'); ?>
+                    </option>
+                  <?php endif; ?>
+                </select>
+                <select class="zabilo-banner-target-product" name="banners[<?php echo (int) $i; ?>][targetProductId]" style="min-width:220px;max-width:300px;<?php echo $b_link_type === 'product' ? '' : 'display:none;'; ?>">
                   <option value="0">— انتخاب محصول —</option>
                   <?php foreach ($wc_product_list as $prod_obj): ?>
                     <option value="<?php echo (int) $prod_obj->get_id(); ?>" <?php selected($b_pid, (int) $prod_obj->get_id()); ?>>
@@ -7353,7 +7420,7 @@ function zabilo_render_admin_page() {
                     </option>
                   <?php endforeach; ?>
                 </select>
-                <input type="url" dir="ltr" name="banners[<?php echo (int) $i; ?>][targetUrl]" value="<?php echo esc_attr($b_url); ?>" placeholder="لینک دلخواه https://..." style="flex:1;min-width:200px;" />
+                <input type="url" dir="ltr" class="zabilo-banner-target-url" name="banners[<?php echo (int) $i; ?>][targetUrl]" value="<?php echo esc_attr($b_url); ?>" placeholder="لینک دلخواه https://..." style="flex:1;min-width:220px;<?php echo $b_link_type === 'url' ? '' : 'display:none;'; ?>" />
               </div>
               <div style="margin-top:8px;">
                 <input type="url" dir="ltr" class="zabilo-img-input" name="banners[<?php echo (int) $i; ?>][imageUrl]" value="<?php echo esc_attr($b['imageUrl'] ?? ''); ?>" placeholder="لینک تصویر بنر تمام‌عرض (URL)" style="width:70%;" />
@@ -7362,6 +7429,18 @@ function zabilo_render_admin_page() {
             </div>
           <?php endforeach; ?>
         </div>
+        <select id="zabilo-banner-cat-options-tpl" style="display:none;" aria-hidden="true">
+          <option value="">— انتخاب دسته‌بندی —</option>
+          <?php foreach ($wc_category_options as $cat_opt): ?>
+            <option value="<?php echo esc_attr($cat_opt['slug']); ?>"><?php echo esc_html($cat_opt['label']); ?></option>
+          <?php endforeach; ?>
+        </select>
+        <select id="zabilo-banner-prod-options-tpl" style="display:none;" aria-hidden="true">
+          <option value="0">— انتخاب محصول —</option>
+          <?php foreach ($wc_product_list as $prod_obj): ?>
+            <option value="<?php echo (int) $prod_obj->get_id(); ?>"><?php echo esc_html($prod_obj->get_name() . ' (#' . $prod_obj->get_id() . ')'); ?></option>
+          <?php endforeach; ?>
+        </select>
         <button type="button" id="zabilo-add-banner" class="button">+ افزودن بنر جدید</button>
         <p class="description" style="margin-top:8px;">تصویر بنر تمام فضای بنر را می‌پوشاند و دکمه آن بر اساس انتخاب شما به محصول، دسته‌بندی یا لینک دلخواه هدایت می‌شود.</p>
       </div>
@@ -7842,6 +7921,21 @@ function zabilo_render_admin_page() {
         }
       }
 
+      function zabiloSyncBannerLinkTargets($row){
+        var type = $row.find('.zabilo-banner-link-type').val() || 'category';
+        $row.find('.zabilo-banner-target-category').toggle(type === 'category');
+        $row.find('.zabilo-banner-target-product').toggle(type === 'product');
+        $row.find('.zabilo-banner-target-url').toggle(type === 'url');
+      }
+
+      $(document).on('change', '.zabilo-banner-link-type', function(){
+        zabiloSyncBannerLinkTargets($(this).closest('.zabilo-banner-row'));
+      });
+
+      $('#zabilo-banners-wrap .zabilo-banner-row').each(function(){
+        zabiloSyncBannerLinkTargets($(this));
+      });
+
       $('#zabilo-add-banner').on('click', function(){
         var maxIdx = -1;
         $('#zabilo-banners-wrap .zabilo-banner-row').each(function(){
@@ -7855,6 +7949,8 @@ function zabilo_render_admin_page() {
         });
         var idx = maxIdx + 1;
         var displayNum = $('#zabilo-banners-wrap .zabilo-banner-row').length + 1;
+        var catOpts = $('#zabilo-banner-cat-options-tpl').html() || '<option value="">— انتخاب دسته‌بندی —</option>';
+        var prodOpts = $('#zabilo-banner-prod-options-tpl').html() || '<option value="0">— انتخاب محصول —</option>';
         var html = '<div class="zabilo-banner-row" style="border:1px solid #e5e7eb;padding:12px;border-radius:6px;margin-bottom:10px;background:#f9fafb;">' +
           '<p style="display:flex;justify-content:space-between;align-items:center;"><strong>بنر جدید ' + displayNum + '</strong>' +
           '<button type="button" class="button zabilo-remove-banner">حذف بنر</button></p>' +
@@ -7864,14 +7960,16 @@ function zabilo_render_admin_page() {
           '<input type="text" name="banners[' + idx + '][subtitle]" value="" placeholder="توضیح بنر" style="flex:2;min-width:180px;" />' +
           '<input type="text" name="banners[' + idx + '][ctaText]" value="مشاهده" placeholder="متن دکمه" style="width:120px;" /></div>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">' +
-          '<select name="banners[' + idx + '][linkType]"><option value="category">لینک به دسته‌بندی</option><option value="product">لینک به محصول</option><option value="url">لینک دلخواه (URL)</option></select>' +
-          '<input type="text" dir="ltr" name="banners[' + idx + '][targetCategoryId]" value="" placeholder="اسلاگ دسته مقصد" style="width:160px;" />' +
-          '<input type="number" dir="ltr" name="banners[' + idx + '][targetProductId]" value="0" placeholder="شناسه محصول" style="width:120px;" />' +
-          '<input type="url" dir="ltr" name="banners[' + idx + '][targetUrl]" value="" placeholder="لینک دلخواه https://..." style="flex:1;min-width:200px;" /></div>' +
+          '<label><strong>نوع لینک دکمه:</strong> <select class="zabilo-banner-link-type" name="banners[' + idx + '][linkType]"><option value="category">لینک به دسته‌بندی</option><option value="product">لینک به محصول</option><option value="url">لینک دلخواه (URL)</option></select></label>' +
+          '<select class="zabilo-banner-target-category" name="banners[' + idx + '][targetCategoryId]" style="min-width:220px;max-width:300px;">' + catOpts + '</select>' +
+          '<select class="zabilo-banner-target-product" name="banners[' + idx + '][targetProductId]" style="min-width:220px;max-width:300px;display:none;">' + prodOpts + '</select>' +
+          '<input type="url" dir="ltr" class="zabilo-banner-target-url" name="banners[' + idx + '][targetUrl]" value="" placeholder="لینک دلخواه https://..." style="flex:1;min-width:220px;display:none;" /></div>' +
           '<div style="margin-top:8px;">' +
           '<input type="url" dir="ltr" class="zabilo-img-input" name="banners[' + idx + '][imageUrl]" value="" placeholder="لینک تصویر بنر تمام‌عرض (URL)" style="width:70%;" /> ' +
           '<button type="button" class="button zabilo-pick-media">انتخاب از رسانه</button></div></div>';
-        $('#zabilo-banners-wrap').append(html);
+        var $row = $(html);
+        $('#zabilo-banners-wrap').append($row);
+        zabiloSyncBannerLinkTargets($row);
         zabiloSyncBannersEmptyState();
       });
 
