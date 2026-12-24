@@ -385,6 +385,9 @@ export interface AppOrder {
   customerName: string;
   customerPhone: string;
   customerNote?: string;
+  isOtherRecipient?: boolean;
+  recipientName?: string;
+  recipientPhone?: string;
   couponCode?: string;
   substitutionPolicy?: SubstitutionPolicy;
   subtotal: number;
@@ -1769,6 +1772,9 @@ export interface WooOrderCreateInput {
   shippingMethod?: ShippingMethodId;
   paymentMethod: PaymentMethodId;
   customerNote?: string;
+  isOtherRecipient?: boolean;
+  recipientName?: string;
+  recipientPhone?: string;
   couponCode?: string;
   substitutionPolicy?: SubstitutionPolicy;
   items: CartItem[];
@@ -1905,6 +1911,13 @@ export function buildWooOrderPayload(input: WooOrderCreateInput) {
       ...(input.substitutionPolicy
         ? [{ key: '_zabilo_substitution_policy', value: input.substitutionPolicy }]
         : []),
+      ...(input.isOtherRecipient && input.recipientName && input.recipientPhone
+        ? [
+            { key: '_zabilo_is_other_recipient', value: '1' },
+            { key: '_zabilo_recipient_name', value: input.recipientName.trim() },
+            { key: '_zabilo_recipient_phone', value: normalizeIranPhone(input.recipientPhone) },
+          ]
+        : []),
       ...(isValidCoordinatePair(input.address.lat, input.address.lng)
         ? [
             {
@@ -2035,6 +2048,18 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     rawSubstitution === 'refund_wallet'
       ? rawSubstitution
       : undefined;
+  const rawIsOtherRecipient = wc.meta_data?.find(
+    (m) => m.key === '_zabilo_is_other_recipient'
+  )?.value;
+  const recipientNameMeta = wc.meta_data
+    ?.find((m) => m.key === '_zabilo_recipient_name')
+    ?.value?.trim();
+  const recipientPhoneMeta = normalizeIranPhone(
+    wc.meta_data?.find((m) => m.key === '_zabilo_recipient_phone')?.value || ''
+  );
+  const isOtherRecipient =
+    (rawIsOtherRecipient === '1' || rawIsOtherRecipient === 'true') &&
+    Boolean(recipientNameMeta || recipientPhoneMeta);
   const cashbackRaw = Number(
     wc.meta_data?.find((m) => m.key === '_zabilo_cashback_amount')?.value || 0
   );
@@ -2106,6 +2131,13 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
       [wc.billing?.first_name, wc.billing?.last_name].filter(Boolean).join(' ') || 'کاربر زبیلو',
     customerPhone: wc.billing?.phone || '',
     customerNote: wc.customer_note,
+    ...(isOtherRecipient
+      ? {
+          isOtherRecipient: true,
+          ...(recipientNameMeta ? { recipientName: recipientNameMeta } : {}),
+          ...(recipientPhoneMeta ? { recipientPhone: recipientPhoneMeta } : {}),
+        }
+      : {}),
     ...(substitutionPolicy ? { substitutionPolicy } : {}),
     subtotal,
     shippingFee,
@@ -2830,27 +2862,144 @@ export function getCartComplementSuggestions(params: {
 
 export function normalizeSearchText(raw: string | undefined | null): string {
   return toEnglishDigits(String(raw || ''))
-    .replace(/ي/g, 'ی')
-    .replace(/ك/g, 'ک')
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u200B\u200D\u200E\u200F\uFEFF]/g, '')
+    .replace(/[يى]/g, 'ی')
+    .replace(/[كڪ]/g, 'ک')
+    .replace(/[ةۀە]/g, 'ه')
+    .replace(/[أإٱ]/g, 'ا')
+    .replace(/ؤ/g, 'و')
     .replace(/\u200c+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
 
-export function productMatchesSearchQuery(product: AppProduct, rawQuery: string): boolean {
-  const q = normalizeSearchText(rawQuery);
-  if (!q) return true;
+const PERSIAN_BOUND_SUFFIXES = new Set(['ای', 'ها', 'های', 'تر', 'ترین']);
 
-  const fields = [
+function foldSearchText(raw: string | undefined | null): string {
+  return normalizeSearchText(raw)
+    .replace(/آ/g, 'ا')
+    .replace(/[-–—_()\[\]{}«»"'،,:;؛/\\|•·+*!?]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildSearchTokens(foldedQuery: string): string[] {
+  const rawTokens = foldedQuery.split(' ').filter(Boolean);
+  if (rawTokens.length <= 1) return rawTokens;
+  const merged: string[] = [];
+  for (const tok of rawTokens) {
+    // Glue standalone Persian suffixes like "ای" in "خامه ای" onto the preceding word ("خامهای")
+    if (merged.length > 0 && PERSIAN_BOUND_SUFFIXES.has(tok)) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]}${tok}`;
+    } else {
+      merged.push(tok);
+    }
+  }
+  return merged;
+}
+
+function getProductSearchFields(product: AppProduct): string[] {
+  return [
     product.name,
     product.subtitle,
     product.categoryName,
+    ...(Array.isArray(product.categoryNames) ? product.categoryNames : []),
     product.specs?.brand,
     ...(product.attributeSpecs || []).map((a) => `${a.name} ${a.value}`),
-  ];
+  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
 
-  return fields.some((field) => normalizeSearchText(field).includes(q));
+function textContainsToken(foldedHaystack: string, compactHaystack: string, token: string): boolean {
+  if (!token) return true;
+  if (foldedHaystack.includes(token)) return true;
+  const compactTok = token.replace(/\s+/g, '');
+  if (compactTok.length >= 2 && compactHaystack.includes(compactTok)) return true;
+  // Also allow matching Persian "خامهای" against "خامه" if the suffix is optional/separated
+  for (const suf of PERSIAN_BOUND_SUFFIXES) {
+    if (compactTok.length > suf.length + 1 && compactTok.endsWith(suf)) {
+      const stem = compactTok.slice(0, -suf.length);
+      if (stem.length >= 2 && foldedHaystack.includes(stem)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scoreProductAgainstQuery(
+  product: AppProduct,
+  foldedQ: string,
+  compactQ: string,
+  tokens: string[]
+): { matched: boolean; score: number } {
+  const foldedName = foldSearchText(product.name);
+  const compactName = foldedName.replace(/\s+/g, '');
+  const fields = getProductSearchFields(product);
+  const foldedCombined = foldSearchText(fields.join(' '));
+  const compactCombined = foldedCombined.replace(/\s+/g, '');
+
+  const phraseInName = foldedName.includes(foldedQ);
+  const compactInName = compactQ.length >= 2 && compactName.includes(compactQ);
+  const phraseInCombined = phraseInName || foldedCombined.includes(foldedQ);
+  const compactInCombined =
+    compactInName || (compactQ.length >= 2 && compactCombined.includes(compactQ));
+
+  let allTokensInName = false;
+  let allTokensInCombined = false;
+  if (!phraseInCombined && !compactInCombined) {
+    if (tokens.length < 2) return { matched: false, score: 0 };
+    allTokensInCombined = tokens.every((tok) =>
+      textContainsToken(foldedCombined, compactCombined, tok)
+    );
+    if (!allTokensInCombined) return { matched: false, score: 0 };
+    allTokensInName = tokens.every((tok) => textContainsToken(foldedName, compactName, tok));
+  } else {
+    allTokensInName = phraseInName || compactInName;
+  }
+
+  let score = 0;
+  if (product.inStock) score += 100;
+  if (foldedName === foldedQ || (compactQ.length >= 2 && compactName === compactQ)) {
+    score += 80;
+  } else if (foldedName.startsWith(foldedQ) || (compactQ.length >= 2 && compactName.startsWith(compactQ))) {
+    score += 55;
+  } else if (phraseInName) {
+    score += 42;
+  } else if (compactInName) {
+    score += 35;
+  } else if (allTokensInName) {
+    score += 28;
+    // Bonus when tokens appear in the same relative order inside the product title
+    let lastPos = -1;
+    let inOrder = true;
+    for (const tok of tokens) {
+      const pos = compactName.indexOf(tok.replace(/\s+/g, ''), Math.max(0, lastPos));
+      if (pos < 0) {
+        inOrder = false;
+        break;
+      }
+      lastPos = pos;
+    }
+    if (inOrder) score += 8;
+  } else if (phraseInCombined || compactInCombined) {
+    score += 18;
+  } else if (allTokensInCombined) {
+    score += 12;
+  }
+
+  if (product.discountPercent && product.discountPercent > 0) score += 5;
+  if (product.salesCount && product.salesCount > 0) score += Math.min(12, Math.floor(product.salesCount / 5));
+
+  return { matched: true, score };
+}
+
+export function productMatchesSearchQuery(product: AppProduct, rawQuery: string): boolean {
+  const foldedQ = foldSearchText(rawQuery);
+  if (!foldedQ) return true;
+  const compactQ = foldedQ.replace(/\s+/g, '');
+  const tokens = buildSearchTokens(foldedQ);
+  return scoreProductAgainstQuery(product, foldedQ, compactQ, tokens).matched;
 }
 
 export function sortProductsInStockFirst<T extends { inStock: boolean }>(products: T[]): T[] {
@@ -2874,27 +3023,20 @@ export function searchCatalogProducts(
   rawQuery: string,
   options?: { inStockOnly?: boolean; limit?: number }
 ): AppProduct[] {
-  const q = normalizeSearchText(rawQuery);
-  if (!q || !Array.isArray(products) || products.length === 0) return [];
+  const foldedQ = foldSearchText(rawQuery);
+  if (!foldedQ || !Array.isArray(products) || products.length === 0) return [];
 
+  const compactQ = foldedQ.replace(/\s+/g, '');
+  const tokens = buildSearchTokens(foldedQ);
   const inStockOnly = Boolean(options?.inStockOnly);
   const limit = options?.limit;
 
   const scored: Array<{ product: AppProduct; score: number }> = [];
   for (const p of products) {
     if (inStockOnly && !p.inStock) continue;
-    if (!productMatchesSearchQuery(p, q)) continue;
-
-    const normName = normalizeSearchText(p.name);
-    let score = 0;
-    if (p.inStock) score += 100;
-    if (normName === q) score += 60;
-    else if (normName.startsWith(q)) score += 40;
-    else if (normName.includes(q)) score += 20;
-    if (p.discountPercent && p.discountPercent > 0) score += 5;
-    if (p.salesCount && p.salesCount > 0) score += Math.min(12, Math.floor(p.salesCount / 5));
-
-    scored.push({ product: p, score });
+    const res = scoreProductAgainstQuery(p, foldedQ, compactQ, tokens);
+    if (!res.matched) continue;
+    scored.push({ product: p, score: res.score });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -4489,6 +4631,298 @@ export function getAvailableBrands(products: AppProduct[]): string[] {
     })
     .map(([brand]) => brand);
 }
+
+export const LOW_STOCK_THRESHOLD = 5;
+
+export function getLowStockBadgeLabel(product: AppProduct): string | null {
+  if (!product || !product.inStock) return null;
+  const qty = Number(product.stockQuantity);
+  if (!Number.isFinite(qty) || qty <= 0 || qty > LOW_STOCK_THRESHOLD) return null;
+  return `تنها ${toPersianDigits(Math.floor(qty))} عدد مانده`;
+}
+
+function parseWeightOrVolume(rawText: string): { kind: 'weight' | 'volume'; amount: number } | null {
+  if (!rawText) return null;
+  const normalized = toEnglishDigits(rawText)
+    .replace(/[٬,]/g, '')
+    .replace(/[٫]/g, '.')
+    .replace(/\u200c/g, ' ')
+    .replace(/(\d)\s*\/\s*(\d)/g, '$1.$2')
+    .toLowerCase();
+
+  // Match number immediately followed by weight/volume unit (including Persian گرمی / لیتری / کیلویی)
+  const regex =
+    /(\d+(?:\.\d+)?)\s*(کیلوگرمی|کیلوگرم|کیلویی|کیلو|گرمی|گرم|میلی\s*لیتری|میلی\s*لیتر|میلی|سی\s*سی|لیتری|لیتر|kg|gr|gm|g|ml|cc|l)(?![a-zآ-ی])/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(normalized)) !== null) {
+    const num = Number.parseFloat(match[1]);
+    if (!Number.isFinite(num) || num <= 0) continue;
+    const unit = match[2].replace(/\s+/g, '');
+
+    let kind: 'weight' | 'volume';
+    let amount: number;
+    if (
+      unit === 'کیلوگرم' ||
+      unit === 'کیلوگرمی' ||
+      unit === 'کیلو' ||
+      unit === 'کیلویی' ||
+      unit === 'kg'
+    ) {
+      kind = 'weight';
+      amount = num * 1000;
+    } else if (
+      unit === 'گرم' ||
+      unit === 'گرمی' ||
+      unit === 'gr' ||
+      unit === 'gm' ||
+      unit === 'g'
+    ) {
+      kind = 'weight';
+      amount = num;
+    } else if (unit === 'لیتر' || unit === 'لیتری' || unit === 'l') {
+      kind = 'volume';
+      amount = num * 1000;
+    } else {
+      kind = 'volume';
+      amount = num;
+    }
+
+    if (amount >= 20 && amount <= 50000) {
+      return { kind, amount };
+    }
+  }
+  return null;
+}
+
+export function calculateUnitPriceLabel(product: AppProduct): string | null {
+  if (!product || !product.inStock || !Number.isFinite(product.price) || product.price <= 0) {
+    return null;
+  }
+
+  const candidates: string[] = [];
+  if (product.specs?.weight) candidates.push(product.specs.weight);
+  if (Array.isArray(product.attributeSpecs)) {
+    for (const attr of product.attributeSpecs) {
+      if (attr?.name && attr?.value && /(وزن|حجم|weight|volume)/i.test(attr.name)) {
+        candidates.push(attr.value);
+      }
+    }
+  }
+  if (product.name) candidates.push(product.name);
+  if (product.subtitle) candidates.push(product.subtitle);
+
+  let parsed: { kind: 'weight' | 'volume'; amount: number } | null = null;
+  for (const text of candidates) {
+    parsed = parseWeightOrVolume(text);
+    if (parsed) break;
+  }
+  if (!parsed) return null;
+
+  // Skip exact 1 kg / 1 L packs because the unit price would duplicate the product price
+  if (parsed.amount >= 950 && parsed.amount <= 1050) return null;
+
+  if (parsed.amount >= 100) {
+    const perBase = Math.round((product.price / parsed.amount) * 1000);
+    const label = parsed.kind === 'weight' ? 'هر کیلو' : 'هر لیتر';
+    return `${label}: ${formatToman(perBase)}`;
+  }
+
+  const perHundred = Math.round((product.price / parsed.amount) * 100);
+  const label = parsed.kind === 'weight' ? 'هر ۱۰۰ گرم' : 'هر ۱۰۰ میلی‌لیتر';
+  return `${label}: ${formatToman(perHundred)}`;
+}
+
+export interface ParsedShoppingListLine {
+  raw: string;
+  query: string;
+  quantity: number;
+}
+
+export interface SmartListMatchItem extends ParsedShoppingListLine {
+  matches: AppProduct[];
+  selectedProductId: number | null;
+  checked: boolean;
+  isPartialMatch?: boolean;
+}
+
+const QTY_UNITS_RE = '(?:عدد|تا|بسته|قوطی|بطری|شانه|پاکت|جفت|جعبه|کارتن|برگ|x|×)';
+
+export function parseSmartShoppingListText(
+  rawText: string,
+  maxItems = 25
+): ParsedShoppingListLine[] {
+  if (!rawText || typeof rawText !== 'string') return [];
+  const safeMax = Math.max(1, Math.min(50, Math.floor(maxItems)));
+  const rawParts = rawText
+    .split(/[\r\n,،;؛]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const out: ParsedShoppingListLine[] = [];
+  for (const raw of rawParts) {
+    if (out.length >= safeMax) break;
+    // Strip leading bullets or list numbering like "1. " or "۲) "
+    let text = toEnglishDigits(raw)
+      .replace(/^[\s•\-*·▪►]+/, '')
+      .replace(/^\d{1,2}\s*[.)\-:]\s+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+
+    let quantity = 1;
+    let query = text;
+
+    // Leading quantity: "2 عدد شیر" or "2x پنیر" or "3 نان بربری"
+    const leadWithUnit = new RegExp(`^(\\d{1,2})\\s*${QTY_UNITS_RE}\\s+(.+)$`, 'i').exec(text);
+    const leadPlain = !leadWithUnit ? /^(\d{1,2})\s+(.+)$/.exec(text) : null;
+    // Trailing quantity: "شیر 2 عدد" or "شیر x2" or "نان بربری 3"
+    const trailWithUnit =
+      !leadWithUnit && !leadPlain
+        ? new RegExp(`^(.+?)\\s+(?:${QTY_UNITS_RE}\\s*(\\d{1,2})|(\\d{1,2})\\s*${QTY_UNITS_RE})$`, 'i').exec(text)
+        : null;
+    const trailPlain =
+      !leadWithUnit && !leadPlain && !trailWithUnit
+        ? /^(.+?)\s+(\d{1,2})$/.exec(text)
+        : null;
+
+    if (leadWithUnit) {
+      quantity = Number.parseInt(leadWithUnit[1], 10);
+      query = leadWithUnit[2].trim();
+    } else if (leadPlain) {
+      const rest = leadPlain[2].trim();
+      // Do not mistake "1 لیتری" or "500 گرم" as quantity
+      if (!/^(لیتر|لیتری|کیلوگرمی|کیلویی|کیلوگرم|کیلو|گرمی|گرم|میلی\s*لیتری|میلی\s*لیتر|میلی|سی\s*سی|درصد|%|l|g|kg|ml)(?![a-zآ-ی])/i.test(rest)) {
+        quantity = Number.parseInt(leadPlain[1], 10);
+        query = rest;
+      }
+    } else if (trailWithUnit) {
+      query = trailWithUnit[1].trim();
+      quantity = Number.parseInt(trailWithUnit[2] || trailWithUnit[3], 10);
+    } else if (trailPlain) {
+      const qNum = Number.parseInt(trailPlain[2], 10);
+      if (qNum >= 1 && qNum <= 20) {
+        query = trailPlain[1].trim();
+        quantity = qNum;
+      }
+    }
+
+    if (!Number.isFinite(quantity) || quantity < 1) quantity = 1;
+    if (quantity > 20) quantity = 20;
+
+    // Require at least 2 meaningful non-digit characters
+    const cleanCheck = query.replace(/[\d\s\-_.]/g, '');
+    if (cleanCheck.length < 2) continue;
+
+    out.push({ raw, query, quantity });
+  }
+  return out;
+}
+
+export function matchSmartShoppingList(
+  rawText: string,
+  products: AppProduct[],
+  maxAlternatives = 3
+): SmartListMatchItem[] {
+  const parsed = parseSmartShoppingListText(rawText, 25);
+  if (parsed.length === 0) return [];
+  const inStockPool = products.filter((p) => p && p.inStock);
+  const safeAlts = Math.max(1, Math.min(5, Math.floor(maxAlternatives)));
+
+  return parsed.map((line) => {
+    const strictMatches = searchCatalogProducts(inStockPool, line.query, {
+      inStockOnly: true,
+      limit: safeAlts,
+    });
+    if (strictMatches.length > 0) {
+      return {
+        ...line,
+        matches: strictMatches,
+        selectedProductId: strictMatches[0]?.id ?? null,
+        checked: true,
+        isPartialMatch: false,
+      };
+    }
+
+    // Multi-word partial fallback (e.g. "پنیر خامه ای ویلی" when exact brand is missing or out of stock)
+    const foldedQ = foldSearchText(line.query);
+    const tokens = buildSearchTokens(foldedQ).filter((t) => t.length >= 2);
+    if (tokens.length >= 2) {
+      const minRequired = Math.max(2, Math.ceil(tokens.length * 0.6));
+      const partialScored: Array<{ product: AppProduct; score: number }> = [];
+      for (const p of inStockPool) {
+        const foldedName = foldSearchText(p.name);
+        const compactName = foldedName.replace(/\s+/g, '');
+        const foldedCombined = foldSearchText(getProductSearchFields(p).join(' '));
+        const compactCombined = foldedCombined.replace(/\s+/g, '');
+        let nameHits = 0;
+        let combinedHits = 0;
+        for (const tok of tokens) {
+          if (textContainsToken(foldedName, compactName, tok)) {
+            nameHits += 1;
+            combinedHits += 1;
+          } else if (textContainsToken(foldedCombined, compactCombined, tok)) {
+            combinedHits += 1;
+          }
+        }
+        if (combinedHits >= minRequired) {
+          const score =
+            combinedHits * 25 +
+            nameHits * 15 +
+            (p.salesCount && p.salesCount > 0 ? Math.min(10, Math.floor(p.salesCount / 5)) : 0);
+          partialScored.push({ product: p, score });
+        }
+      }
+      if (partialScored.length > 0) {
+        partialScored.sort((a, b) => b.score - a.score);
+        const fallbackMatches = partialScored.slice(0, safeAlts).map((e) => e.product);
+        return {
+          ...line,
+          matches: fallbackMatches,
+          selectedProductId: fallbackMatches[0]?.id ?? null,
+          checked: true,
+          isPartialMatch: true,
+        };
+      }
+    }
+
+    return {
+      ...line,
+      matches: [],
+      selectedProductId: null,
+      checked: false,
+      isPartialMatch: false,
+    };
+  });
+}
+
+export function validateOtherRecipient(
+  enabled: boolean,
+  rawName: string,
+  rawPhone: string
+): {
+  ok: boolean;
+  error?: string;
+  cleanName?: string;
+  normalizedPhone?: string;
+} {
+  if (!enabled) return { ok: true };
+  const cleanName = String(rawName ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleanName.length < 2) {
+    return { ok: false, error: 'لطفاً نام و نام خانوادگی تحویل‌گیرنده را وارد کنید.' };
+  }
+  const normalizedPhone = normalizeIranPhone(String(rawPhone ?? ''));
+  if (!/^09\d{9}$/.test(normalizedPhone)) {
+    return {
+      ok: false,
+      error: 'لطفاً شماره موبایل معتبر تحویل‌گیرنده (با شروع ۰۹) را وارد کنید.',
+    };
+  }
+  return { ok: true, cleanName, normalizedPhone };
+}
+
 
 
 

@@ -1630,6 +1630,9 @@ async function startServer() {
       paymentGateway?: 'aqayepardakht' | 'zarinpal' | 'behpardakht' | string;
       useWallet?: boolean;
       customerNote?: string;
+      isOtherRecipient?: boolean;
+      recipientName?: string;
+      recipientPhone?: string;
       couponCode?: string;
       substitutionPolicy?: SubstitutionPolicy;
       items?: CartItem[];
@@ -1699,6 +1702,13 @@ async function startServer() {
                 : {}),
               useWallet: Boolean(body.useWallet),
               customerNote: body.customerNote,
+              ...(body.isOtherRecipient && body.recipientName && body.recipientPhone
+                ? {
+                    isOtherRecipient: true,
+                    recipientName: String(body.recipientName).trim(),
+                    recipientPhone: normalizeIranPhone(String(body.recipientPhone)),
+                  }
+                : {}),
               couponCode: body.couponCode,
               substitutionPolicy:
                 body.substitutionPolicy === 'replace_similar' ||
@@ -1971,6 +1981,13 @@ async function startServer() {
         shippingMethod,
         paymentMethod: effectivePaymentMethod,
         customerNote: body.customerNote,
+        ...(body.isOtherRecipient && body.recipientName && body.recipientPhone
+          ? {
+              isOtherRecipient: true,
+              recipientName: String(body.recipientName).trim(),
+              recipientPhone: normalizeIranPhone(String(body.recipientPhone)),
+            }
+          : {}),
         couponCode: couponObj?.code,
         substitutionPolicy: safeSubPolicy,
         items: body.items!,

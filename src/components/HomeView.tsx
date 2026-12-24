@@ -24,6 +24,7 @@ import {
   buildReorderCartPlan,
   findConsumptionReorderReminders,
   formatToman,
+  getLowStockBadgeLabel,
   getRootCategories,
   getTopDiscountedProducts,
   resolveBannerAction,
@@ -1105,7 +1106,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       name={reminder.product.name}
                     />
                   </div>
-                  <p className="text-xs font-extrabold text-slate-900 line-clamp-1">
+                  <p className="text-xs font-extrabold text-slate-900 leading-[18px] line-clamp-2 min-h-[36px]">
                     {reminder.product.name}
                   </p>
                   <p className="text-[10px] font-semibold text-amber-700 leading-4 line-clamp-2">
@@ -1183,7 +1184,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onOpenProduct(product)}
                   className="w-full text-right"
                 >
-                  <h3 className="text-sm font-bold text-slate-900 line-clamp-1">
+                  <h3 className="text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]">
                     {product.name}
                   </h3>
                   {product.subtitle && (
@@ -1216,11 +1217,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
 
                   <div className="text-left">
-                    {product.inStock && (
-                      <span className="block text-[11px] font-semibold text-[#0F7B33]">
-                        موجود
-                      </span>
-                    )}
+                    {product.inStock && (() => {
+                      const lowStockLabel = getLowStockBadgeLabel(product);
+                      return lowStockLabel ? (
+                        <span
+                          data-testid="low-stock-badge"
+                          className="block text-[10px] font-bold text-amber-700"
+                        >
+                          {lowStockLabel}
+                        </span>
+                      ) : (
+                        <span className="block text-[11px] font-semibold text-[#0F7B33]">
+                          موجود
+                        </span>
+                      );
+                    })()}
                     <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
                       {toPersianDigits(product.rating)}
                       <Star

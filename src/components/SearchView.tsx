@@ -16,12 +16,14 @@ import {
 } from 'lucide-react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import {
+  calculateUnitPriceLabel,
   extractProductBrand,
   formatToman,
   getAvailableBrands,
   getCategoryAncestorTrail,
   getCategoryTreeFilterTargets,
   getChildCategories,
+  getLowStockBadgeLabel,
   matchesPriceFilter,
   PRICE_FILTER_OPTIONS,
   productMatchesCategory,
@@ -792,7 +794,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                       onClick={() => onOpenProduct(product)}
                       className="text-right min-w-0"
                     >
-                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                      <h3 className="text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]">
                         {product.name}
                       </h3>
                       {product.subtitle && (
@@ -815,12 +817,24 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 text-[11px]">
-                    {product.inStock && (
-                      <>
-                        <span className="font-semibold text-[#0F7B33]">موجود</span>
-                        <span className="text-slate-300">·</span>
-                      </>
-                    )}
+                    {product.inStock && (() => {
+                      const lowStockLabel = getLowStockBadgeLabel(product);
+                      return (
+                        <>
+                          {lowStockLabel ? (
+                            <span
+                              data-testid="low-stock-badge"
+                              className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-bold"
+                            >
+                              {lowStockLabel}
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-[#0F7B33]">موجود</span>
+                          )}
+                          <span className="text-slate-300">·</span>
+                        </>
+                      );
+                    })()}
                     <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums">
                       <Star
                         className={`w-3 h-3 ${
@@ -850,6 +864,14 @@ export const SearchView: React.FC<SearchViewProps> = ({
                               {formatToman(product.originalPrice)}
                             </p>
                           )}
+                          {(() => {
+                            const unitPriceLabel = calculateUnitPriceLabel(product);
+                            return unitPriceLabel ? (
+                              <p className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                                {unitPriceLabel}
+                              </p>
+                            ) : null;
+                          })()}
                         </>
                       ) : (
                         <p className="text-sm font-extrabold text-rose-600">ناموجود</p>

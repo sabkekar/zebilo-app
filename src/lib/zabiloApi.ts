@@ -90,6 +90,9 @@ export interface CreateOrderPayload {
   paymentGateway?: OnlineGatewayProvider;
   useWallet?: boolean;
   customerNote?: string;
+  isOtherRecipient?: boolean;
+  recipientName?: string;
+  recipientPhone?: string;
   couponCode?: string;
   substitutionPolicy?: SubstitutionPolicy;
   idempotencyKey?: string;
@@ -1821,6 +1824,13 @@ export async function createStoreOrder(
     customerName: payload.customerName,
     customerPhone: normalizeIranPhone(payload.customerPhone),
     customerNote: payload.customerNote,
+    ...(payload.isOtherRecipient && payload.recipientName && payload.recipientPhone
+      ? {
+          isOtherRecipient: true,
+          recipientName: payload.recipientName.trim(),
+          recipientPhone: normalizeIranPhone(payload.recipientPhone),
+        }
+      : {}),
     couponCode: coupon?.code,
     substitutionPolicy: payload.substitutionPolicy || 'call_first',
     subtotal: summary.subtotal,
@@ -1876,6 +1886,13 @@ export async function createStoreOrder(
             : {}),
           useWallet: Boolean(payload.useWallet),
           customerNote: payload.customerNote,
+          ...(payload.isOtherRecipient && payload.recipientName && payload.recipientPhone
+            ? {
+                isOtherRecipient: true,
+                recipientName: payload.recipientName.trim(),
+                recipientPhone: normalizeIranPhone(payload.recipientPhone),
+              }
+            : {}),
           couponCode: coupon?.code,
           substitutionPolicy: payload.substitutionPolicy || 'call_first',
           idempotencyKey,

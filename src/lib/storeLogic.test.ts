@@ -3605,5 +3605,189 @@ test('Top discounted shelf, brand/price filters, skeleton loader, restock demand
   assert.ok(mainPhp.includes('یادآوری خودکار سبد خرید رهاشده'));
 });
 
+test('49. Smart shopping list importer, send-to-other recipient, low-stock badge, and unit price labels work end-to-end', async () => {
+  const {
+    buildWooOrderPayload,
+    calculateUnitPriceLabel,
+    formatToman,
+    getLowStockBadgeLabel,
+    matchSmartShoppingList,
+    parseSmartShoppingListText,
+    validateOtherRecipient,
+  } = await import('./storeLogic');
+
+  const mkProd = (overrides: Partial<import('./storeLogic').AppProduct>): import('./storeLogic').AppProduct => ({
+    id: 1,
+    name: 'کالا',
+    subtitle: '',
+    categoryId: 'dairy',
+    categoryName: 'لبنیات',
+    price: 100000,
+    rating: 4,
+    reviewCount: 10,
+    salesCount: 1,
+    inStock: true,
+    stockQuantity: 10,
+    visualKey: 'dairy',
+    description: '',
+    specs: { brand: '', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+    ...overrides,
+  });
+
+  // Low-stock badge
+  assert.equal(getLowStockBadgeLabel(mkProd({ stockQuantity: 3 })), 'تنها ۳ عدد مانده');
+  assert.equal(getLowStockBadgeLabel(mkProd({ stockQuantity: 5 })), 'تنها ۵ عدد مانده');
+  assert.equal(getLowStockBadgeLabel(mkProd({ stockQuantity: 6 })), null);
+  assert.equal(getLowStockBadgeLabel(mkProd({ stockQuantity: 0 })), null);
+  assert.equal(getLowStockBadgeLabel(mkProd({ stockQuantity: 2, inStock: false })), null);
+
+  // Unit price label
+  assert.equal(
+    calculateUnitPriceLabel(mkProd({ name: 'پنیر سفید ۵۰۰ گرمی', price: 90000 })),
+    `هر کیلو: ${formatToman(180000)}`
+  );
+  assert.equal(
+    calculateUnitPriceLabel(mkProd({ name: 'شیر بطری', price: 60000, specs: { brand: '', productType: '', weight: '۱.۵ لیتر', origin: '', expiry: '', storage: '' } })),
+    `هر لیتر: ${formatToman(40000)}`
+  );
+  assert.equal(
+    calculateUnitPriceLabel(mkProd({ name: 'ادویه فلفل سیاه 50 گرم', price: 45000 })),
+    `هر ۱۰۰ گرم: ${formatToman(90000)}`
+  );
+  assert.equal(
+    calculateUnitPriceLabel(mkProd({ name: 'شیر ۱ لیتر', price: 50000 })),
+    null
+  );
+  assert.equal(
+    calculateUnitPriceLabel(mkProd({ name: 'پنیر ۵۰۰ گرمی', price: 90000, inStock: false })),
+    null
+  );
+
+  // Smart shopping list text parser
+  const parsed = parseSmartShoppingListText('شیر ۲ عدد، 3 عدد پنیر خامه‌ای\nنان بربری\n1 لیتری دوغ\n• تخم مرغ x2');
+  assert.equal(parsed.length, 5);
+  assert.deepEqual(parsed[0], { raw: 'شیر ۲ عدد', query: 'شیر', quantity: 2 });
+  assert.deepEqual(parsed[1], { raw: '3 عدد پنیر خامه‌ای', query: 'پنیر خامه‌ای', quantity: 3 });
+  assert.deepEqual(parsed[2], { raw: 'نان بربری', query: 'نان بربری', quantity: 1 });
+  assert.deepEqual(parsed[3], { raw: '1 لیتری دوغ', query: '1 لیتری دوغ', quantity: 1 });
+  assert.equal(parsed[4].quantity, 2);
+
+  const catalog = [
+    mkProd({ id: 101, name: 'شیر پرچرب کاله', inStock: true }),
+    mkProd({ id: 102, name: 'شیر کم چرب ناموجود', inStock: false }),
+    mkProd({ id: 103, name: 'پنیر خامه‌ای ویلی', inStock: true }),
+  ];
+  const matched = matchSmartShoppingList('شیر ۲ عدد، پنیر، پیتزا', catalog, 3);
+  assert.equal(matched[0].selectedProductId, 101);
+  assert.equal(matched[0].quantity, 2);
+  assert.equal(matched[0].checked, true);
+  assert.equal(matched[1].selectedProductId, 103);
+  assert.equal(matched[2].selectedProductId, null);
+  assert.equal(matched[2].checked, false);
+
+  // Persian multi-token, glued suffix, extra word, Arabic diacritics, cross-field brand, and partial fallback
+  const trickyDairy = [
+    mkProd({ id: 201, name: 'پک پنیر خامه ای کاله ویلی ۲۰۰ گرمی', inStock: true }),
+    mkProd({ id: 202, name: 'پنير خامهای (ويلی) کم چرب', inStock: true }),
+    mkProd({
+      id: 203,
+      name: 'پک پنیر خامه‌ای و کره مهگل',
+      specs: { brand: 'ویلی', productType: '', weight: '', origin: '', expiry: '', storage: '' },
+      inStock: true,
+    }),
+    mkProd({ id: 204, name: 'پنیر خامه‌ای کاله', inStock: true }),
+  ];
+  const wiliMatched = matchSmartShoppingList('پنیر خامه ای ویلی', trickyDairy, 5);
+  assert.equal(wiliMatched[0].isPartialMatch, false);
+  assert.deepEqual(
+    wiliMatched[0].matches.map((m) => m.id).sort((a, b) => a - b),
+    [201, 202, 203]
+  );
+  // Also handles reordered tokens
+  const reordered = matchSmartShoppingList('پنیر ویلی خامه ای', [trickyDairy[0]], 3);
+  assert.equal(reordered[0].selectedProductId, 201);
+  assert.equal(reordered[0].isPartialMatch, false);
+  // Handles partial fallback when exact brand is absent
+  const partial = matchSmartShoppingList('پنیر خامه ای میهن', [trickyDairy[3]], 3);
+  assert.equal(partial[0].selectedProductId, 204);
+  assert.equal(partial[0].isPartialMatch, true);
+
+  // Send-to-other recipient validation & mapping
+  assert.equal(validateOtherRecipient(false, '', '').ok, true);
+  assert.equal(validateOtherRecipient(true, 'آ', '09123456789').ok, false);
+  assert.equal(validateOtherRecipient(true, 'رضا محمدی', '12345').ok, false);
+  const okRecip = validateOtherRecipient(true, 'رضا محمدی', '۰۹۱۲۳۴۵۶۷۸۹');
+  assert.equal(okRecip.ok, true);
+  assert.equal(okRecip.normalizedPhone, '09123456789');
+
+  const wooPayload = buildWooOrderPayload({
+    customerName: 'علی',
+    customerPhone: '09111111111',
+    address: { id: 'a1', label: 'خانه', addressLine: 'خیابان امام', city: 'رامسر', lat: 36.9, lng: 50.6 },
+    deliverySlot: { id: 's1', dayLabel: 'امروز', timeLabel: '۱۸ تا ۲۰' },
+    paymentMethod: 'online',
+    isOtherRecipient: true,
+    recipientName: 'رضا محمدی',
+    recipientPhone: '09123456789',
+    items: [{ product: catalog[0], quantity: 1 }],
+    shippingFee: 0,
+    discountAmount: 0,
+  });
+  assert.ok(wooPayload.meta_data.some((m) => m.key === '_zabilo_is_other_recipient' && m.value === '1'));
+  assert.ok(wooPayload.meta_data.some((m) => m.key === '_zabilo_recipient_name' && m.value === 'رضا محمدی'));
+  assert.ok(wooPayload.meta_data.some((m) => m.key === '_zabilo_recipient_phone' && m.value === '09123456789'));
+
+  const mappedOrder = mapWooOrderToAppOrder({
+    id: 9901,
+    status: 'processing',
+    total: '100000',
+    meta_data: wooPayload.meta_data,
+    line_items: [],
+  });
+  assert.equal(mappedOrder.isOtherRecipient, true);
+  assert.equal(mappedOrder.recipientName, 'رضا محمدی');
+  assert.equal(mappedOrder.recipientPhone, '09123456789');
+
+  // Structural checks
+  const quickBuySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/QuickBuyView.tsx'), 'utf-8');
+  assert.ok(quickBuySrc.includes('data-testid="smart-shopping-list-card"'));
+  assert.ok(quickBuySrc.includes('matchSmartShoppingList('));
+  assert.ok(quickBuySrc.includes('onSearchRemoteProducts'));
+  assert.ok(quickBuySrc.includes('line-clamp-2 min-h-[36px]'));
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(appSrc.includes('onSearchRemoteProducts='));
+
+  const cartSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'), 'utf-8');
+  assert.ok(cartSrc.includes('data-testid="other-recipient-toggle"'));
+  assert.ok(cartSrc.includes('validateOtherRecipient('));
+
+  const ordersSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OrdersView.tsx'), 'utf-8');
+  assert.ok(ordersSrc.includes('selectedOrder.isOtherRecipient'));
+
+  const detailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'), 'utf-8');
+  assert.ok(detailSrc.includes('calculateUnitPriceLabel('));
+  assert.ok(detailSrc.includes('getLowStockBadgeLabel('));
+
+  const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
+  assert.ok(homeSrc.includes('getLowStockBadgeLabel('));
+  assert.ok(homeSrc.includes('text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]'));
+
+  const searchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SearchView.tsx'), 'utf-8');
+  assert.ok(searchSrc.includes('getLowStockBadgeLabel('));
+  assert.ok(searchSrc.includes('calculateUnitPriceLabel('));
+  assert.ok(searchSrc.includes('text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]'));
+
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes('* Version: 2.2.9'));
+  assert.ok(mainPhp.includes('_zabilo_is_other_recipient'));
+  assert.ok(mainPhp.includes('_zabilo_recipient_name'));
+  assert.ok(mainPhp.includes('_zabilo_recipient_phone'));
+});
+
+
 
 

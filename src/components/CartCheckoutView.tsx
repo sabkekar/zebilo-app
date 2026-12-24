@@ -26,6 +26,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  UserCheck,
   Wallet,
   X,
   Zap,
@@ -49,6 +50,7 @@ import {
   SUBSCRIPTION_CADENCE_OPTIONS,
   SUBSTITUTION_POLICY_OPTIONS,
   toPersianDigits,
+  validateOtherRecipient,
   type AppOrder,
   type AppProduct,
   type CartItem,
@@ -316,6 +318,9 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     () => savedCheckoutPrefs.substitutionPolicy || 'call_first'
   );
   const [orderNote, setOrderNote] = useState('');
+  const [isOtherRecipient, setIsOtherRecipient] = useState(false);
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [createdOrder, setCreatedOrder] = useState<AppOrder | null>(null);
@@ -685,6 +690,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       );
       return;
     }
+    const recipientCheck = validateOtherRecipient(
+      isOtherRecipient,
+      recipientName,
+      recipientPhone
+    );
+    if (!recipientCheck.ok) {
+      setSubmitError(recipientCheck.error || 'اطلاعات تحویل‌گیرنده معتبر نیست.');
+      return;
+    }
     setIsSubmitting(true);
     setSubmitError('');
 
@@ -703,6 +717,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         paymentGateway: submittedMethod === 'online' ? activeGatewayOption?.id || selectedGateway : undefined,
         useWallet,
         customerNote: orderNote.trim() || undefined,
+        ...(isOtherRecipient && recipientCheck.cleanName && recipientCheck.normalizedPhone
+          ? {
+              isOtherRecipient: true,
+              recipientName: recipientCheck.cleanName,
+              recipientPhone: recipientCheck.normalizedPhone,
+            }
+          : {}),
         couponCode: appliedCoupon?.code,
         substitutionPolicy,
         items,
@@ -1097,6 +1118,20 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 {getSubstitutionPolicyLabel(createdOrder.substitutionPolicy)}
               </span>
             </div>
+            {createdOrder.isOtherRecipient &&
+              (createdOrder.recipientName || createdOrder.recipientPhone) && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500 shrink-0">تحویل‌گیرنده سفارش</span>
+                  <span className="font-bold text-slate-800 text-left">
+                    {createdOrder.recipientName || 'شخص دیگر'}
+                    {createdOrder.recipientPhone ? (
+                      <span dir="ltr" className="mr-1.5 font-mono text-[11px] text-slate-600">
+                        ({createdOrder.recipientPhone})
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+              )}
             {typeof createdOrder.bundleDiscountAmount === 'number' &&
               createdOrder.bundleDiscountAmount > 0 && (
                 <div className="flex justify-between text-rose-600">
@@ -2339,6 +2374,71 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
               </div>
             </div>
 
+            {/* Optional Send to Another Recipient */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                  <UserCheck className="w-4 h-4 text-[#0F7B33]" />
+                  <span>ارسال برای شخص دیگر (تحویل‌گیرنده متفاوت)</span>
+                </span>
+                <input
+                  type="checkbox"
+                  data-testid="other-recipient-toggle"
+                  checked={isOtherRecipient}
+                  onChange={(e) => {
+                    setIsOtherRecipient(e.target.checked);
+                    if (!e.target.checked) {
+                      setShippingStepError('');
+                    }
+                  }}
+                  className="w-5 h-5 accent-[#0F7B33] rounded-md cursor-pointer"
+                />
+              </label>
+              {isOtherRecipient && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-slate-100">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="other-recipient-name"
+                      className="text-[11px] font-bold text-slate-600"
+                    >
+                      نام و نام خانوادگی تحویل‌گیرنده
+                    </label>
+                    <input
+                      id="other-recipient-name"
+                      data-testid="other-recipient-name"
+                      type="text"
+                      value={recipientName}
+                      onChange={(e) => setRecipientName(e.target.value)}
+                      placeholder="مثلاً: رضا محمدی"
+                      className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-xs sm:text-sm focus:outline-none focus:border-[#0F7B33]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="other-recipient-phone"
+                      className="text-[11px] font-bold text-slate-600"
+                    >
+                      شماره موبایل تحویل‌گیرنده
+                    </label>
+                    <input
+                      id="other-recipient-phone"
+                      data-testid="other-recipient-phone"
+                      type="tel"
+                      dir="ltr"
+                      inputMode="tel"
+                      value={recipientPhone}
+                      onChange={(e) => setRecipientPhone(e.target.value)}
+                      placeholder="09123456789"
+                      className="w-full h-11 rounded-2xl border border-slate-200 px-3.5 text-xs sm:text-sm text-left focus:outline-none focus:border-[#0F7B33]"
+                    />
+                  </div>
+                  <p className="sm:col-span-2 text-[11px] text-slate-500">
+                    پیک هنگام تحویل با شماره تحویل‌گیرنده تماس می‌گیرد و پیامک‌های سفارش همچنان برای شما ارسال می‌شود.
+                  </p>
+                </div>
+              )}
+            </div>
+
             {/* Substitution Policy Selector */}
             <div
               data-testid="checkout-substitution-policy"
@@ -2409,6 +2509,15 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 setShippingStepError('لطفاً یک بازه زمانی تحویل فعال انتخاب کنید.');
                 return;
               }
+              const recipientCheck = validateOtherRecipient(
+                isOtherRecipient,
+                recipientName,
+                recipientPhone
+              );
+              if (!recipientCheck.ok) {
+                setShippingStepError(recipientCheck.error || 'اطلاعات تحویل‌گیرنده معتبر نیست.');
+                return;
+              }
               setShippingStepError('');
               setSubmitError('');
               setStep('payment');
@@ -2436,6 +2545,11 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                   {activeAddress.city ? `${activeAddress.city}، ` : ''}
                   {activeAddress.addressLine}
                 </p>
+                {isOtherRecipient && recipientName.trim() && (
+                  <p className="text-[11px] font-semibold text-slate-700 truncate">
+                    تحویل‌گیرنده: {recipientName.trim()} ({recipientPhone.trim()})
+                  </p>
+                )}
                 {activeSlot && (
                   <p className="text-[11px] font-semibold text-[#0F7B33] tabular-nums">
                     زمان تحویل: {activeSlot.dayLabel} ({activeSlot.timeLabel})

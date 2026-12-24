@@ -697,6 +697,9 @@ function zabilo_get_settings() {
     }
   }
   $merged['bundles'] = $normalized_bundles;
+  $merged['banners'] = isset($merged['banners']) && is_array($merged['banners'])
+    ? array_values($merged['banners'])
+    : array();
   return $merged;
 }
 
@@ -2358,6 +2361,9 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   $assigned_courier_name = (string) $order->get_meta('_zabilo_assigned_courier_name');
   $assigned_courier_phone = (string) $order->get_meta('_zabilo_assigned_courier_phone');
   $substitution_policy = (string) $order->get_meta('_zabilo_substitution_policy');
+  $is_other_recipient = (string) $order->get_meta('_zabilo_is_other_recipient');
+  $recipient_name = (string) $order->get_meta('_zabilo_recipient_name');
+  $recipient_phone = (string) $order->get_meta('_zabilo_recipient_phone');
   $bundle_discount = (int) $order->get_meta('_zabilo_bundle_discount');
   $cashback_amount = (int) $order->get_meta('_zabilo_cashback_amount');
   $ship_method = $order->get_meta('_zabilo_shipping_method');
@@ -2401,6 +2407,15 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   }
   if ($substitution_policy !== '') {
     $meta_data[] = array('key' => '_zabilo_substitution_policy', 'value' => $substitution_policy);
+  }
+  if ($is_other_recipient === '1' && ($recipient_name !== '' || $recipient_phone !== '')) {
+    $meta_data[] = array('key' => '_zabilo_is_other_recipient', 'value' => '1');
+    if ($recipient_name !== '') {
+      $meta_data[] = array('key' => '_zabilo_recipient_name', 'value' => $recipient_name);
+    }
+    if ($recipient_phone !== '') {
+      $meta_data[] = array('key' => '_zabilo_recipient_phone', 'value' => $recipient_phone);
+    }
   }
   if ($bundle_discount > 0) {
     $meta_data[] = array('key' => '_zabilo_bundle_discount', 'value' => (string) $bundle_discount);
@@ -4895,6 +4910,15 @@ add_action('rest_api_init', function () {
 
         $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: 'کاربر زبیلو'));
         $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
+        $is_other_recipient = !empty($req->get_param('isOtherRecipient'));
+        $recipient_name = sanitize_text_field((string) ($req->get_param('recipientName') ?: ''));
+        $recipient_phone = zabilo_normalize_iran_phone($req->get_param('recipientPhone'));
+        if ($is_other_recipient && $recipient_name !== '' && preg_match('/^09\d{9}$/', $recipient_phone)) {
+          $recipient_note_line = 'تحویل به شخص دیگر: ' . $recipient_name . ' — ' . $recipient_phone;
+          $customer_note = $customer_note !== '' ? ($customer_note . "\n" . $recipient_note_line) : $recipient_note_line;
+        } else {
+          $is_other_recipient = false;
+        }
         $coupon_code = strtoupper(sanitize_text_field((string) ($req->get_param('couponCode') ?: '')));
 
         $slot_lock_name = 'zabilo_slot_' . md5($slot_id . '|' . $delivery_date_info['ymd']);
@@ -5008,6 +5032,11 @@ add_action('rest_api_init', function () {
             $sub_policy = 'call_first';
           }
           $order->update_meta_data('_zabilo_substitution_policy', $sub_policy);
+          if ($is_other_recipient) {
+            $order->update_meta_data('_zabilo_is_other_recipient', '1');
+            $order->update_meta_data('_zabilo_recipient_name', $recipient_name);
+            $order->update_meta_data('_zabilo_recipient_phone', $recipient_phone);
+          }
           zabilo_ensure_order_delivery_code($order);
 
           $lat_str = number_format($valid_coords['lat'], 6, '.', '');
@@ -6956,27 +6985,37 @@ function zabilo_render_admin_page() {
   if (isset($_POST['zabilo_save_btn']) && check_admin_referer('zabilo_save_settings')) {
     $current = zabilo_get_settings();
 
-    $banners_raw = isset($_POST['banners']) && is_array($_POST['banners']) ? $_POST['banners'] : array();
-    $clean_banners = array();
-    foreach ($banners_raw as $idx => $b) {
-      $title = sanitize_text_field($b['title'] ?? '');
-      if (!$title) continue;
-      $link_type = sanitize_key($b['linkType'] ?? 'category');
-      if (!in_array($link_type, array('category', 'product', 'url'), true)) {
-        $link_type = 'category';
+    $clean_banners = isset($current['banners']) && is_array($current['banners']) ? array_values($current['banners']) : array();
+    if (!empty($_POST['zabilo_banners_form_present'])) {
+      $banners_raw = isset($_POST['banners']) && is_array($_POST['banners']) ? wp_unslash($_POST['banners']) : array();
+      $clean_banners = array();
+      $b_num = 0;
+      foreach (array_values($banners_raw) as $b) {
+        if (!is_array($b)) {
+          continue;
+        }
+        $title = sanitize_text_field($b['title'] ?? '');
+        if (!$title) {
+          continue;
+        }
+        $link_type = sanitize_key($b['linkType'] ?? 'category');
+        if (!in_array($link_type, array('category', 'product', 'url'), true)) {
+          $link_type = 'category';
+        }
+        $b_num++;
+        $clean_banners[] = array(
+          'id'               => 'b' . $b_num,
+          'title'            => $title,
+          'highlight'        => sanitize_text_field($b['highlight'] ?? ''),
+          'subtitle'         => sanitize_text_field($b['subtitle'] ?? ''),
+          'ctaText'          => sanitize_text_field($b['ctaText'] ?? 'مشاهده'),
+          'imageUrl'         => esc_url_raw($b['imageUrl'] ?? ''),
+          'linkType'         => $link_type,
+          'targetCategoryId' => sanitize_text_field($b['targetCategoryId'] ?? ''),
+          'targetProductId'  => absint($b['targetProductId'] ?? 0),
+          'targetUrl'        => esc_url_raw($b['targetUrl'] ?? '', array('http', 'https')),
+        );
       }
-      $clean_banners[] = array(
-        'id'               => 'b' . ($idx + 1),
-        'title'            => $title,
-        'highlight'        => sanitize_text_field($b['highlight'] ?? ''),
-        'subtitle'         => sanitize_text_field($b['subtitle'] ?? ''),
-        'ctaText'          => sanitize_text_field($b['ctaText'] ?? 'مشاهده'),
-        'imageUrl'         => esc_url_raw($b['imageUrl'] ?? ''),
-        'linkType'         => $link_type,
-        'targetCategoryId' => sanitize_text_field($b['targetCategoryId'] ?? ''),
-        'targetProductId'  => absint($b['targetProductId'] ?? 0),
-        'targetUrl'        => esc_url_raw($b['targetUrl'] ?? '', array('http', 'https')),
-      );
     }
 
     $slots_raw = isset($_POST['slots']) && is_array($_POST['slots']) ? $_POST['slots'] : array();
@@ -7086,7 +7125,7 @@ function zabilo_render_admin_page() {
       'app_release_notes'         => sanitize_textarea_field(wp_unslash($_POST['app_release_notes'] ?? '')),
       'app_myket_url'             => zabilo_sanitize_myket_store_url(wp_unslash((string) ($_POST['app_myket_url'] ?? ''))),
       'app_apk_url'               => '',
-      'banners'                   => !empty($clean_banners) ? $clean_banners : $current['banners'],
+      'banners'                   => $clean_banners,
       'slots'                     => !empty($clean_slots) ? $clean_slots : $current['slots'],
       'bundles'                          => $clean_bundles,
       'auto_replace_bundle_items'        => !empty($_POST['zabilo_bundles_form_present'])
@@ -7275,6 +7314,10 @@ function zabilo_render_admin_page() {
             </td>
           </tr>
         </table>
+        <input type="hidden" name="zabilo_banners_form_present" value="1" />
+        <p id="zabilo-banners-empty" class="description" style="margin:8px 0 12px;padding:10px 12px;background:#f9fafb;border:1px dashed #d1d5db;border-radius:6px;<?php echo empty($s['banners']) ? '' : 'display:none;'; ?>">
+          هیچ بنری ثبت نشده است. برای افزودن بنر جدید روی دکمه «افزودن بنر جدید» کلیک کرده و سپس تنظیمات را ذخیره کنید.
+        </p>
         <div id="zabilo-banners-wrap">
           <?php foreach ($s['banners'] as $i => $b): ?>
             <?php
@@ -7790,10 +7833,30 @@ function zabilo_render_admin_page() {
         frame.open();
       });
 
+      function zabiloSyncBannersEmptyState(){
+        var count = $('#zabilo-banners-wrap .zabilo-banner-row').length;
+        if (count === 0) {
+          $('#zabilo-banners-empty').show();
+        } else {
+          $('#zabilo-banners-empty').hide();
+        }
+      }
+
       $('#zabilo-add-banner').on('click', function(){
-        var idx = $('#zabilo-banners-wrap .zabilo-banner-row').length;
+        var maxIdx = -1;
+        $('#zabilo-banners-wrap .zabilo-banner-row').each(function(){
+          $(this).find('[name^="banners["]').each(function(){
+            var m = /^banners\[(\d+)\]/.exec($(this).attr('name') || '');
+            if (m) {
+              var n = parseInt(m[1], 10);
+              if (n > maxIdx) maxIdx = n;
+            }
+          });
+        });
+        var idx = maxIdx + 1;
+        var displayNum = $('#zabilo-banners-wrap .zabilo-banner-row').length + 1;
         var html = '<div class="zabilo-banner-row" style="border:1px solid #e5e7eb;padding:12px;border-radius:6px;margin-bottom:10px;background:#f9fafb;">' +
-          '<p style="display:flex;justify-content:space-between;align-items:center;"><strong>بنر جدید ' + (idx + 1) + '</strong>' +
+          '<p style="display:flex;justify-content:space-between;align-items:center;"><strong>بنر جدید ' + displayNum + '</strong>' +
           '<button type="button" class="button zabilo-remove-banner">حذف بنر</button></p>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
           '<input type="text" name="banners[' + idx + '][title]" value="" placeholder="عنوان بنر" style="flex:1;min-width:150px;" />' +
@@ -7809,10 +7872,12 @@ function zabilo_render_admin_page() {
           '<input type="url" dir="ltr" class="zabilo-img-input" name="banners[' + idx + '][imageUrl]" value="" placeholder="لینک تصویر بنر تمام‌عرض (URL)" style="width:70%;" /> ' +
           '<button type="button" class="button zabilo-pick-media">انتخاب از رسانه</button></div></div>';
         $('#zabilo-banners-wrap').append(html);
+        zabiloSyncBannersEmptyState();
       });
 
       $(document).on('click', '.zabilo-remove-banner', function(){
         $(this).closest('.zabilo-banner-row').remove();
+        zabiloSyncBannersEmptyState();
       });
 
       $('#zabilo-add-slot').on('click', function(){

@@ -4,7 +4,9 @@ import {
   ArrowRight,
   BookmarkCheck,
   CalendarClock,
+  Check,
   Clock,
+  ListPlus,
   Minus,
   MoreVertical,
   Pause,
@@ -21,6 +23,8 @@ import {
   deriveFrequentProductIdsFromOrders,
   formatToman,
   getDueSubscriptions,
+  matchSmartShoppingList,
+  mergeCatalogProducts,
   sortProductsInStockFirst,
   SUBSCRIPTION_CADENCE_OPTIONS,
   toPersianDigits,
@@ -28,6 +32,7 @@ import {
   type AppProduct,
   type RecurringSubscription,
   type SavedShoppingList,
+  type SmartListMatchItem,
 } from '../lib/storeLogic';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
@@ -49,6 +54,7 @@ interface QuickBuyViewProps {
   onDeleteSubscription?: (subId: string) => void;
   onQuickCheckout: () => void;
   onOpenCart: () => void;
+  onSearchRemoteProducts?: (query: string) => Promise<AppProduct[]>;
 }
 
 export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
@@ -69,6 +75,7 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   onDeleteSubscription,
   onQuickCheckout,
   onOpenCart,
+  onSearchRemoteProducts,
 }) => {
   const [frequentIds, setFrequentIds] = useState<number[]>(() => {
     if (typeof window !== 'undefined') {
@@ -85,6 +92,89 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savedListNotice, setSavedListNotice] = useState('');
   const [subscriptionNotice, setSubscriptionNotice] = useState('');
+  const [smartListOpen, setSmartListOpen] = useState(false);
+  const [smartListText, setSmartListText] = useState('');
+  const [smartListMatches, setSmartListMatches] = useState<SmartListMatchItem[]>([]);
+  const [smartListNotice, setSmartListNotice] = useState('');
+  const [smartListSearching, setSmartListSearching] = useState(false);
+
+  const summarizeSmartMatches = (matched: SmartListMatchItem[]): string => {
+    if (matched.length === 0) return 'مورد معتبری در متن واردشده پیدا نشد.';
+    const foundCount = matched.filter((m) => m.selectedProductId !== null).length;
+    if (foundCount === 0) return 'کالای موجودی مطابق موارد نوشته‌شده پیدا نشد.';
+    const partialCount = matched.filter((m) => m.isPartialMatch && m.selectedProductId !== null).length;
+    if (partialCount > 0) {
+      return `${toPersianDigits(foundCount)} از ${toPersianDigits(matched.length)} قلم پیدا شد (${toPersianDigits(partialCount)} مورد نزدیک‌ترین گزینه است).`;
+    }
+    return `${toPersianDigits(foundCount)} از ${toPersianDigits(matched.length)} قلم با کالاهای موجود مطابقت داده شد.`;
+  };
+
+  const handleAnalyzeSmartList = async () => {
+    const clean = smartListText.trim();
+    if (clean.length < 2) {
+      setSmartListMatches([]);
+      setSmartListNotice('لطفاً حداقل یک قلم کالا (مثلاً: شیر ۲ عدد، پنیر، نان) وارد کنید.');
+      return;
+    }
+    const localMatched = matchSmartShoppingList(clean, products, 3);
+    setSmartListMatches(localMatched);
+    setSmartListNotice(summarizeSmartMatches(localMatched));
+
+    // Fetch missing items from WordPress/Store API when local catalog snapshot has no exact match
+    if (!onSearchRemoteProducts) return;
+    const queriesToFetch = Array.from(
+      new Set(
+        localMatched
+          .filter((row) => row.matches.length === 0 || row.isPartialMatch)
+          .map((row) => row.query.trim())
+          .filter((q) => q.length >= 2)
+      )
+    ).slice(0, 8);
+    if (queriesToFetch.length === 0) return;
+
+    setSmartListSearching(true);
+    try {
+      const results = await Promise.all(
+        queriesToFetch.map((q) => onSearchRemoteProducts(q).catch(() => [] as AppProduct[]))
+      );
+      const fetched = results.flat();
+      if (fetched.length > 0) {
+        const mergedPool = mergeCatalogProducts(products, fetched);
+        const refreshed = matchSmartShoppingList(clean, mergedPool, 3);
+        setSmartListMatches(refreshed);
+        setSmartListNotice(summarizeSmartMatches(refreshed));
+      }
+    } finally {
+      setSmartListSearching(false);
+    }
+  };
+
+  const handleAddSmartListToCart = () => {
+    const byId = new Map<number, AppProduct>(products.map((p) => [p.id, p]));
+    let addedLines = 0;
+    let addedUnits = 0;
+    for (const row of smartListMatches) {
+      if (!row.checked || row.selectedProductId === null) continue;
+      const prod = byId.get(row.selectedProductId);
+      if (!prod || !prod.inStock) continue;
+      onUpdateCartQty(prod, row.quantity);
+      addedLines += 1;
+      addedUnits += row.quantity;
+    }
+    if (addedLines === 0) {
+      setSmartListNotice('هیچ کالای موجودی برای افزودن انتخاب نشده است.');
+      return;
+    }
+    setSmartListNotice(
+      `${toPersianDigits(addedUnits)} عدد از ${toPersianDigits(addedLines)} قلم به سبد خرید اضافه شد.`
+    );
+    setSmartListMatches([]);
+    setSmartListText('');
+  };
+
+  const selectedSmartListCount = smartListMatches.filter(
+    (m) => m.checked && m.selectedProductId !== null
+  ).length;
 
   const dueSubscriptionIds = useMemo(
     () => new Set(getDueSubscriptions(subscriptions).map((s) => s.id)),
@@ -234,6 +324,230 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
           <Zap className="w-6 h-6" />
         </div>
       </div>
+
+      {/* Smart Shopping List Text Importer */}
+      <section
+        aria-label="لیست خرید هوشمند"
+        data-testid="smart-shopping-list-card"
+        className="rounded-3xl bg-white border border-slate-200/80 p-4 space-y-3 shadow-2xs"
+      >
+        <button
+          type="button"
+          onClick={() => setSmartListOpen((v) => !v)}
+          aria-expanded={smartListOpen}
+          className="w-full flex items-center justify-between gap-3 text-right"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-10 h-10 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center shrink-0">
+              <ListPlus className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold text-slate-900">
+                لیست خرید هوشمند (تایپ یا پیست یکجا)
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                لیست خریدتان را یکجا بنویسید تا همه را پیدا کنیم و یک‌جا به سبد اضافه شود.
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-xl bg-[#EFF7F1] text-[#0F7B33] text-[11px] font-bold shrink-0">
+            {smartListOpen ? 'بستن' : 'شروع'}
+          </span>
+        </button>
+
+        {smartListNotice && !smartListOpen && (
+          <p
+            role="status"
+            className="rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-3 py-2 text-xs font-semibold text-[#114222]"
+          >
+            {smartListNotice}
+          </p>
+        )}
+
+        {smartListOpen && (
+          <div className="space-y-3 pt-1 border-t border-slate-100">
+            <textarea
+              data-testid="smart-list-textarea"
+              rows={3}
+              value={smartListText}
+              onChange={(e) => setSmartListText(e.target.value)}
+              placeholder={'مثال:\nشیر ۲ عدد، پنیر خامه‌ای\nنان بربری\nتخم‌مرغ ۱ شانه'}
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50/60 p-3 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-[#0F7B33] focus:bg-white resize-y leading-6"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="smart-list-match-btn"
+                disabled={smartListSearching}
+                onClick={() => void handleAnalyzeSmartList()}
+                className="flex-1 sm:flex-none h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] disabled:opacity-70 transition"
+              >
+                {smartListSearching ? 'در حال جستجو در فروشگاه...' : 'پیدا کردن محصولات'}
+              </button>
+              {smartListText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSmartListText('');
+                    setSmartListMatches([]);
+                    setSmartListNotice('');
+                  }}
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+                >
+                  پاک کردن
+                </button>
+              )}
+            </div>
+
+            {smartListNotice && (
+              <p
+                role="status"
+                className="rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] px-3 py-2 text-xs font-semibold text-[#114222]"
+              >
+                {smartListNotice}
+              </p>
+            )}
+
+            {smartListMatches.length > 0 && (
+              <div className="space-y-2" data-testid="smart-list-results">
+                {smartListMatches.map((row, idx) => {
+                  const hasMatch = row.matches.length > 0;
+                  const activeProd =
+                    row.matches.find((m) => m.id === row.selectedProductId) || row.matches[0];
+                  return (
+                    <div
+                      key={`${row.query}-${idx}`}
+                      className={`rounded-2xl border p-2.5 space-y-2 ${
+                        hasMatch && row.checked
+                          ? 'border-[#CBE5D2] bg-[#F7FCF8]'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={!hasMatch}
+                          onClick={() =>
+                            setSmartListMatches((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, checked: !item.checked } : item
+                              )
+                            )
+                          }
+                          className="flex items-center gap-2 text-right min-w-0 flex-1 disabled:opacity-60"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                              hasMatch && row.checked
+                                ? 'bg-[#0F7B33] border-[#0F7B33] text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {hasMatch && row.checked && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 leading-[18px] line-clamp-2">
+                              {activeProd ? activeProd.name : row.query}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {activeProd
+                                ? row.isPartialMatch
+                                  ? `نزدیک‌ترین گزینه به «${row.query}» · ${formatToman(activeProd.price)}`
+                                  : `مطابق «${row.query}» · ${formatToman(activeProd.price)}`
+                                : `کالای موجودی برای «${row.query}» یافت نشد`}
+                            </p>
+                          </div>
+                        </button>
+
+                        {hasMatch && (
+                          <div className="inline-flex items-center gap-1 rounded-xl bg-white border border-slate-200 px-1 py-0.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label="افزایش تعداد"
+                              onClick={() =>
+                                setSmartListMatches((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, quantity: Math.min(20, item.quantity + 1) }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-6 h-6 rounded-lg text-[#0F7B33] flex items-center justify-center hover:bg-[#EFF7F1]"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-xs font-extrabold text-slate-900 min-w-[16px] text-center tabular-nums">
+                              {toPersianDigits(row.quantity)}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="کاهش تعداد"
+                              onClick={() =>
+                                setSmartListMatches((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, quantity: Math.max(1, item.quantity - 1) }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-6 h-6 rounded-lg text-[#0F7B33] flex items-center justify-center hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {row.matches.length > 1 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                          <span className="text-[10px] text-slate-500 shrink-0">گزینه:</span>
+                          {row.matches.map((alt) => (
+                            <button
+                              key={alt.id}
+                              type="button"
+                              onClick={() =>
+                                setSmartListMatches((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, selectedProductId: alt.id, checked: true }
+                                      : item
+                                  )
+                                )
+                              }
+                              className={`px-2 py-1 rounded-lg text-[10px] font-semibold border shrink-0 transition ${
+                                activeProd?.id === alt.id
+                                  ? 'bg-[#E9F5EC] border-[#0F7B33] text-[#0F7B33]'
+                                  : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                              }`}
+                            >
+                              {alt.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  data-testid="smart-list-add-all-btn"
+                  disabled={selectedSmartListCount === 0}
+                  onClick={handleAddSmartListToCart}
+                  className="w-full h-11 rounded-2xl bg-[#0F7B33] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 transition"
+                >
+                  <ShoppingBasket className="w-4 h-4" />
+                  <span>
+                    افزودن {toPersianDigits(selectedSmartListCount)} قلم انتخاب‌شده به سبد خرید
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Saved Shopping Lists */}
       {savedLists.length > 0 && onApplySavedList && (
@@ -477,7 +791,7 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                   />
                 </button>
                 <div className="text-center space-y-1">
-                  <h3 className="text-xs font-bold text-slate-900 line-clamp-1">
+                  <h3 className="text-xs font-bold text-slate-900 leading-[18px] line-clamp-2 min-h-[36px]">
                     {product.name}
                   </h3>
                   {product.inStock ? (
@@ -596,7 +910,7 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
                     />
                   </button>
                   <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                    <h3 className="text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2">
                       {product.name}
                     </h3>
                     <div className="mt-0.5">

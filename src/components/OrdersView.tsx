@@ -684,6 +684,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </span>
                 </div>
               )}
+              {selectedOrder.isOtherRecipient &&
+                (selectedOrder.recipientName || selectedOrder.recipientPhone) && (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-500 shrink-0">تحویل‌گیرنده سفارش</span>
+                    <span className="font-bold text-slate-800 text-left">
+                      {selectedOrder.recipientName || 'شخص دیگر'}
+                      {selectedOrder.recipientPhone ? (
+                        <span dir="ltr" className="mr-1.5 font-mono text-[11px] text-slate-600">
+                          ({selectedOrder.recipientPhone})
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                )}
               {(selectedOrder.courierName || sanitizeSafeTelPhone(selectedOrder.courierPhone)) && (
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500">پیک سفارش</span>

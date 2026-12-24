@@ -26,8 +26,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  calculateUnitPriceLabel,
   computeProductReviewSummary,
   formatToman,
+  getLowStockBadgeLabel,
   getProductDisplaySpecs,
   getRelatedInStockProducts,
   mergeProductReviews,
@@ -462,6 +464,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                         {formatToman(product.originalPrice)}
                       </p>
                     )}
+                    {(() => {
+                      const unitPriceLabel = calculateUnitPriceLabel(product);
+                      return unitPriceLabel ? (
+                        <p
+                          data-testid="product-unit-price"
+                          className="text-[11px] font-semibold text-slate-500 mt-0.5 tabular-nums"
+                        >
+                          {unitPriceLabel}
+                        </p>
+                      ) : null;
+                    })()}
                   </>
                 ) : (
                   <p className="text-xl font-black text-rose-600">ناموجود</p>
@@ -581,18 +594,32 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <span />
               )}
 
-              <div
-                className={`flex items-center gap-1.5 text-xs font-bold ${
-                  product.inStock ? 'text-[#0F7B33]' : 'text-rose-600'
-                }`}
-              >
-                {product.inStock ? (
-                  <CheckCircle2 className="w-4 h-4" />
-                ) : (
-                  <XCircle className="w-4 h-4" />
-                )}
-                <span>{product.inStock ? 'موجود در انبار' : 'ناموجود'}</span>
-              </div>
+              {(() => {
+                const lowStockLabel = getLowStockBadgeLabel(product);
+                return (
+                  <div
+                    data-testid={lowStockLabel ? 'low-stock-badge' : undefined}
+                    className={`flex items-center gap-1.5 text-xs font-bold ${
+                      !product.inStock
+                        ? 'text-rose-600'
+                        : lowStockLabel
+                          ? 'text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl'
+                          : 'text-[#0F7B33]'
+                    }`}
+                  >
+                    {product.inStock ? (
+                      <CheckCircle2 className="w-4 h-4" />
+                    ) : (
+                      <XCircle className="w-4 h-4" />
+                    )}
+                    <span>
+                      {!product.inStock
+                        ? 'ناموجود'
+                        : lowStockLabel || 'موجود در انبار'}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

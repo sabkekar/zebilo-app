@@ -2163,6 +2163,16 @@ export default function App() {
             onDeleteSubscription={handleDeleteSubscription}
             onQuickCheckout={() => navigateTo('checkout')}
             onOpenCart={() => navigateTo('cart')}
+            onSearchRemoteProducts={async (rawQuery) => {
+              const clean = rawQuery.trim();
+              if (clean.length < 2) return [];
+              const res = await fetchStoreProductsByFilter({ search: clean });
+              if (res.ok && res.products.length > 0) {
+                setProducts((prev) => mergeCatalogProducts(prev, res.products));
+                return res.products;
+              }
+              return [];
+            }}
           />
         )}
 
