@@ -771,152 +771,155 @@ export const SearchView: React.FC<SearchViewProps> = ({
             return (
               <article
                 key={product.id}
-                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex items-center gap-3 shadow-2xs"
+                className="bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col gap-2.5 shadow-2xs"
               >
-                {/* Product Image */}
-                <button
-                  type="button"
-                  onClick={() => onOpenProduct(product)}
-                  className="w-24 h-24 rounded-2xl bg-[#FAFDFB] border border-slate-100 shrink-0 overflow-hidden flex items-center justify-center"
-                >
-                  <ProductVisual
-                    image={product.image}
-                    visualKey={product.visualKey}
-                    name={product.name}
-                  />
-                </button>
+                {/* Top Row: Image + Title / Status / Unit Price */}
+                <div className="flex items-start gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProduct(product)}
+                    className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#FAFDFB] border border-slate-100 shrink-0 overflow-hidden flex items-center justify-center"
+                  >
+                    <ProductVisual
+                      image={product.image}
+                      visualKey={product.visualKey}
+                      name={product.name}
+                    />
+                  </button>
 
-                {/* Middle Info */}
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenProduct(product)}
-                      className="text-right min-w-0"
-                    >
-                      <h3 className="text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]">
-                        {product.name}
-                      </h3>
-                      {product.subtitle && (
-                        <p className="text-xs text-slate-500">{product.subtitle}</p>
-                      )}
-                    </button>
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProduct(product)}
+                        className="text-right min-w-0 flex-1"
+                      >
+                        <h3 className="text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]">
+                          {product.name}
+                        </h3>
+                        {product.subtitle && (
+                          <p className="text-xs text-slate-500 line-clamp-1 mt-0.5">{product.subtitle}</p>
+                        )}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onToggleFavorite(product.id)}
-                      aria-label={`علاقه‌مندی ${product.name}`}
-                      className="text-slate-400 hover:text-rose-500 p-1"
-                    >
-                      <Heart
-                        className={`w-4 h-4 ${
-                          isFav ? 'fill-rose-500 text-rose-500' : ''
-                        }`}
-                      />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(product.id)}
+                        aria-label={`علاقه‌مندی ${product.name}`}
+                        className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
+                      >
+                        <Heart
+                          className={`w-4 h-4 ${
+                            isFav ? 'fill-rose-500 text-rose-500' : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
 
-                  <div className="flex items-center gap-2 text-[11px]">
-                    {product.inStock && (() => {
-                      const lowStockLabel = getLowStockBadgeLabel(product);
-                      return (
-                        <>
-                          {lowStockLabel ? (
-                            <span
-                              data-testid="low-stock-badge"
-                              className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-bold"
-                            >
-                              {lowStockLabel}
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-[#0F7B33]">موجود</span>
-                          )}
-                          <span className="text-slate-300">·</span>
-                        </>
-                      );
-                    })()}
-                    <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums">
-                      <Star
-                        className={`w-3 h-3 ${
-                          product.rating > 0
-                            ? 'fill-amber-400 text-amber-400'
-                            : 'text-slate-300'
-                        }`}
-                      />
-                      {toPersianDigits(product.rating)}
-                    </span>
-                    {product.inStock && product.discountPercent && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-[#EBF7EE] text-[#0F7B33] font-bold tabular-nums">
-                        {toPersianDigits(product.discountPercent)}٪ تخفیف
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                      {product.inStock && (() => {
+                        const lowStockLabel = getLowStockBadgeLabel(product);
+                        return (
+                          <>
+                            {lowStockLabel ? (
+                              <span
+                                data-testid="low-stock-badge"
+                                className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-bold whitespace-nowrap"
+                              >
+                                {lowStockLabel}
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-[#0F7B33] whitespace-nowrap">موجود</span>
+                            )}
+                            <span className="text-slate-300">·</span>
+                          </>
+                        );
+                      })()}
+                      <span className="inline-flex items-center gap-0.5 font-bold text-slate-700 tabular-nums whitespace-nowrap">
+                        <Star
+                          className={`w-3 h-3 ${
+                            product.rating > 0
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-slate-300'
+                          }`}
+                        />
+                        {toPersianDigits(product.rating)}
                       </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <div>
-                      {product.inStock ? (
-                        <>
-                          <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums">
-                            {formatToman(product.price)}
-                          </p>
-                          {product.originalPrice && (
-                            <p className="text-[11px] text-slate-400 line-through tabular-nums">
-                              {formatToman(product.originalPrice)}
-                            </p>
-                          )}
-                          {(() => {
-                            const unitPriceLabel = calculateUnitPriceLabel(product);
-                            return unitPriceLabel ? (
-                              <p className="text-[10px] font-semibold text-slate-500 tabular-nums">
-                                {unitPriceLabel}
-                              </p>
-                            ) : null;
-                          })()}
-                        </>
-                      ) : (
-                        <p className="text-sm font-extrabold text-rose-600">ناموجود</p>
+                      {product.inStock && product.discountPercent && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[#EBF7EE] text-[#0F7B33] font-bold tabular-nums whitespace-nowrap">
+                          {toPersianDigits(product.discountPercent)}٪ تخفیف
+                        </span>
                       )}
                     </div>
 
-                    {qty === 0 ? (
+                    {product.inStock && (() => {
+                      const unitPriceLabel = calculateUnitPriceLabel(product);
+                      return unitPriceLabel ? (
+                        <p className="text-[11px] font-medium text-slate-500 tabular-nums whitespace-nowrap overflow-hidden text-ellipsis">
+                          {unitPriceLabel}
+                        </p>
+                      ) : null;
+                    })()}
+                  </div>
+                </div>
+
+                {/* Bottom Bar: Full-width Price & Action Button */}
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                    {product.inStock ? (
+                      <>
+                        <p className="text-sm font-extrabold text-[#0F7B33] tabular-nums whitespace-nowrap">
+                          {formatToman(product.price)}
+                        </p>
+                        {product.originalPrice && (
+                          <p className="text-[11px] text-slate-400 line-through tabular-nums whitespace-nowrap">
+                            {formatToman(product.originalPrice)}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-sm font-extrabold text-rose-600 whitespace-nowrap">ناموجود</p>
+                    )}
+                  </div>
+
+                  {qty === 0 ? (
+                    <button
+                      type="button"
+                      disabled={!product.inStock}
+                      onClick={() => {
+                        if (product.inStock) onUpdateCartQty(product, 1);
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition shrink-0 whitespace-nowrap"
+                    >
+                      <ShoppingBasket className="w-3.5 h-3.5" />
+                      <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
+                    </button>
+                  ) : (
+                    <div className="h-9 px-1.5 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={!product.inStock}
                         onClick={() => {
                           if (product.inStock) onUpdateCartQty(product, 1);
                         }}
-                        className="h-8 px-2.5 rounded-xl bg-[#0F7B33] text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition shrink-0"
+                        aria-label={`افزایش ${product.name}`}
+                        className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                       >
-                        <ShoppingBasket className="w-3.5 h-3.5" />
-                        <span>{product.inStock ? 'افزودن به زبیلو' : 'ناموجود'}</span>
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
-                    ) : (
-                      <div className="h-8 px-1 rounded-xl bg-[#EFF7F1] border border-[#CBE5D2] inline-flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={!product.inStock}
-                          onClick={() => {
-                            if (product.inStock) onUpdateCartQty(product, 1);
-                          }}
-                          aria-label={`افزایش ${product.name}`}
-                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[16px] text-center">
-                          {toPersianDigits(qty)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onUpdateCartQty(product, -1)}
-                          aria-label={`کاهش ${product.name}`}
-                          className="w-6 h-6 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                      <span className="text-xs font-extrabold text-slate-900 tabular-nums min-w-[18px] text-center">
+                        {toPersianDigits(qty)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCartQty(product, -1)}
+                        aria-label={`کاهش ${product.name}`}
+                        className="w-7 h-7 rounded-lg bg-white text-[#0F7B33] flex items-center justify-center"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </article>
             );

@@ -1601,7 +1601,32 @@ export default function App() {
       return;
     }
     if (action.kind === 'category') {
-      handleOpenSearch('', action.categoryId);
+      const decodeSafe = (val: string) => {
+        try {
+          return decodeURIComponent(val);
+        } catch {
+          return val;
+        }
+      };
+      const targetRaw = action.categoryId.trim();
+      const targetDecoded = decodeSafe(targetRaw);
+      const matchedCat = categories.find((c) => {
+        const slugRaw = String(c.slug || '');
+        const slugDecoded = decodeSafe(slugRaw);
+        return (
+          c.id === targetRaw ||
+          c.id === targetDecoded ||
+          slugRaw === targetRaw ||
+          slugRaw === targetDecoded ||
+          slugDecoded === targetRaw ||
+          slugDecoded === targetDecoded ||
+          (c.wpCategoryId !== undefined &&
+            (String(c.wpCategoryId) === targetRaw || String(c.wpCategoryId) === targetDecoded)) ||
+          c.name === targetRaw ||
+          c.name === targetDecoded
+        );
+      });
+      handleOpenSearch('', matchedCat?.id || targetDecoded);
       return;
     }
     handleOpenSearch('');

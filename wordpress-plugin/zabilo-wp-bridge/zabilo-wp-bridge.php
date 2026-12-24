@@ -4201,7 +4201,8 @@ add_action('rest_api_init', function () {
         return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
       }
 
-      $category_param = trim(sanitize_text_field((string) $req->get_param('category')));
+      $raw_category_param = trim((string) $req->get_param('category'));
+      $category_param = $raw_category_param !== '' ? trim(sanitize_text_field(rawurldecode($raw_category_param))) : '';
       $search_param = trim(sanitize_text_field((string) $req->get_param('search')));
       $per_page_param = absint($req->get_param('per_page'));
       $page_param = max(1, absint($req->get_param('page')));
@@ -7003,6 +7004,8 @@ function zabilo_render_admin_page() {
           $link_type = 'category';
         }
         $b_num++;
+        $raw_target_cat = trim((string) ($b['targetCategoryId'] ?? ''));
+        $clean_target_cat = $raw_target_cat !== '' ? sanitize_text_field(rawurldecode($raw_target_cat)) : '';
         $clean_banners[] = array(
           'id'               => 'b' . $b_num,
           'title'            => $title,
@@ -7011,7 +7014,7 @@ function zabilo_render_admin_page() {
           'ctaText'          => sanitize_text_field($b['ctaText'] ?? 'مشاهده'),
           'imageUrl'         => esc_url_raw($b['imageUrl'] ?? ''),
           'linkType'         => $link_type,
-          'targetCategoryId' => sanitize_text_field($b['targetCategoryId'] ?? ''),
+          'targetCategoryId' => $clean_target_cat,
           'targetProductId'  => absint($b['targetProductId'] ?? 0),
           'targetUrl'        => esc_url_raw($b['targetUrl'] ?? '', array('http', 'https')),
         );
