@@ -5065,6 +5065,77 @@ export function extractJsonObjectFromAiText(raw: string): Record<string, unknown
   return null;
 }
 
+const AI_GENERIC_CATEGORY_NAMES = new Set([
+  'همه محصولات',
+  'همه کالاها',
+  'all products',
+  'all-products',
+  'uncategorized',
+  'دسته بندی نشده',
+]);
+
+const AI_BROAD_INTENT_MAP: Array<{
+  triggers: string[];
+  terms: string[];
+  intent: AiCatalogSearchPlan['intent'];
+}> = [
+  {
+    intent: 'guest_hosting',
+    triggers: ['مهمان', 'مهمون', 'مهمانی', 'مهمونی', 'دورهمی', 'تولد', 'پذیرایی', 'پیک نیک'],
+    terms: [
+      'نوشابه', 'کوکاکولا', 'پپسی', 'دلستر', 'آبمیوه', 'دوغ', 'ماءالشعیر', 'شربت', 'چای', 'قهوه', 'نسکافه',
+      'چیپس', 'پفک', 'پاپ کورن', 'پفیلا', 'تخمه', 'آجیل', 'پسته', 'بادام', 'شکلات', 'بیسکویت', 'ویفر', 'کلوچه', 'کیک', 'اسنک', 'پاستیل',
+    ],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['نوشیدنی', 'نوشیدنیا', 'خوردنی مایع', 'نوشابه', 'آبمیوه', 'دلستر', 'ماءالشعیر', 'دوغ', 'شربت', 'چای', 'قهوه', 'انرژی زا'],
+    terms: [
+      'نوشیدنی', 'نوشابه', 'کوکاکولا', 'پپسی', 'فانتا', 'اسپرایت', 'دلستر', 'ماءالشعیر', 'آبمیوه', 'نکتار',
+      'سن ایچ', 'دوغ', 'آب معدنی', 'آب آشامیدنی', 'آیس تی', 'شربت', 'انرژی زا', 'هایپ', 'ردبول', 'چای', 'قهوه', 'نسکافه', 'هات چاکلت', 'شیر کاکائو',
+    ],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['تنقلات', 'خوراکی', 'میان وعده', 'هله هوله', 'چیپس', 'پفک', 'آجیل', 'تخمه'],
+    terms: [
+      'تنقلات', 'چیپس', 'پفک', 'اسنک', 'پاپ کورن', 'پفیلا', 'تخمه', 'آجیل', 'پسته', 'بادام', 'فندق', 'گردو',
+      'مغز', 'خشکبار', 'بیسکویت', 'ویفر', 'کلوچه', 'کیک', 'شکلات', 'پاستیل', 'آبنبات', 'آدامس', 'لواشک', 'آلوچه', 'چوب شور', 'پف',
+    ],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['شوینده', 'بهداشتی', 'تمیز', 'نظافت', 'صابون', 'شامپو'],
+    terms: [
+      'شوینده', 'مایع ظرفشویی', 'مایع لباسشویی', 'پودر لباسشویی', 'جرم گیر', 'سفید کننده', 'وایتکس', 'شیشه پاک کن',
+      'اسکاچ', 'دستمال کاغذی', 'دستمال توالت', 'شامپو', 'صابون', 'مایع دستشویی', 'خمیر دندان', 'مسواک', 'نرم کننده',
+    ],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['لبنیات', 'شیر', 'ماست', 'پنیر', 'دوغ', 'کره', 'خامه'],
+    terms: ['شیر', 'ماست', 'پنیر', 'دوغ', 'کره', 'خامه', 'کشک', 'لبنیات'],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['پروتئین', 'گوشت', 'مرغ', 'ماهی', 'سوسیس', 'کالباس', 'تن ماهی'],
+    terms: ['گوشت', 'مرغ', 'ماهی', 'میگو', 'تخم مرغ', 'سوسیس', 'کالباس', 'همبرگر', 'ناگت', 'تن ماهی', 'پروتئین'],
+  },
+  {
+    intent: 'weekly_grocery',
+    triggers: ['یک هفته', 'هفتگی', 'خانواده', 'خرید خونه', 'خرید منزل', 'اساسی', 'خواربار', 'مایحتاج'],
+    terms: [
+      'برنج', 'روغن', 'ماکارونی', 'رب', 'نان', 'تخم مرغ', 'شیر', 'ماست', 'پنیر', 'کره', 'چای', 'قند', 'شکر',
+      'مرغ', 'گوشت', 'تن ماهی', 'عدس', 'لوبیا', 'نخود', 'لپه', 'ادویه', 'نمک', 'دستمال', 'مایع ظرفشویی',
+    ],
+  },
+  {
+    intent: 'category_bundle',
+    triggers: ['میوه', 'سبزی', 'تره بار', 'صیفی'],
+    terms: ['میوه', 'سیب', 'موز', 'پرتقال', 'خیار', 'گوجه', 'پیاز', 'سیب زمینی', 'سبزی', 'لیمو', 'هویج'],
+  },
+];
+
 const AI_RECIPE_INGREDIENT_MAP: Array<{ triggers: string[]; ingredients: string[] }> = [
   {
     triggers: ['کیک', 'کاپ کیک', 'پنکیک', 'شیرینی', 'مافین', 'دسر', 'بیسکویت'],
@@ -5111,39 +5182,46 @@ const AI_RECIPE_INGREDIENT_MAP: Array<{ triggers: string[]; ingredients: string[
   },
 ];
 
+const AI_STOP_TOKENS = new Set([
+  'میخوام', 'میخواهم', 'برام', 'بچین', 'اضافه', 'کن', 'کنید', 'پیشنهاد', 'بده', 'بدید', 'سبد', 'خرید',
+  'دارم', 'هست', 'یه', 'یک', 'تا', 'برای', 'با', 'بودجه', 'تومان', 'تومن', 'هزار', 'میلیون', 'زیر',
+  'حداکثر', 'نفر', 'نفره', 'خانواده', 'مواد', 'اولیه', 'لازم', 'رو', 'را', 'از', 'در', 'به', 'این', 'آن',
+]);
+
 const AI_COOKING_INTENT_REGEX =
   /بپزم|پختن|پخت|درست کنم|مواد اولیه|مواد لازم|طرز تهیه|رسپی|دستور پخت|میخوام درست|می‌خوام درست|بدرستم/;
+
+export interface AiCatalogSearchPlan {
+  needsProducts: boolean;
+  intent: 'direct_items' | 'cooking_recipe' | 'guest_hosting' | 'weekly_grocery' | 'category_bundle' | 'chat';
+  excludeReadyMade: boolean;
+  selectedCategories: string[];
+  searchTerms: string[];
+  directReply?: string;
+}
 
 export function isAiCookingOrBakingIntent(query: string): boolean {
   return AI_COOKING_INTENT_REGEX.test(normalizeSearchText(query));
 }
 
-export function selectCompactCatalogForAi(
-  products: AppProduct[],
-  queryHint: string,
-  maxItems = 260
-): Array<{ id: number; name: string; cat: string; price: number }> {
-  const normQuery = normalizeSearchText(queryHint);
-  const rawTokens = normQuery
-    .split(/\s+/)
-    .filter((t) => t.length >= 2);
-
-  const ingredientBoosts = new Set<string>();
-  const cookingIntent = isAiCookingOrBakingIntent(normQuery);
-
-  for (const rule of AI_RECIPE_INGREDIENT_MAP) {
-    if (rule.triggers.some((trig) => normQuery.includes(normalizeSearchText(trig)))) {
-      for (const ing of rule.ingredients) {
-        ingredientBoosts.add(normalizeSearchText(ing));
-      }
-    }
+function getNormalizedProductCategories(p: AppProduct): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw?: string) => {
+    if (!raw) return;
+    const norm = normalizeSearchText(raw);
+    if (!norm || AI_GENERIC_CATEGORY_NAMES.has(norm) || seen.has(norm)) return;
+    seen.add(norm);
+    out.push(norm);
+  };
+  push(p.categoryName);
+  if (Array.isArray(p.categoryNames)) {
+    for (const c of p.categoryNames) push(c);
   }
-  if (cookingIntent && ingredientBoosts.size === 0) {
-    for (const base of ['آرد', 'شکر', 'تخم مرغ', 'روغن', 'کره', 'شیر', 'وانیل', 'بکینگ پودر', 'برنج', 'رب', 'ماکارونی', 'ادویه', 'نمک']) {
-      ingredientBoosts.add(normalizeSearchText(base));
-    }
-  }
+  return out;
+}
 
+function isLikelyReadyMadeProductForCooking(nameNorm: string): boolean {
   const readyMadeKeywords = [
     'کیک آماده',
     'کیک صبحانه',
@@ -5161,63 +5239,325 @@ export function selectCompactCatalogForAi(
   const cakeProductRegex = /(?:^|\s)(کیک|کاپ کیک|مافین|پنکیک)(?:\s|$)/;
   const bakingMixOrToolRegex = /پودر کیک|مخلوط کیک|قالب|اسانس|بکینگ|بیکینگ|خمیر/;
 
-  const matchesIngredient = (text: string, ing: string): boolean => {
-    if (!text.includes(ing)) return false;
-    // Prevent "شیر" from matching "شیرینی" / "شیرین"
-    if (ing === 'شیر' && /(?:^|\s)شیرین/.test(text) && !/(?:^|\s)شیر(?:\s|$)/.test(text)) {
-      return false;
-    }
+  if (bakingMixOrToolRegex.test(nameNorm)) return false;
+  if (readyMadeKeywords.some((rm) => nameNorm.includes(normalizeSearchText(rm)))) return true;
+  if (cakeProductRegex.test(nameNorm) && !nameNorm.includes('پودر') && !nameNorm.includes('پنیر')) {
     return true;
+  }
+  return false;
+}
+
+function aiTextMatchesTerm(text: string, term: string): boolean {
+  if (!text || !term || !text.includes(term)) return false;
+  // Prevent "شیر" from matching "شیرینی" / "شیرین"
+  if (term === 'شیر' && /(?:^|\s)شیرین/.test(text) && !/(?:^|\s)شیر(?:\s|$)/.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+export function summarizeCatalogCategoriesForAi(products: AppProduct[], maxCategories = 90): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const p of products) {
+    if (!p || !p.inStock || Number(p.price) <= 0) continue;
+    const rawCats = [p.categoryName, ...(Array.isArray(p.categoryNames) ? p.categoryNames : [])];
+    const seenForProduct = new Set<string>();
+    for (const raw of rawCats) {
+      const label = String(raw || '').trim();
+      const norm = normalizeSearchText(label);
+      if (!label || !norm || AI_GENERIC_CATEGORY_NAMES.has(norm) || seenForProduct.has(norm)) continue;
+      seenForProduct.add(norm);
+      const prev = counts.get(norm);
+      if (prev) prev.count += 1;
+      else counts.set(norm, { label, count: 1 });
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxCategories)
+    .map((entry) => `${entry.label} (${entry.count})`);
+}
+
+export function buildFallbackAiSearchPlan(query: string, products: AppProduct[] = []): AiCatalogSearchPlan {
+  const normQuery = normalizeSearchText(query);
+  const cookingIntent = isAiCookingOrBakingIntent(normQuery);
+  const termSet = new Set<string>();
+  let intent: AiCatalogSearchPlan['intent'] = cookingIntent ? 'cooking_recipe' : 'direct_items';
+
+  if (cookingIntent) {
+    for (const rule of AI_RECIPE_INGREDIENT_MAP) {
+      if (rule.triggers.some((trig) => normQuery.includes(normalizeSearchText(trig)))) {
+        for (const ing of rule.ingredients) termSet.add(normalizeSearchText(ing));
+      }
+    }
+    if (termSet.size === 0) {
+      for (const base of ['آرد', 'شکر', 'تخم مرغ', 'روغن', 'کره', 'شیر', 'وانیل', 'بکینگ پودر', 'برنج', 'رب', 'ماکارونی', 'ادویه', 'نمک']) {
+        termSet.add(normalizeSearchText(base));
+      }
+    }
+  }
+
+  // Broad shopping/category synonym expansion (drinks, snacks, hosting, cleaning, breakfast, weekly, etc.)
+  for (const group of AI_BROAD_INTENT_MAP) {
+    if (group.triggers.some((trig) => normQuery.includes(normalizeSearchText(trig)))) {
+      if (!cookingIntent && intent === 'direct_items') {
+        intent = group.intent;
+      }
+      for (const term of group.terms) termSet.add(normalizeSearchText(term));
+    }
+  }
+
+  // Also include non-cooking recipe matches when user asks e.g. "صبحانه" without "درست کنم"
+  if (!cookingIntent) {
+    for (const rule of AI_RECIPE_INGREDIENT_MAP) {
+      if (rule.triggers.some((trig) => normQuery.includes(normalizeSearchText(trig)))) {
+        for (const ing of rule.ingredients) termSet.add(normalizeSearchText(ing));
+      }
+    }
+  }
+
+  // Raw query tokens (excluding filler words)
+  for (const token of normQuery.split(/\s+/)) {
+    if (token.length >= 2 && !AI_STOP_TOKENS.has(token) && !/^\d+$/.test(token)) {
+      termSet.add(token);
+    }
+  }
+
+  // Match actual store categories against query tokens + expanded terms
+  const selectedCats: string[] = [];
+  const seenCats = new Set<string>();
+  const allTerms = Array.from(termSet).slice(0, 36);
+  if (products.length > 0 && allTerms.length > 0) {
+    for (const p of products) {
+      if (!p || !p.inStock || Number(p.price) <= 0) continue;
+      for (const rawCat of [p.categoryName, ...(Array.isArray(p.categoryNames) ? p.categoryNames : [])]) {
+        const label = String(rawCat || '').trim();
+        const catNorm = normalizeSearchText(label);
+        if (!label || !catNorm || AI_GENERIC_CATEGORY_NAMES.has(catNorm) || seenCats.has(catNorm)) continue;
+        if (allTerms.some((t) => aiTextMatchesTerm(catNorm, t))) {
+          seenCats.add(catNorm);
+          selectedCats.push(label);
+        }
+      }
+      if (selectedCats.length >= 20) break;
+    }
+  }
+
+  return {
+    needsProducts: true,
+    intent,
+    excludeReadyMade: cookingIntent,
+    selectedCategories: selectedCats,
+    searchTerms: allTerms,
+  };
+}
+
+export function normalizeAiCatalogSearchPlan(
+  raw: unknown,
+  query: string,
+  products: AppProduct[]
+): AiCatalogSearchPlan {
+  const fallback = buildFallbackAiSearchPlan(query, products);
+  if (!raw || typeof raw !== 'object') return fallback;
+  const obj = raw as Record<string, unknown>;
+  const cookingIntent = isAiCookingOrBakingIntent(query);
+
+  const needsProducts = typeof obj.needsProducts === 'boolean' ? obj.needsProducts : true;
+  const directReply = typeof obj.directReply === 'string' ? obj.directReply.trim().slice(0, 500) : '';
+  const validIntents = new Set<AiCatalogSearchPlan['intent']>([
+    'direct_items',
+    'cooking_recipe',
+    'guest_hosting',
+    'weekly_grocery',
+    'category_bundle',
+    'chat',
+  ]);
+  const intentRaw = String(obj.intent || '') as AiCatalogSearchPlan['intent'];
+  const intent = validIntents.has(intentRaw) ? intentRaw : fallback.intent;
+
+  const cleanList = (arr: unknown, limit: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const v of arr) {
+      const s = String(v || '').replace(/\s*\(\d+\)\s*$/, '').trim().slice(0, 40);
+      const n = normalizeSearchText(s);
+      if (!s || !n || n.length < 2 || AI_GENERIC_CATEGORY_NAMES.has(n) || seen.has(n)) continue;
+      seen.add(n);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
   };
 
-  const scored = products
-    .filter((p) => p && p.inStock && Number(p.price) > 0)
-    .map((p) => {
-      const nameNorm = normalizeSearchText(p.name);
-      const catNorm = normalizeSearchText(p.categoryName);
-      const hay = `${nameNorm} ${catNorm}`;
-      let score = 0;
+  const llmCats = cleanList(obj.selectedCategories, 18);
+  const llmTerms = cleanList(obj.searchTerms, 28);
 
-      const isReadyMade =
-        cookingIntent &&
-        ingredientBoosts.size > 0 &&
-        !bakingMixOrToolRegex.test(nameNorm) &&
-        (readyMadeKeywords.some((rm) => nameNorm.includes(normalizeSearchText(rm))) ||
-          (cakeProductRegex.test(nameNorm) && !nameNorm.includes('پودر') && !nameNorm.includes('پنیر')));
+  // Merge LLM terms/categories with fallback so recall never drops below baseline
+  const mergedCats: string[] = [];
+  const seenCats = new Set<string>();
+  for (const c of [...llmCats, ...fallback.selectedCategories]) {
+    const n = normalizeSearchText(c);
+    if (!n || seenCats.has(n)) continue;
+    seenCats.add(n);
+    mergedCats.push(c);
+    if (mergedCats.length >= 22) break;
+  }
 
-      if (isReadyMade) {
-        score -= 15;
-      } else {
-        for (const ing of ingredientBoosts) {
-          if (matchesIngredient(nameNorm, ing)) {
-            score += 10;
-          } else if (matchesIngredient(catNorm, ing)) {
-            score += 4;
-          }
-        }
+  const mergedTerms: string[] = [];
+  const seenTerms = new Set<string>();
+  for (const t of [...llmTerms, ...fallback.searchTerms]) {
+    const n = normalizeSearchText(t);
+    if (!n || seenTerms.has(n)) continue;
+    seenTerms.add(n);
+    mergedTerms.push(n);
+    if (mergedTerms.length >= 40) break;
+  }
+
+  return {
+    needsProducts,
+    intent,
+    excludeReadyMade: cookingIntent || Boolean(obj.excludeReadyMade) || intent === 'cooking_recipe',
+    selectedCategories: mergedCats,
+    searchTerms: mergedTerms,
+    directReply: directReply || undefined,
+  };
+}
+
+export function selectCatalogByAiSearchPlan(
+  products: AppProduct[],
+  plan: AiCatalogSearchPlan,
+  queryHint: string,
+  maxItems = 220
+): {
+  compact: Array<{ id: number; name: string; cat: string; price: number }>;
+  matchedGroups: string[];
+} {
+  const limit = Math.max(30, Math.min(350, maxItems));
+  const inStock = products.filter((p) => p && p.inStock && Number(p.price) > 0);
+  if (inStock.length === 0) return { compact: [], matchedGroups: [] };
+
+  const indexed = inStock.map((p) => {
+    const nameNorm = normalizeSearchText(p.name);
+    const subNorm = normalizeSearchText(p.subtitle);
+    const catNorms = getNormalizedProductCategories(p);
+    const catJoined = catNorms.join(' ');
+    const isReadyMade = plan.excludeReadyMade && isLikelyReadyMadeProductForCooking(nameNorm);
+    return { p, nameNorm, subNorm, catNorms, catJoined, isReadyMade };
+  });
+
+  // Step 1: Build per-category & per-term buckets so no single category (e.g. chips) drowns out another (e.g. drinks)
+  const buckets: Array<{ label: string; items: Array<{ p: AppProduct; score: number }> }> = [];
+  const matchedGroups: string[] = [];
+
+  for (const rawCat of plan.selectedCategories) {
+    const targetNorm = normalizeSearchText(rawCat);
+    if (!targetNorm || AI_GENERIC_CATEGORY_NAMES.has(targetNorm)) continue;
+    const matches: Array<{ p: AppProduct; score: number }> = [];
+    for (const row of indexed) {
+      if (row.isReadyMade) continue;
+      if (row.catNorms.some((c) => c === targetNorm || aiTextMatchesTerm(c, targetNorm))) {
+        const exact = row.catNorms.includes(targetNorm);
+        matches.push({ p: row.p, score: exact ? 12 : 8 });
       }
+    }
+    if (matches.length > 0) {
+      matches.sort((a, b) => b.score - a.score || (b.p.salesCount || 0) - (a.p.salesCount || 0));
+      buckets.push({ label: rawCat, items: matches });
+      matchedGroups.push(`${rawCat} (${matches.length})`);
+    }
+  }
 
-      for (const t of rawTokens) {
-        if (hay.includes(t)) {
-          // Avoid letting ready-made products drown out raw ingredients on cooking prompts
-          score += cookingIntent ? (isReadyMade ? 0 : 1) : 3;
-        }
+  for (const rawTerm of plan.searchTerms) {
+    const termNorm = normalizeSearchText(rawTerm);
+    if (!termNorm || termNorm.length < 2) continue;
+    const matches: Array<{ p: AppProduct; score: number }> = [];
+    for (const row of indexed) {
+      if (row.isReadyMade) continue;
+      if (aiTextMatchesTerm(row.nameNorm, termNorm)) {
+        const exactWord = new RegExp(`(?:^|\\s)${termNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`).test(row.nameNorm);
+        matches.push({ p: row.p, score: exactWord ? 14 : 10 });
+      } else if (aiTextMatchesTerm(row.catJoined, termNorm)) {
+        matches.push({ p: row.p, score: 6 });
+      } else if (row.subNorm && aiTextMatchesTerm(row.subNorm, termNorm)) {
+        matches.push({ p: row.p, score: 4 });
       }
+    }
+    if (matches.length > 0) {
+      matches.sort((a, b) => b.score - a.score || (b.p.salesCount || 0) - (a.p.salesCount || 0));
+      buckets.push({ label: rawTerm, items: matches });
+    }
+  }
 
-      return { p, score };
-    })
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return (b.p.salesCount || 0) - (a.p.salesCount || 0);
-    })
-    .slice(0, Math.max(30, Math.min(400, maxItems)));
+  // Step 2: Round-robin selection across buckets for balanced diversity
+  const selected: AppProduct[] = [];
+  const seenIds = new Set<number>();
+  let round = 0;
+  let addedInRound = true;
+  while (selected.length < limit && addedInRound && round < 40) {
+    addedInRound = false;
+    for (const bucket of buckets) {
+      if (selected.length >= limit) break;
+      const cand = bucket.items[round];
+      if (!cand) continue;
+      addedInRound = true;
+      if (seenIds.has(cand.p.id)) continue;
+      seenIds.add(cand.p.id);
+      selected.push(cand.p);
+    }
+    round += 1;
+  }
 
-  return scored.map(({ p }) => ({
-    id: p.id,
-    name: p.name.slice(0, 70),
-    cat: p.categoryName,
-    price: Math.round(p.price),
-  }));
+  // Step 3: Fill remaining budget with category-diverse bestsellers (skipping ready-made when cooking)
+  if (selected.length < limit) {
+    const queryNorm = normalizeSearchText(queryHint);
+    const fillRows = indexed
+      .filter((row) => !seenIds.has(row.p.id) && !row.isReadyMade)
+      .sort((a, b) => {
+        const aHit = queryNorm && a.nameNorm.includes(queryNorm) ? 1 : 0;
+        const bHit = queryNorm && b.nameNorm.includes(queryNorm) ? 1 : 0;
+        if (bHit !== aHit) return bHit - aHit;
+        return (b.p.salesCount || 0) - (a.p.salesCount || 0);
+      });
+
+    // One pass per category first for broad coverage (e.g. weekly grocery baskets)
+    const usedCatInFill = new Set<string>();
+    for (const row of fillRows) {
+      if (selected.length >= limit) break;
+      const primary = row.catNorms[0] || '';
+      if (primary && !usedCatInFill.has(primary)) {
+        usedCatInFill.add(primary);
+        seenIds.add(row.p.id);
+        selected.push(row.p);
+      }
+    }
+    for (const row of fillRows) {
+      if (selected.length >= limit) break;
+      if (!seenIds.has(row.p.id)) {
+        seenIds.add(row.p.id);
+        selected.push(row.p);
+      }
+    }
+  }
+
+  return {
+    compact: selected.map((p) => ({
+      id: p.id,
+      name: p.name.slice(0, 75),
+      cat: p.categoryName,
+      price: Math.round(p.price),
+    })),
+    matchedGroups: matchedGroups.slice(0, 20),
+  };
+}
+
+export function selectCompactCatalogForAi(
+  products: AppProduct[],
+  queryHint: string,
+  maxItems = 220
+): Array<{ id: number; name: string; cat: string; price: number }> {
+  const plan = buildFallbackAiSearchPlan(queryHint, products);
+  return selectCatalogByAiSearchPlan(products, plan, queryHint, maxItems).compact;
 }
 
 export function findCheaperInStockAlternative(

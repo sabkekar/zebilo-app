@@ -33,11 +33,13 @@ import {
   normalizePromoBundles,
   safeDecodeSlug,
   sanitizeSafeUpdateUrl,
+  buildFallbackAiSearchPlan,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
-  isAiCookingOrBakingIntent,
+  normalizeAiCatalogSearchPlan,
   normalizeOpenAiCompatibleBaseUrl,
-  selectCompactCatalogForAi,
+  selectCatalogByAiSearchPlan,
+  summarizeCatalogCategoriesForAi,
   toPersianDigits,
   validateProductReviewInput,
   validateReferralPhone,
@@ -725,7 +727,15 @@ async function fetchRemoteConfigFromWp(): Promise<ZabiloRemoteConfig> {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  const aiCatalogJsonParser = express.json({ limit: '4mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/ai/assistant') {
+      aiCatalogJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -3638,17 +3648,20 @@ async function startServer() {
         ? Math.round(explicitBudget)
         : extractBudgetTomanFromText(message);
 
-    // Build verified product list strictly from client-supplied real catalog snapshot (re-checked for price/stock)
+    // Build verified product list from full client-supplied real catalog snapshot (re-checked for price/stock)
     const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
     const safeProducts: AppProduct[] = [];
-    for (const entry of rawCatalog.slice(0, 500)) {
+    for (const entry of rawCatalog.slice(0, 3000)) {
       if (!entry || typeof entry !== 'object') continue;
       const p = entry as Partial<AppProduct>;
       const id = Number(p.id || 0);
       const price = Math.round(Number(p.price || 0));
-      if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(price) || price <= 0 || !p.inStock) {
+      if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(price) || price <= 0 || p.inStock === false) {
         continue;
       }
+      const categoryNames = Array.isArray(p.categoryNames)
+        ? p.categoryNames.map((c) => String(c || '').trim().slice(0, 60)).filter(Boolean).slice(0, 10)
+        : undefined;
       safeProducts.push({
         id,
         wpProductId: typeof p.wpProductId === 'number' ? p.wpProductId : undefined,
@@ -3656,6 +3669,7 @@ async function startServer() {
         subtitle: String(p.subtitle || '').slice(0, 120),
         categoryId: String(p.categoryId || ''),
         categoryName: String(p.categoryName || ''),
+        categoryNames,
         price,
         originalPrice: typeof p.originalPrice === 'number' ? p.originalPrice : price,
         discountPercent: typeof p.discountPercent === 'number' ? p.discountPercent : 0,
@@ -3689,133 +3703,196 @@ async function startServer() {
       return;
     }
 
-    const cookingIntent = isAiCookingOrBakingIntent(message);
-    const compactCatalog = selectCompactCatalogForAi(safeProducts, message, 260);
-    const systemPrompt = [
-      'تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.',
-      'قوانین بسیار مهم:',
-      '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
-      '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
-      '3. **بسیار مهم برای آشپزی و شیرینی‌پزی**: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.',
-      '4. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
-      '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
-      '5. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
-      cookingIntent
-        ? 'توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!'
-        : '',
-      'کاتالوگ کالاهای موجود (id, name, cat, price به تومان):',
-      JSON.stringify(compactCatalog),
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-      { role: 'system', content: systemPrompt },
-    ];
-
-    if (Array.isArray(body.history)) {
-      for (const h of body.history.slice(-6)) {
-        if (!h || typeof h !== 'object') continue;
-        const rec = h as { role?: unknown; content?: unknown };
-        const content = String(rec.content || '').trim().slice(0, 400);
-        if (!content) continue;
-        messages.push({
-          role: rec.role === 'assistant' ? 'assistant' : 'user',
-          content,
-        });
-      }
-    }
-
-    const userPrompt =
-      budgetToman > 0
-        ? `${message}\n(بودجه تشخیص داده‌شده: ${budgetToman.toLocaleString('en-US')} تومان)`
-        : message;
-    messages.push({ role: 'user', content: userPrompt });
-
     const baseUrl = normalizeOpenAiCompatibleBaseUrl(rawBaseUrl);
     const endpoint = `${baseUrl}/chat/completions`;
 
-    const callUpstream = async (useJsonMode: boolean) => {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 45_000);
-      try {
-        const payload: Record<string, unknown> = {
-          model,
-          messages,
-          temperature: 0.35,
-          max_tokens: 1400,
-        };
-        if (useJsonMode) {
-          payload.response_format = { type: 'json_object' };
+    const callUpstreamChat = async (
+      chatMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+      opts: { temperature: number; maxTokens: number; timeoutMs: number; useJsonMode?: boolean }
+    ): Promise<{ ok: true; content: string; model: string } | { ok: false; status: number; message: string }> => {
+      const execute = async (useJsonMode: boolean) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
+        try {
+          const payload: Record<string, unknown> = {
+            model,
+            messages: chatMessages,
+            temperature: opts.temperature,
+            max_tokens: opts.maxTokens,
+          };
+          if (useJsonMode) {
+            payload.response_format = { type: 'json_object' };
+          }
+          return await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
         }
-        return await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timeout);
-      }
-    };
+      };
 
-    try {
-      let upstream = await callUpstream(true);
+      const wantJson = opts.useJsonMode !== false;
+      let upstream = await execute(wantJson);
       let rawText = await upstream.text();
-
-      if (
-        (upstream.status === 400 || upstream.status === 422) &&
-        /response_format/i.test(rawText)
-      ) {
-        upstream = await callUpstream(false);
+      if (wantJson && (upstream.status === 400 || upstream.status === 422) && /response_format/i.test(rawText)) {
+        upstream = await execute(false);
         rawText = await upstream.text();
       }
-
       if (!upstream.ok) {
         if (upstream.status === 401 || upstream.status === 403) {
-          res.status(502).json({
-            ok: false,
-            message: 'کلید API یا دسترسی مدل در سرویس هوش مصنوعی نامعتبر است.',
-          });
-          return;
+          return { ok: false, status: 502, message: 'کلید API یا دسترسی مدل در سرویس هوش مصنوعی نامعتبر است.' };
         }
         if (upstream.status === 429) {
-          res.status(429).json({
-            ok: false,
-            message: 'سرویس هوش مصنوعی موقتاً شلوغ است. لطفاً چند لحظه بعد تلاش کنید.',
-          });
-          return;
+          return { ok: false, status: 429, message: 'سرویس هوش مصنوعی موقتاً شلوغ است. لطفاً چند لحظه بعد تلاش کنید.' };
         }
-        res.status(502).json({
+        return {
           ok: false,
+          status: 502,
           message: `پاسخ معتبری از سرویس هوش مصنوعی دریافت نشد (کد ${upstream.status}).`,
-        });
-        return;
+        };
       }
-
       const data = JSON.parse(rawText) as {
         choices?: Array<{ message?: { content?: string } }>;
         model?: string;
       };
       const content = String(data?.choices?.[0]?.message?.content || '').trim();
       if (!content) {
-        res.status(502).json({ ok: false, message: 'پاسخ هوش مصنوعی خالی بود.' });
+        return { ok: false, status: 502, message: 'پاسخ هوش مصنوعی خالی بود.' };
+      }
+      return { ok: true, content, model: data?.model || model };
+    };
+
+    const historyMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+    if (Array.isArray(body.history)) {
+      for (const h of body.history.slice(-6)) {
+        if (!h || typeof h !== 'object') continue;
+        const rec = h as { role?: unknown; content?: unknown };
+        const content = String(rec.content || '').trim().slice(0, 400);
+        if (!content) continue;
+        historyMessages.push({
+          role: rec.role === 'assistant' ? 'assistant' : 'user',
+          content,
+        });
+      }
+    }
+
+    try {
+      // Step 1: AI Search Planner — sees ALL real store categories and expands user intent into precise categories & product terms
+      const categoriesSummary = summarizeCatalogCategoriesForAi(safeProducts, 90);
+      let searchPlan = buildFallbackAiSearchPlan(message, safeProducts);
+      try {
+        const plannerMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+          {
+            role: 'system',
+            content: [
+              'تو برنامه‌ریز جستجوی فروشگاه زبیلو هستی. وظیفه تو این است که بر اساس درخواست مشتری و فهرست دسته‌بندی‌های واقعی فروشگاه، بهترین دسته‌ها و کلمات جستجو را برگردانی تا کل کاتالوگ فروشگاه جستجو شود.',
+              'فقط یک JSON معتبر برگردان:',
+              '{"needsProducts":true,"intent":"direct_items|cooking_recipe|guest_hosting|weekly_grocery|category_bundle|chat","excludeReadyMade":false,"selectedCategories":["نام دقیق دسته از فهرست"],"searchTerms":["نام کالاها و برندهای رایج فارسی"],"directReply":""}',
+              'قوانین:',
+              '1. اگر مشتری سلام/احوالپرسی یا سوال عمومی کرد که نیاز به سبد ندارد: needsProducts را false بگذار و پاسخ کوتاه فارسی را در directReply بنویس.',
+              '2. در selectedCategories فقط از نام دسته‌های واقعی فهرست زیر انتخاب کن (بدون عدد داخل پرانتز).',
+              '3. در searchTerms ۱۵ تا ۲۵ کلمه یا عبارت دقیق فارسی مربوط به محصولات واقعی داخل فروشگاه بنویس (مثلاً برای نوشیدنی: نوشابه، کوکاکولا، پپسی، دلستر، آبمیوه، دوغ، آب معدنی، شربت، چای، قهوه؛ برای تنقلات: چیپس، پفک، تخمه، آجیل، پفیلا، ویفر، بیسکویت، شکلات؛ برای کیک/غذا: فقط مواد اولیه خام!).',
+              '4. اگر مشتری می‌خواهد چیزی را «بپزد»، «درست کند» یا «مواد اولیه» آن را می‌خواهد، intent را cooking_recipe و excludeReadyMade را true بگذار.',
+              'فهرست دسته‌بندی‌های واقعی فروشگاه (نام و تعداد کالای موجود):',
+              categoriesSummary.join('، ') || 'بدون دسته‌بندی',
+            ].join('\n'),
+          },
+          ...historyMessages.slice(-4),
+          { role: 'user', content: message },
+        ];
+        const planRes = await callUpstreamChat(plannerMessages, {
+          temperature: 0.1,
+          maxTokens: 450,
+          timeoutMs: 18_000,
+          useJsonMode: true,
+        });
+        if (planRes.ok) {
+          const parsedSearch = extractJsonObjectFromAiText(planRes.content);
+          if (parsedSearch) {
+            searchPlan = normalizeAiCatalogSearchPlan(parsedSearch, message, safeProducts);
+          }
+        }
+      } catch {
+        // Fallback plan is already built deterministically
+      }
+
+      if (!searchPlan.needsProducts && searchPlan.directReply) {
+        res.json({
+          ok: true,
+          reply: searchPlan.directReply,
+          budgetToman,
+          totalPrice: 0,
+          overBudget: false,
+          items: [],
+          model,
+        });
         return;
       }
 
-      const parsedPlan = extractJsonObjectFromAiText(content) || {
-        reply: content.slice(0, 500),
+      // Step 2: Deterministic full-catalog multi-bucket round-robin retrieval (searches 100% of in-stock items)
+      const retrieval = selectCatalogByAiSearchPlan(safeProducts, searchPlan, message, 220);
+
+      // Step 3: AI Cart Builder strictly grounded in the balanced high-relevance subset
+      const systemPrompt = [
+        'تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.',
+        'قوانین بسیار مهم:',
+        '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
+        '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
+        '3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.',
+        '4. **بسیار مهم برای آشپزی و شیرینی‌پزی**: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.',
+        '5. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
+        '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
+        '6. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
+        searchPlan.excludeReadyMade
+          ? 'توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!'
+          : '',
+        retrieval.matchedGroups.length > 0
+          ? `دسته‌های مرتبط یافت‌شده در کاتالوگ: ${retrieval.matchedGroups.join('، ')}`
+          : '',
+        `کاتالوگ کالاهای موجود و مرتبط (جستجو‌شده از میان ${safeProducts.length} کالای موجود فروشگاه؛ id, name, cat, price به تومان):`,
+        JSON.stringify(retrieval.compact),
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const userPrompt =
+        budgetToman > 0
+          ? `${message}\n(بودجه تشخیص داده‌شده: ${budgetToman.toLocaleString('en-US')} تومان)`
+          : message;
+
+      const builderRes = await callUpstreamChat(
+        [
+          { role: 'system', content: systemPrompt },
+          ...historyMessages,
+          { role: 'user', content: userPrompt },
+        ],
+        { temperature: 0.35, maxTokens: 1400, timeoutMs: 45_000, useJsonMode: true }
+      );
+
+      if (!builderRes.ok) {
+        res.status(builderRes.status).json({
+          ok: false,
+          message: builderRes.message,
+        });
+        return;
+      }
+
+      const parsedPlan = extractJsonObjectFromAiText(builderRes.content) || {
+        reply: builderRes.content.slice(0, 500),
         items: [],
       };
       const verified = verifyAndBuildAiSuggestedCart(parsedPlan, safeProducts, budgetToman);
       res.json({
         ok: true,
         ...verified,
-        model: data?.model || model,
+        model: builderRes.model,
       });
     } catch {
       res.status(502).json({

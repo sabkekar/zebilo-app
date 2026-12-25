@@ -124,7 +124,7 @@ function zabilo_extract_json_object_from_text($text) {
   return null;
 }
 
-function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_json_mode = true) {
+function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_json_mode = true, array $opts = array()) {
   $s = is_array($cfg) ? $cfg : zabilo_get_ai_settings();
   $api_key = trim((string) ($s['api_key'] ?? ''));
   $base_url = zabilo_normalize_ai_base_url((string) ($s['base_url'] ?? ''));
@@ -134,19 +134,23 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
     return new WP_Error('ai_not_configured', 'کلید API دستیار هوشمند تنظیم نشده است.', array('status' => 503));
   }
 
+  $temperature = isset($opts['temperature']) ? (float) $opts['temperature'] : 0.35;
+  $max_tokens = isset($opts['max_tokens']) ? max(100, (int) $opts['max_tokens']) : 1400;
+  $timeout = isset($opts['timeout']) ? max(5, (int) $opts['timeout']) : 45;
+
   $endpoint = $base_url . '/chat/completions';
   $body = array(
     'model'       => $model,
     'messages'    => array_values($messages),
-    'temperature' => 0.35,
-    'max_tokens'  => 1400,
+    'temperature' => $temperature,
+    'max_tokens'  => $max_tokens,
   );
   if ($use_json_mode) {
     $body['response_format'] = array('type' => 'json_object');
   }
 
   $response = wp_remote_post($endpoint, array(
-    'timeout' => 45,
+    'timeout' => $timeout,
     'headers' => array(
       'Authorization' => 'Bearer ' . $api_key,
       'Content-Type'  => 'application/json',
@@ -164,7 +168,7 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
 
   // Some gateway models reject response_format=json_object — retry once without it
   if ($use_json_mode && ($status_code === 400 || $status_code === 422) && stripos($raw_body, 'response_format') !== false) {
-    return zabilo_call_openai_compatible_chat($messages, $s, false);
+    return zabilo_call_openai_compatible_chat($messages, $s, false, $opts);
   }
 
   if ($status_code < 200 || $status_code >= 300) {
@@ -194,173 +198,515 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
   );
 }
 
-function zabilo_is_ai_cooking_intent($query) {
-  return (bool) preg_match('/بپزم|پختن|پخت|درست کنم|مواد اولیه|مواد لازم|طرز تهیه|رسپی|دستور پخت|میخوام درست|می‌خوام درست/u', (string) $query);
+function zabilo_ai_normalize_text($raw) {
+  $s = (string) $raw;
+  $s = str_replace(
+    array('ي', 'ك', 'ة', 'أ', 'إ', 'آ', 'ؤ', 'ئ', '‌', 'ـ'),
+    array('ی', 'ک', 'ه', 'ا', 'ا', 'ا', 'و', 'ی', ' ', ''),
+    $s
+  );
+  $s = preg_replace('/[\x{064B}-\x{065F}\x{0670}]/u', '', $s);
+  $s = str_replace(
+    array('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹', '٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'),
+    array('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'),
+    $s
+  );
+  $s = mb_strtolower($s);
+  $s = preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $s);
+  $s = preg_replace('/\s+/u', ' ', trim($s));
+  return $s;
 }
 
-function zabilo_build_compact_catalog_for_ai($query_hint = '', $max_items = 260) {
-  if (!function_exists('wc_get_products')) {
-    return array('compact' => array(), 'by_id' => array(), 'all' => array());
+function zabilo_ai_generic_category_set() {
+  return array(
+    'همه محصولات'   => true,
+    'همه کالاها'    => true,
+    'all products'  => true,
+    'all-products'  => true,
+    'uncategorized' => true,
+    'دسته بندی نشده' => true,
+  );
+}
+
+function zabilo_is_ai_cooking_intent($query) {
+  return (bool) preg_match('/بپزم|پختن|پخت|درست کنم|مواد اولیه|مواد لازم|طرز تهیه|رسپی|دستور پخت|میخوام درست|بدرستم/u', zabilo_ai_normalize_text($query));
+}
+
+function zabilo_ai_is_ready_made_for_cooking($name_norm) {
+  $ready_made = array('کیک اماده', 'کیک صبحانه', 'تی تاب', 'کلوچه', 'ویفر', 'بیسکویت', 'اسنک', 'چیپس', 'پفک', 'پیتزا اماده', 'لازانیا اماده', 'بستنی');
+  if (preg_match('/پودر کیک|مخلوط کیک|قالب|اسانس|بکینگ|بیکینگ|خمیر/u', $name_norm)) {
+    return false;
   }
+  foreach ($ready_made as $rm) {
+    if (mb_strpos($name_norm, $rm) !== false) {
+      return true;
+    }
+  }
+  if (preg_match('/(?:^|\s)(کیک|کاپ کیک|مافین|پنکیک)(?:\s|$)/u', $name_norm) && mb_strpos($name_norm, 'پودر') === false && mb_strpos($name_norm, 'پنیر') === false) {
+    return true;
+  }
+  return false;
+}
 
-  $wc_products = wc_get_products(array(
-    'status'       => 'publish',
-    'stock_status' => 'instock',
-    'limit'        => 500,
-    'orderby'      => 'popularity',
-    'order'        => 'DESC',
-  ));
+function zabilo_ai_text_matches_term($text, $term) {
+  if ($text === '' || $term === '' || mb_strpos($text, $term) === false) {
+    return false;
+  }
+  if ($term === 'شیر' && preg_match('/(?:^|\s)شیرین/u', $text) && !preg_match('/(?:^|\s)شیر(?:\s|$)/u', $text)) {
+    return false;
+  }
+  return true;
+}
 
-  $weight_unit = get_option('woocommerce_weight_unit', 'kg');
+function zabilo_ai_extract_product_cat_labels(array $prod) {
+  $labels = array();
+  if (!empty($prod['categoryName'])) {
+    $labels[] = (string) $prod['categoryName'];
+  }
+  if (!empty($prod['categories']) && is_array($prod['categories'])) {
+    foreach ($prod['categories'] as $c) {
+      if (is_array($c) && !empty($c['name'])) {
+        $labels[] = (string) $c['name'];
+      }
+    }
+  }
+  if (!empty($prod['categoryNames']) && is_array($prod['categoryNames'])) {
+    foreach ($prod['categoryNames'] as $cn) {
+      $labels[] = (string) $cn;
+    }
+  }
+  return $labels;
+}
+
+function zabilo_ai_load_full_instock_catalog() {
   $all = array();
   $by_id = array();
-  $norm_hint = mb_strtolower((string) $query_hint);
-  $query_tokens = array_filter(preg_split('/[\s،,.\-!?؟]+/u', $norm_hint), function ($t) {
-    return mb_strlen($t) >= 2;
-  });
+  $weight_unit = get_option('woocommerce_weight_unit', 'kg');
 
-  $cooking_intent = zabilo_is_ai_cooking_intent($norm_hint);
+  // 1. Fast path: reuse NVMe static catalog snapshot if fresh (<= 30 min) — ~5ms instead of 2000 SQL queries
+  if (function_exists('zabilo_get_static_catalog_paths')) {
+    $paths = zabilo_get_static_catalog_paths();
+    if (is_array($paths) && !empty($paths['file']) && is_readable($paths['file'])) {
+      $mtime = @filemtime($paths['file']);
+      if ($mtime && (time() - $mtime) <= 1800) {
+        $raw_json = @file_get_contents($paths['file']);
+        if (is_string($raw_json) && strlen($raw_json) > 64) {
+          $snap = json_decode($raw_json, true);
+          if (is_array($snap) && !empty($snap['products']) && is_array($snap['products'])) {
+            foreach ($snap['products'] as $sp) {
+              if (!is_array($sp) || empty($sp['id'])) continue;
+              $in_stock = !isset($sp['inStock']) || !empty($sp['inStock']);
+              if (isset($sp['stock_status']) && $sp['stock_status'] !== 'instock') {
+                $in_stock = false;
+              }
+              $price = (int) round((float) ($sp['price'] ?? 0));
+              if (!$in_stock || $price <= 0) continue;
+              $pid = (int) $sp['id'];
+              $sp['inStock'] = true;
+              $all[] = $sp;
+              $by_id[$pid] = $sp;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: load directly from WooCommerce (limit 2000 instead of 500!)
+  if (empty($all) && function_exists('wc_get_products')) {
+    $wc_products = wc_get_products(array(
+      'status'       => 'publish',
+      'stock_status' => 'instock',
+      'limit'        => 2000,
+      'orderby'      => 'popularity',
+      'order'        => 'DESC',
+    ));
+    foreach ((array) $wc_products as $p) {
+      if (!$p || !is_object($p) || !$p->is_in_stock()) continue;
+      $price = (int) round((float) $p->get_price());
+      if ($price <= 0) continue;
+      $serialized = zabilo_serialize_wc_product($p, true, $weight_unit);
+      if (!is_array($serialized) || empty($serialized['id'])) continue;
+      $pid = (int) $serialized['id'];
+      $all[] = $serialized;
+      $by_id[$pid] = $serialized;
+    }
+  }
+
+  return array('all' => $all, 'by_id' => $by_id);
+}
+
+function zabilo_ai_summarize_categories(array $all_products, $max_categories = 90) {
+  $generic = zabilo_ai_generic_category_set();
+  $counts = array();
+  foreach ($all_products as $prod) {
+    $seen_for_prod = array();
+    foreach (zabilo_ai_extract_product_cat_labels($prod) as $label) {
+      $label = trim($label);
+      $norm = zabilo_ai_normalize_text($label);
+      if ($label === '' || $norm === '' || isset($generic[$norm]) || isset($seen_for_prod[$norm])) {
+        continue;
+      }
+      $seen_for_prod[$norm] = true;
+      if (!isset($counts[$norm])) {
+        $counts[$norm] = array('label' => $label, 'count' => 1);
+      } else {
+        $counts[$norm]['count'] += 1;
+      }
+    }
+  }
+  usort($counts, function ($a, $b) {
+    return $b['count'] - $a['count'];
+  });
+  $out = array();
+  foreach (array_slice($counts, 0, max(10, (int) $max_categories)) as $row) {
+    $out[] = $row['label'] . ' (' . $row['count'] . ')';
+  }
+  return $out;
+}
+
+function zabilo_ai_fallback_search_plan($query, array $all_products = array()) {
+  $norm_query = zabilo_ai_normalize_text($query);
+  $cooking_intent = zabilo_is_ai_cooking_intent($norm_query);
+  $intent = $cooking_intent ? 'cooking_recipe' : 'direct_items';
+  $terms_map = array();
+  $add_term = function ($t) use (&$terms_map) {
+    $n = zabilo_ai_normalize_text($t);
+    if ($n !== '' && mb_strlen($n) >= 2) {
+      $terms_map[$n] = true;
+    }
+  };
+
   $recipe_rules = array(
-    array(
-      'triggers'    => array('کیک', 'کاپ کیک', 'پنکیک', 'شیرینی', 'مافین', 'دسر', 'بیسکویت'),
-      'ingredients' => array('آرد', 'ارد', 'شکر', 'تخم مرغ', 'روغن', 'کره', 'شیر', 'وانیل', 'بکینگ پودر', 'بیکینگ پودر', 'کاکائو', 'خامه', 'نشاسته', 'ماست'),
-    ),
-    array(
-      'triggers'    => array('پیتزا', 'لازانیا'),
-      'ingredients' => array('آرد', 'خمیر', 'پنیر', 'پیتزا', 'سس', 'گوجه', 'قارچ', 'سوسیس', 'کالباس', 'ذرت', 'روغن', 'مخمر'),
-    ),
-    array(
-      'triggers'    => array('ماکارونی', 'پاستا', 'اسپاگتی', 'رشته'),
-      'ingredients' => array('ماکارونی', 'پاستا', 'اسپاگتی', 'رب', 'گوجه', 'پنیر', 'خامه', 'روغن', 'قارچ', 'گوشت', 'مرغ', 'سیر'),
-    ),
-    array(
-      'triggers'    => array('آش', 'سوپ', 'حلیم', 'عدسی'),
-      'ingredients' => array('عدس', 'نخود', 'لوبیا', 'رشته', 'جو', 'کشک', 'پیاز', 'رب', 'ادویه', 'مرغ', 'روغن'),
-    ),
-    array(
-      'triggers'    => array('پلو', 'چلو', 'برنج', 'خورشت', 'خورش', 'قورمه', 'قیمه', 'فسنجان', 'کباب', 'جوجه'),
-      'ingredients' => array('برنج', 'روغن', 'لپه', 'لوبیا', 'رب', 'زعفران', 'آبلیمو', 'ادویه', 'سماق', 'ماست', 'گوشت', 'مرغ'),
-    ),
-    array(
-      'triggers'    => array('کوکو', 'کتلت', 'املت', 'صبحانه', 'نیمرو'),
-      'ingredients' => array('تخم مرغ', 'روغن', 'نان', 'پنیر', 'کره', 'مربا', 'عسل', 'شیر', 'چای', 'ارده', 'شیره'),
-    ),
-    array(
-      'triggers'    => array('سالاد', 'ساندویچ'),
-      'ingredients' => array('سس', 'مایونز', 'روغن زیتون', 'سرکه', 'آبلیمو', 'خیارشور', 'ذرت', 'نخودفرنگی', 'تن', 'ماست', 'گردو', 'نان'),
-    ),
+    array('triggers' => array('کیک', 'کاپ کیک', 'پنکیک', 'شیرینی', 'مافین', 'دسر', 'بیسکویت'), 'ingredients' => array('ارد', 'شکر', 'تخم مرغ', 'روغن', 'کره', 'شیر', 'وانیل', 'بکینگ پودر', 'بیکینگ پودر', 'کاکائو', 'خامه', 'نشاسته', 'ماست')),
+    array('triggers' => array('پیتزا', 'لازانیا'), 'ingredients' => array('ارد', 'خمیر', 'پنیر', 'پیتزا', 'سس', 'گوجه', 'قارچ', 'سوسیس', 'کالباس', 'ذرت', 'روغن', 'مخمر')),
+    array('triggers' => array('ماکارونی', 'پاستا', 'اسپاگتی', 'رشته'), 'ingredients' => array('ماکارونی', 'پاستا', 'اسپاگتی', 'رب', 'گوجه', 'پنیر', 'خامه', 'روغن', 'قارچ', 'گوشت', 'مرغ', 'سیر')),
+    array('triggers' => array('اش', 'سوپ', 'حلیم', 'عدسی'), 'ingredients' => array('عدس', 'نخود', 'لوبیا', 'رشته', 'جو', 'کشک', 'پیاز', 'رب', 'ادویه', 'مرغ', 'روغن')),
+    array('triggers' => array('پلو', 'چلو', 'برنج', 'خورشت', 'خورش', 'قورمه', 'قیمه', 'فسنجان', 'کباب', 'جوجه'), 'ingredients' => array('برنج', 'روغن', 'لپه', 'لوبیا', 'رب', 'زعفران', 'ابلیمو', 'ادویه', 'سماق', 'ماست', 'گوشت', 'مرغ')),
+    array('triggers' => array('کوکو', 'کتلت', 'املت', 'صبحانه', 'نیمرو'), 'ingredients' => array('تخم مرغ', 'روغن', 'نان', 'پنیر', 'کره', 'مربا', 'عسل', 'شیر', 'چای', 'ارده', 'شیره')),
+    array('triggers' => array('سالاد', 'ساندویچ'), 'ingredients' => array('سس', 'مایونز', 'روغن زیتون', 'سرکه', 'ابلیمو', 'خیارشور', 'ذرت', 'نخودفرنگی', 'تن', 'ماست', 'گردو', 'نان')),
   );
 
-  $ingredient_boosts = array();
-  foreach ($recipe_rules as $rule) {
-    foreach ($rule['triggers'] as $trig) {
-      if (mb_strpos($norm_hint, mb_strtolower($trig)) !== false) {
-        foreach ($rule['ingredients'] as $ing) {
-          $ingredient_boosts[mb_strtolower($ing)] = true;
+  $broad_groups = array(
+    array('intent' => 'guest_hosting', 'triggers' => array('مهمان', 'مهمون', 'مهمانی', 'مهمونی', 'دورهمی', 'تولد', 'پذیرایی', 'پیک نیک'), 'terms' => array('نوشابه', 'کوکاکولا', 'پپسی', 'دلستر', 'ابمیوه', 'دوغ', 'ماءالشعیر', 'شربت', 'چای', 'قهوه', 'نسکافه', 'چیپس', 'پفک', 'پاپ کورن', 'پفیلا', 'تخمه', 'اجیل', 'پسته', 'بادام', 'شکلات', 'بیسکویت', 'ویفر', 'کلوچه', 'کیک', 'اسنک', 'پاستیل')),
+    array('intent' => 'category_bundle', 'triggers' => array('نوشیدنی', 'نوشیدنیا', 'نوشابه', 'ابمیوه', 'دلستر', 'ماءالشعیر', 'دوغ', 'شربت', 'چای', 'قهوه', 'انرژی زا'), 'terms' => array('نوشیدنی', 'نوشابه', 'کوکاکولا', 'پپسی', 'فانتا', 'اسپرایت', 'دلستر', 'ماءالشعیر', 'ابمیوه', 'نکتار', 'سن ایچ', 'دوغ', 'اب معدنی', 'اب اشامیدنی', 'ایس تی', 'شربت', 'انرژی زا', 'هایپ', 'ردبول', 'چای', 'قهوه', 'نسکافه', 'هات چاکلت', 'شیر کاکائو')),
+    array('intent' => 'category_bundle', 'triggers' => array('تنقلات', 'خوراکی', 'میان وعده', 'هله هوله', 'چیپس', 'پفک', 'اجیل', 'تخمه'), 'terms' => array('تنقلات', 'چیپس', 'پفک', 'اسنک', 'پاپ کورن', 'پفیلا', 'تخمه', 'اجیل', 'پسته', 'بادام', 'فندق', 'گردو', 'مغز', 'خشکبار', 'بیسکویت', 'ویفر', 'کلوچه', 'کیک', 'شکلات', 'پاستیل', 'ابنبات', 'ادامس', 'لواشک', 'الوچه', 'چوب شور')),
+    array('intent' => 'category_bundle', 'triggers' => array('شوینده', 'بهداشتی', 'تمیز', 'نظافت', 'صابون', 'شامپو'), 'terms' => array('شوینده', 'مایع ظرفشویی', 'مایع لباسشویی', 'پودر لباسشویی', 'جرم گیر', 'سفید کننده', 'وایتکس', 'شیشه پاک کن', 'اسکاچ', 'دستمال کاغذی', 'دستمال توالت', 'شامپو', 'صابون', 'مایع دستشویی', 'خمیر دندان', 'مسواک', 'نرم کننده')),
+    array('intent' => 'category_bundle', 'triggers' => array('لبنیات', 'شیر', 'ماست', 'پنیر', 'دوغ', 'کره', 'خامه'), 'terms' => array('شیر', 'ماست', 'پنیر', 'دوغ', 'کره', 'خامه', 'کشک', 'لبنیات')),
+    array('intent' => 'category_bundle', 'triggers' => array('پروتئین', 'گوشت', 'مرغ', 'ماهی', 'سوسیس', 'کالباس', 'تن ماهی'), 'terms' => array('گوشت', 'مرغ', 'ماهی', 'میگو', 'تخم مرغ', 'سوسیس', 'کالباس', 'همبرگر', 'ناگت', 'تن ماهی', 'پروتئین')),
+    array('intent' => 'weekly_grocery', 'triggers' => array('یک هفته', 'هفتگی', 'خانواده', 'خرید خونه', 'خرید منزل', 'اساسی', 'خواربار', 'مایحتاج'), 'terms' => array('برنج', 'روغن', 'ماکارونی', 'رب', 'نان', 'تخم مرغ', 'شیر', 'ماست', 'پنیر', 'کره', 'چای', 'قند', 'شکر', 'مرغ', 'گوشت', 'تن ماهی', 'عدس', 'لوبیا', 'نخود', 'لپه', 'ادویه', 'نمک', 'دستمال', 'مایع ظرفشویی')),
+    array('intent' => 'category_bundle', 'triggers' => array('میوه', 'سبزی', 'تره بار', 'صیفی'), 'terms' => array('میوه', 'سیب', 'موز', 'پرتقال', 'خیار', 'گوجه', 'پیاز', 'سیب زمینی', 'سبزی', 'لیمو', 'هویج')),
+  );
+
+  if ($cooking_intent) {
+    foreach ($recipe_rules as $rule) {
+      foreach ($rule['triggers'] as $trig) {
+        if (mb_strpos($norm_query, zabilo_ai_normalize_text($trig)) !== false) {
+          foreach ($rule['ingredients'] as $ing) $add_term($ing);
+          break;
         }
+      }
+    }
+  }
+
+  foreach ($broad_groups as $group) {
+    foreach ($group['triggers'] as $trig) {
+      if (mb_strpos($norm_query, zabilo_ai_normalize_text($trig)) !== false) {
+        if (!$cooking_intent && $intent === 'direct_items') {
+          $intent = $group['intent'];
+        }
+        foreach ($group['terms'] as $term) $add_term($term);
         break;
       }
     }
   }
-  $ingredient_boosts = array_keys($ingredient_boosts);
-  $ready_made = array('کیک آماده', 'کیک صبحانه', 'تی تاب', 'کلوچه', 'ویفر', 'بیسکویت', 'اسنک', 'چیپس', 'پفک', 'پیتزا آماده', 'لازانیا آماده', 'بستنی');
 
-  foreach ((array) $wc_products as $p) {
-    if (!$p || !is_object($p) || !$p->is_in_stock()) {
-      continue;
+  if (!$cooking_intent) {
+    foreach ($recipe_rules as $rule) {
+      foreach ($rule['triggers'] as $trig) {
+        if (mb_strpos($norm_query, zabilo_ai_normalize_text($trig)) !== false) {
+          foreach ($rule['ingredients'] as $ing) $add_term($ing);
+          break;
+        }
+      }
     }
-    $price = (int) round((float) $p->get_price());
-    if ($price <= 0) {
-      continue;
-    }
-    $serialized = zabilo_serialize_wc_product($p, true, $weight_unit);
-    if (!is_array($serialized) || empty($serialized['id'])) {
-      continue;
-    }
-    $pid = (int) $serialized['id'];
-    $score = 0;
-    $name_norm = mb_strtolower((string) ($serialized['name'] ?? ''));
-    $cat_norm = mb_strtolower((string) ($serialized['categoryName'] ?? ''));
-    $haystack = $name_norm . ' ' . $cat_norm;
+  }
 
-    $is_ready_made = false;
-    if ($cooking_intent && !empty($ingredient_boosts)) {
-      $is_mix_or_tool = (bool) preg_match('/پودر کیک|مخلوط کیک|قالب|اسانس|بکینگ|بیکینگ|خمیر/u', $name_norm);
-      if (!$is_mix_or_tool) {
-        foreach ($ready_made as $rm) {
-          if (mb_strpos($name_norm, $rm) !== false) {
-            $is_ready_made = true;
+  $stop_tokens = array('میخوام' => 1, 'میخواهم' => 1, 'برام' => 1, 'بچین' => 1, 'اضافه' => 1, 'کن' => 1, 'کنید' => 1, 'پیشنهاد' => 1, 'بده' => 1, 'بدید' => 1, 'سبد' => 1, 'خرید' => 1, 'دارم' => 1, 'هست' => 1, 'یه' => 1, 'یک' => 1, 'تا' => 1, 'برای' => 1, 'با' => 1, 'بودجه' => 1, 'تومان' => 1, 'تومن' => 1, 'هزار' => 1, 'میلیون' => 1, 'زیر' => 1, 'حداکثر' => 1, 'نفر' => 1, 'نفره' => 1, 'خانواده' => 1, 'مواد' => 1, 'اولیه' => 1, 'لازم' => 1, 'رو' => 1, 'را' => 1, 'از' => 1, 'در' => 1, 'به' => 1, 'این' => 1, 'ان' => 1);
+  foreach (explode(' ', $norm_query) as $tk) {
+    if (mb_strlen($tk) >= 2 && !isset($stop_tokens[$tk]) && !ctype_digit($tk)) {
+      $add_term($tk);
+    }
+  }
+
+  $terms = array_slice(array_keys($terms_map), 0, 36);
+  $generic = zabilo_ai_generic_category_set();
+  $selected_cats = array();
+  $seen_cats = array();
+  if (!empty($all_products) && !empty($terms)) {
+    foreach ($all_products as $prod) {
+      foreach (zabilo_ai_extract_product_cat_labels($prod) as $label) {
+        $label = trim($label);
+        $cat_norm = zabilo_ai_normalize_text($label);
+        if ($label === '' || $cat_norm === '' || isset($generic[$cat_norm]) || isset($seen_cats[$cat_norm])) continue;
+        foreach ($terms as $t) {
+          if (zabilo_ai_text_matches_term($cat_norm, $t)) {
+            $seen_cats[$cat_norm] = true;
+            $selected_cats[] = $label;
             break;
           }
         }
-        if (!$is_ready_made && preg_match('/(?:^|\s)(کیک|کاپ کیک|مافین|پنکیک)(?:\s|$)/u', $name_norm) && mb_strpos($name_norm, 'پودر') === false && mb_strpos($name_norm, 'پنیر') === false) {
-          $is_ready_made = true;
-        }
       }
+      if (count($selected_cats) >= 20) break;
     }
-
-    if ($is_ready_made) {
-      $score -= 15;
-    } else {
-      foreach ($ingredient_boosts as $ing) {
-        $name_hit = mb_strpos($name_norm, $ing) !== false;
-        if ($name_hit && $ing === 'شیر' && preg_match('/(?:^|\s)شیرین/u', $name_norm) && !preg_match('/(?:^|\s)شیر(?:\s|$)/u', $name_norm)) {
-          $name_hit = false;
-        }
-        $cat_hit = !$name_hit && mb_strpos($cat_norm, $ing) !== false;
-        if ($cat_hit && $ing === 'شیر' && preg_match('/(?:^|\s)شیرین/u', $cat_norm) && !preg_match('/(?:^|\s)شیر(?:\s|$)/u', $cat_norm)) {
-          $cat_hit = false;
-        }
-        if ($name_hit) {
-          $score += 10;
-        } elseif ($cat_hit) {
-          $score += 4;
-        }
-      }
-    }
-
-    foreach ($query_tokens as $tk) {
-      if (mb_strpos($haystack, $tk) !== false) {
-        $score += $cooking_intent ? ($is_ready_made ? 0 : 1) : 3;
-      }
-    }
-
-    $entry = array(
-      'product' => $serialized,
-      'score'   => $score,
-    );
-    $all[] = $entry;
-    $by_id[$pid] = $serialized;
   }
 
-  usort($all, function ($a, $b) {
-    if ($a['score'] !== $b['score']) {
-      return $b['score'] - $a['score'];
-    }
-    return 0;
-  });
+  return array(
+    'needsProducts'      => true,
+    'intent'             => $intent,
+    'excludeReadyMade'   => $cooking_intent,
+    'selectedCategories' => $selected_cats,
+    'searchTerms'        => $terms,
+    'directReply'        => '',
+  );
+}
 
-  $limit = max(30, min(400, (int) $max_items));
-  $selected = array_slice($all, 0, $limit);
+function zabilo_ai_plan_catalog_search($message, array $history, array $categories_summary, array $all_products, $cfg) {
+  $fallback = zabilo_ai_fallback_search_plan($message, $all_products);
+  $planner_prompt = "تو برنامه‌ریز جستجوی فروشگاه زبیلو هستی. وظیفه تو این است که بر اساس درخواست مشتری و فهرست دسته‌بندی‌های واقعی فروشگاه، بهترین دسته‌ها و کلمات جستجو را برگردانی تا کل کاتالوگ فروشگاه جستجو شود.\n"
+    . "فقط یک JSON معتبر برگردان:\n"
+    . '{"needsProducts":true,"intent":"direct_items|cooking_recipe|guest_hosting|weekly_grocery|category_bundle|chat","excludeReadyMade":false,"selectedCategories":["نام دقیق دسته از فهرست"],"searchTerms":["نام کالاها و برندهای رایج فارسی"],"directReply":""}' . "\n"
+    . "قوانین:\n"
+    . "1. اگر مشتری سلام/احوالپرسی یا سوال عمومی کرد که نیاز به سبد ندارد: needsProducts را false بگذار و پاسخ کوتاه فارسی را در directReply بنویس.\n"
+    . "2. در selectedCategories فقط از نام دسته‌های واقعی فهرست زیر انتخاب کن (بدون عدد داخل پرانتز).\n"
+    . "3. در searchTerms ۱۵ تا ۲۵ کلمه یا عبارت دقیق فارسی مربوط به محصولات واقعی داخل فروشگاه بنویس (مثلاً برای نوشیدنی: نوشابه، کوکاکولا، پپسی، دلستر، آبمیوه، دوغ، آب معدنی، شربت، چای، قهوه؛ برای تنقلات: چیپس، پفک، تخمه، آجیل، پفیلا، ویفر، بیسکویت، شکلات؛ برای کیک/غذا: فقط مواد اولیه خام!).\n"
+    . "4. اگر مشتری می‌خواهد چیزی را «بپزد»، «درست کند» یا «مواد اولیه» آن را می‌خواهد، intent را cooking_recipe و excludeReadyMade را true بگذار.\n"
+    . "فهرست دسته‌بندی‌های واقعی فروشگاه (نام و تعداد کالای موجود):\n"
+    . (!empty($categories_summary) ? implode('، ', $categories_summary) : 'بدون دسته‌بندی');
+
+  $msgs = array(array('role' => 'system', 'content' => $planner_prompt));
+  foreach (array_slice($history, -4) as $h) {
+    $msgs[] = $h;
+  }
+  $msgs[] = array('role' => 'user', 'content' => $message);
+
+  $res = zabilo_call_openai_compatible_chat($msgs, $cfg, true, array(
+    'temperature' => 0.1,
+    'max_tokens'  => 450,
+    'timeout'     => 18,
+  ));
+  if (is_wp_error($res)) {
+    return $fallback;
+  }
+  $parsed = zabilo_extract_json_object_from_text($res['content']);
+  if (!is_array($parsed)) {
+    return $fallback;
+  }
+
+  $generic = zabilo_ai_generic_category_set();
+  $clean_list = function ($arr, $limit) use ($generic) {
+    if (!is_array($arr)) return array();
+    $out = array();
+    $seen = array();
+    foreach ($arr as $v) {
+      $s = trim(preg_replace('/\s*\(\d+\)\s*$/u', '', (string) $v));
+      $s = mb_substr($s, 0, 40);
+      $n = zabilo_ai_normalize_text($s);
+      if ($s === '' || $n === '' || mb_strlen($n) < 2 || isset($generic[$n]) || isset($seen[$n])) continue;
+      $seen[$n] = true;
+      $out[] = $s;
+      if (count($out) >= $limit) break;
+    }
+    return $out;
+  };
+
+  $merged_cats = array();
+  $seen_cats = array();
+  foreach (array_merge($clean_list($parsed['selectedCategories'] ?? array(), 18), $fallback['selectedCategories']) as $c) {
+    $n = zabilo_ai_normalize_text($c);
+    if ($n === '' || isset($seen_cats[$n])) continue;
+    $seen_cats[$n] = true;
+    $merged_cats[] = $c;
+    if (count($merged_cats) >= 22) break;
+  }
+
+  $merged_terms = array();
+  $seen_terms = array();
+  foreach (array_merge($clean_list($parsed['searchTerms'] ?? array(), 28), $fallback['searchTerms']) as $t) {
+    $n = zabilo_ai_normalize_text($t);
+    if ($n === '' || isset($seen_terms[$n])) continue;
+    $seen_terms[$n] = true;
+    $merged_terms[] = $n;
+    if (count($merged_terms) >= 40) break;
+  }
+
+  $cooking_intent = zabilo_is_ai_cooking_intent($message);
+  $intent = isset($parsed['intent']) ? (string) $parsed['intent'] : $fallback['intent'];
+  return array(
+    'needsProducts'      => array_key_exists('needsProducts', $parsed) ? (bool) $parsed['needsProducts'] : true,
+    'intent'             => $intent,
+    'excludeReadyMade'   => $cooking_intent || !empty($parsed['excludeReadyMade']) || $intent === 'cooking_recipe',
+    'selectedCategories' => $merged_cats,
+    'searchTerms'        => $merged_terms,
+    'directReply'        => trim(sanitize_textarea_field((string) ($parsed['directReply'] ?? ''))),
+  );
+}
+
+function zabilo_ai_select_catalog_by_plan(array $all_products, array $plan, $query_hint = '', $max_items = 220) {
+  $limit = max(30, min(350, (int) $max_items));
+  if (empty($all_products)) {
+    return array('compact' => array(), 'matchedGroups' => array());
+  }
+
+  $generic = zabilo_ai_generic_category_set();
+  $exclude_ready = !empty($plan['excludeReadyMade']);
+  $indexed = array();
+  foreach ($all_products as $prod) {
+    $name_norm = zabilo_ai_normalize_text($prod['name'] ?? '');
+    $sub_norm = zabilo_ai_normalize_text($prod['subtitle'] ?? '');
+    $cat_norms = array();
+    $seen_c = array();
+    foreach (zabilo_ai_extract_product_cat_labels($prod) as $label) {
+      $cn = zabilo_ai_normalize_text($label);
+      if ($cn === '' || isset($generic[$cn]) || isset($seen_c[$cn])) continue;
+      $seen_c[$cn] = true;
+      $cat_norms[] = $cn;
+    }
+    $indexed[] = array(
+      'product'    => $prod,
+      'name_norm'  => $name_norm,
+      'sub_norm'   => $sub_norm,
+      'cat_norms'  => $cat_norms,
+      'cat_joined' => implode(' ', $cat_norms),
+      'ready_made' => $exclude_ready && zabilo_ai_is_ready_made_for_cooking($name_norm),
+      'sales'      => (int) ($prod['salesCount'] ?? 0),
+    );
+  }
+
+  $buckets = array();
+  $matched_groups = array();
+
+  foreach ((array) ($plan['selectedCategories'] ?? array()) as $raw_cat) {
+    $target_norm = zabilo_ai_normalize_text($raw_cat);
+    if ($target_norm === '' || isset($generic[$target_norm])) continue;
+    $matches = array();
+    foreach ($indexed as $row) {
+      if ($row['ready_made']) continue;
+      foreach ($row['cat_norms'] as $cn) {
+        if ($cn === $target_norm || zabilo_ai_text_matches_term($cn, $target_norm)) {
+          $matches[] = array('product' => $row['product'], 'score' => ($cn === $target_norm ? 12 : 8), 'sales' => $row['sales']);
+          break;
+        }
+      }
+    }
+    if (!empty($matches)) {
+      usort($matches, function ($a, $b) {
+        return ($b['score'] - $a['score']) ?: ($b['sales'] - $a['sales']);
+      });
+      $buckets[] = $matches;
+      $matched_groups[] = $raw_cat . ' (' . count($matches) . ')';
+    }
+  }
+
+  foreach ((array) ($plan['searchTerms'] ?? array()) as $raw_term) {
+    $term_norm = zabilo_ai_normalize_text($raw_term);
+    if ($term_norm === '' || mb_strlen($term_norm) < 2) continue;
+    $matches = array();
+    foreach ($indexed as $row) {
+      if ($row['ready_made']) continue;
+      if (zabilo_ai_text_matches_term($row['name_norm'], $term_norm)) {
+        $exact_word = preg_match('/(?:^|\s)' . preg_quote($term_norm, '/') . '(?:\s|$)/u', $row['name_norm']);
+        $matches[] = array('product' => $row['product'], 'score' => ($exact_word ? 14 : 10), 'sales' => $row['sales']);
+      } elseif (zabilo_ai_text_matches_term($row['cat_joined'], $term_norm)) {
+        $matches[] = array('product' => $row['product'], 'score' => 6, 'sales' => $row['sales']);
+      } elseif ($row['sub_norm'] !== '' && zabilo_ai_text_matches_term($row['sub_norm'], $term_norm)) {
+        $matches[] = array('product' => $row['product'], 'score' => 4, 'sales' => $row['sales']);
+      }
+    }
+    if (!empty($matches)) {
+      usort($matches, function ($a, $b) {
+        return ($b['score'] - $a['score']) ?: ($b['sales'] - $a['sales']);
+      });
+      $buckets[] = $matches;
+    }
+  }
+
+  $selected = array();
+  $seen_ids = array();
+  $round = 0;
+  $added = true;
+  while (count($selected) < $limit && $added && $round < 40) {
+    $added = false;
+    foreach ($buckets as $bucket) {
+      if (count($selected) >= $limit) break;
+      if (!isset($bucket[$round])) continue;
+      $added = true;
+      $prod = $bucket[$round]['product'];
+      $pid = (int) ($prod['id'] ?? 0);
+      if ($pid <= 0 || isset($seen_ids[$pid])) continue;
+      $seen_ids[$pid] = true;
+      $selected[] = $prod;
+    }
+    $round += 1;
+  }
+
+  // Fill remaining slots with category-diverse bestsellers
+  if (count($selected) < $limit) {
+    $fill = array();
+    foreach ($indexed as $row) {
+      $pid = (int) ($row['product']['id'] ?? 0);
+      if ($pid <= 0 || isset($seen_ids[$pid]) || $row['ready_made']) continue;
+      $fill[] = $row;
+    }
+    usort($fill, function ($a, $b) {
+      return $b['sales'] - $a['sales'];
+    });
+    $used_cats = array();
+    foreach ($fill as $row) {
+      if (count($selected) >= $limit) break;
+      $primary = $row['cat_norms'][0] ?? '';
+      if ($primary !== '' && !isset($used_cats[$primary])) {
+        $used_cats[$primary] = true;
+        $pid = (int) $row['product']['id'];
+        $seen_ids[$pid] = true;
+        $selected[] = $row['product'];
+      }
+    }
+    foreach ($fill as $row) {
+      if (count($selected) >= $limit) break;
+      $pid = (int) $row['product']['id'];
+      if (!isset($seen_ids[$pid])) {
+        $seen_ids[$pid] = true;
+        $selected[] = $row['product'];
+      }
+    }
+  }
+
   $compact = array();
-  foreach ($selected as $row) {
-    $prod = $row['product'];
+  foreach ($selected as $prod) {
     $compact[] = array(
       'id'    => (int) $prod['id'],
-      'name'  => mb_substr((string) ($prod['name'] ?? ''), 0, 70),
+      'name'  => mb_substr((string) ($prod['name'] ?? ''), 0, 75),
       'cat'   => (string) ($prod['categoryName'] ?? ''),
       'price' => (int) round((float) ($prod['price'] ?? 0)),
     );
   }
 
-  $all_products = array_map(function ($row) {
-    return $row['product'];
-  }, $all);
-
   return array(
-    'compact' => $compact,
-    'by_id'   => $by_id,
-    'all'     => $all_products,
+    'compact'       => $compact,
+    'matchedGroups' => array_slice($matched_groups, 0, 20),
+  );
+}
+
+function zabilo_build_compact_catalog_for_ai($query_hint = '', $max_items = 220, $plan = null) {
+  $loaded = zabilo_ai_load_full_instock_catalog();
+  $resolved_plan = is_array($plan) ? $plan : zabilo_ai_fallback_search_plan($query_hint, $loaded['all']);
+  $retrieval = zabilo_ai_select_catalog_by_plan($loaded['all'], $resolved_plan, $query_hint, $max_items);
+  return array(
+    'compact'       => $retrieval['compact'],
+    'matchedGroups' => $retrieval['matchedGroups'],
+    'by_id'         => $loaded['by_id'],
+    'all'           => $loaded['all'],
   );
 }
 
@@ -415,6 +761,23 @@ function zabilo_verify_and_enrich_ai_cart($ai_plan, array $by_id, array $all_pro
       continue;
     }
     $product = $by_id[$pid];
+    // Live WooCommerce re-verification so snapshot hits never quote stale price/stock
+    if (function_exists('wc_get_product')) {
+      $wc_live = wc_get_product($pid);
+      if (!$wc_live || !$wc_live->is_in_stock()) {
+        continue;
+      }
+      $live_price = (int) round((float) $wc_live->get_price());
+      if ($live_price <= 0) {
+        continue;
+      }
+      $product['inStock'] = true;
+      $product['price'] = $live_price;
+      $live_qty = $wc_live->get_stock_quantity();
+      if ($live_qty !== null) {
+        $product['stockQuantity'] = max(0, (int) $live_qty);
+      }
+    }
     if (empty($product['inStock'])) {
       continue;
     }
@@ -533,26 +896,59 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     }
   }
 
-  $catalog_bundle = zabilo_build_compact_catalog_for_ai($message, (int) $cfg['max_catalog_items']);
-  if (empty($catalog_bundle['compact'])) {
+  // Load full in-stock catalog (snapshot-first ~5ms, WC fallback up to 2000 items)
+  $loaded_catalog = zabilo_ai_load_full_instock_catalog();
+  if (empty($loaded_catalog['all'])) {
     return new WP_REST_Response(array(
       'ok'      => false,
       'message' => 'در حال حاضر کالای موجودی برای پیشنهاد یافت نشد.',
     ), 422);
   }
 
-  $cooking_intent = zabilo_is_ai_cooking_intent($message);
+  // Step 1: AI Search Planner sees ALL real store categories and plans multi-category search terms
+  $categories_summary = zabilo_ai_summarize_categories($loaded_catalog['all'], 90);
+  $search_plan = zabilo_ai_plan_catalog_search($message, $history, $categories_summary, $loaded_catalog['all'], $cfg);
+
+  if (empty($search_plan['needsProducts']) && !empty($search_plan['directReply'])) {
+    return new WP_REST_Response(array(
+      'ok'                  => true,
+      'reply'               => $search_plan['directReply'],
+      'budgetToman'         => $budget_toman,
+      'totalPrice'          => 0,
+      'overBudget'          => false,
+      'items'               => array(),
+      'remainingDailyQuota' => $rl['remaining'],
+      'model'               => (string) ($cfg['model'] ?? 'gpt-4o-mini'),
+    ), 200);
+  }
+
+  // Step 2: Deterministic full-catalog multi-bucket round-robin retrieval
+  $max_items = min(260, max(120, (int) ($cfg['max_catalog_items'] ?? 220)));
+  $retrieval = zabilo_ai_select_catalog_by_plan($loaded_catalog['all'], $search_plan, $message, $max_items);
+  if (empty($retrieval['compact'])) {
+    return new WP_REST_Response(array(
+      'ok'      => false,
+      'message' => 'در حال حاضر کالای مرتبط موجودی برای پیشنهاد یافت نشد.',
+    ), 422);
+  }
+
+  // Step 3: AI Cart Builder strictly grounded in retrieved real products
+  $matched_groups_line = !empty($retrieval['matchedGroups'])
+    ? ("دسته‌های مرتبط یافت‌شده در کاتالوگ: " . implode('، ', $retrieval['matchedGroups']) . "\n")
+    : '';
   $system_prompt = "تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.\n"
     . "قوانین بسیار مهم:\n"
     . "1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.\n"
     . "2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.\n"
-    . "3. بسیار مهم برای آشپزی و شیرینی‌پزی: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.\n"
-    . "4. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:\n"
+    . "3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.\n"
+    . "4. بسیار مهم برای آشپزی و شیرینی‌پزی: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.\n"
+    . "5. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:\n"
     . '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}' . "\n"
-    . "5. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.\n"
-    . ($cooking_intent ? "توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!\n" : '')
-    . "کاتالوگ کالاهای موجود (id, name, cat, price به تومان):\n"
-    . wp_json_encode($catalog_bundle['compact'], JSON_UNESCAPED_UNICODE);
+    . "6. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.\n"
+    . (!empty($search_plan['excludeReadyMade']) ? "توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!\n" : '')
+    . $matched_groups_line
+    . "کاتالوگ کالاهای موجود و مرتبط (جستجو‌شده از میان " . count($loaded_catalog['all']) . " کالای موجود فروشگاه؛ id, name, cat, price به تومان):\n"
+    . wp_json_encode($retrieval['compact'], JSON_UNESCAPED_UNICODE);
 
   $messages = array(
     array('role' => 'system', 'content' => $system_prompt),
@@ -565,7 +961,11 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     : $message;
   $messages[] = array('role' => 'user', 'content' => $user_payload);
 
-  $chat_res = zabilo_call_openai_compatible_chat($messages, $cfg, true);
+  $chat_res = zabilo_call_openai_compatible_chat($messages, $cfg, true, array(
+    'temperature' => 0.35,
+    'max_tokens'  => 1400,
+    'timeout'     => 45,
+  ));
   if (is_wp_error($chat_res)) {
     // Refund quota on upstream failure
     set_transient($rl['key'], max(0, (int) $rl['used'] - 1), DAY_IN_SECONDS);
@@ -585,7 +985,7 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     );
   }
 
-  $verified = zabilo_verify_and_enrich_ai_cart($parsed, $catalog_bundle['by_id'], $catalog_bundle['all'], $budget_toman);
+  $verified = zabilo_verify_and_enrich_ai_cart($parsed, $loaded_catalog['by_id'], $loaded_catalog['all'], $budget_toman);
 
   return new WP_REST_Response(array(
     'ok'                  => true,

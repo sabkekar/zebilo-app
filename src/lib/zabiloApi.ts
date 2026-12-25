@@ -3551,23 +3551,28 @@ export async function askZebiloAiAssistant(params: {
   // 1. In web/preview runtime, try Express server proxy first (uses AI Studio Secrets securely)
   if (!isNativeCapacitorRuntime()) {
     try {
+      const fullById = new Map<number, AppProduct>();
+      for (const p of params.catalog) {
+        if (p && p.id > 0) fullById.set(p.id, p);
+      }
+
+      // Send lean payload for ALL in-stock products (up to 3000) so no aisle is dropped by a 500-item slice
       const compactPayload = params.catalog
         .filter((p) => p && p.inStock && p.price > 0)
-        .slice(0, 500)
+        .slice(0, 3000)
         .map((p) => ({
           id: p.id,
-          wpProductId: p.wpProductId,
           name: p.name,
-          subtitle: p.subtitle,
+          subtitle: p.subtitle ? p.subtitle.slice(0, 60) : '',
           categoryId: p.categoryId,
           categoryName: p.categoryName,
-          price: p.price,
-          originalPrice: p.originalPrice,
-          discountPercent: p.discountPercent,
-          inStock: p.inStock,
+          categoryNames:
+            Array.isArray(p.categoryNames) && p.categoryNames.length > 0
+              ? p.categoryNames.slice(0, 8)
+              : undefined,
+          price: Math.round(p.price),
+          inStock: true,
           stockQuantity: p.stockQuantity,
-          visualKey: p.visualKey,
-          image: p.image,
           salesCount: p.salesCount,
         }));
 
@@ -3583,6 +3588,19 @@ export async function askZebiloAiAssistant(params: {
       });
       const data = (await res.json().catch(() => ({}))) as AiAssistantPlanResponse;
       if (res.ok && data.ok) {
+        if (Array.isArray(data.items)) {
+          data.items = data.items.map((item) => {
+            const hydratedProd = fullById.get(item.product.id) || item.product;
+            const hydratedAlt = item.cheaperAlternative
+              ? fullById.get(item.cheaperAlternative.id) || item.cheaperAlternative
+              : null;
+            return {
+              ...item,
+              product: { ...hydratedProd, price: item.unitPrice },
+              cheaperAlternative: hydratedAlt,
+            };
+          });
+        }
         return data;
       }
       if (data.code !== 'not_configured') {

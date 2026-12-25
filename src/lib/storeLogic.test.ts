@@ -87,11 +87,15 @@ import {
   toggleSubscriptionPause,
   toPersianDigits,
   validateReferralPhone,
+  buildFallbackAiSearchPlan,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
   isAiCookingOrBakingIntent,
+  normalizeAiCatalogSearchPlan,
   normalizeOpenAiCompatibleBaseUrl,
+  selectCatalogByAiSearchPlan,
   selectCompactCatalogForAi,
+  summarizeCatalogCategoriesForAi,
   verifyAndBuildAiSuggestedCart,
   type AppOrder,
   type AppProduct,
@@ -3911,32 +3915,32 @@ test('53. Zebilo AI prioritizes raw recipe ingredients over ready-made final pro
   const topIds = compact.map((c) => c.id);
   const firstSeven = topIds.slice(0, 7);
 
-  // All 7 baking ingredients must strictly outrank the ready-made vanilla cake
+  // All 7 baking ingredients must be present and ready-made vanilla cake must be excluded entirely
   for (const ingredientId of [2, 3, 4, 5, 6, 7, 8]) {
     assert.ok(
-      firstSeven.includes(ingredientId),
-      `Expected baking ingredient #${ingredientId} to be in top 7, got ${topIds.join(',')}`
+      topIds.includes(ingredientId),
+      `Expected baking ingredient #${ingredientId} to be included, got ${topIds.join(',')}`
     );
   }
   assert.equal(
-    topIds[topIds.length - 1],
-    1,
-    `Ready-made vanilla cake should be ranked last below all baking ingredients, got ${topIds.join(',')}`
+    topIds.includes(1),
+    false,
+    `Ready-made vanilla cake must be excluded when user asks to bake a cake, got ${topIds.join(',')}`
   );
 
-  // With >30 items (neutral fillers + ingredients + ready-made cake), cake must drop out of the top 30
+  // With >30 items (neutral fillers + ingredients + ready-made cake), cake must remain excluded
   const fillers = Array.from({ length: 30 }, (_, i) => mkItem(100 + i, `مایع ظرفشویی ${i + 1}`, 'شوینده', 45000));
   const largeCompact = selectCompactCatalogForAi([...mixedCatalog, ...fillers], cakeQuery, 30);
   assert.equal(largeCompact.length, 30);
   assert.equal(
     largeCompact.some((c) => c.id === 1),
     false,
-    'Ready-made vanilla cake must be pushed out of the compact catalog when cooking ingredients & fillers exist'
+    'Ready-made vanilla cake must never enter compact catalog on cooking intent'
   );
 
   // Server & WordPress plugin prompt & intent parity
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  assert.ok(serverSrc.includes('isAiCookingOrBakingIntent'));
+  assert.ok(serverSrc.includes('selectCatalogByAiSearchPlan'));
   assert.ok(serverSrc.includes('محصول آماده'));
 
   const aiPhp = fs.readFileSync(
@@ -3946,3 +3950,85 @@ test('53. Zebilo AI prioritizes raw recipe ingredients over ready-made final pro
   assert.ok(aiPhp.includes('function zabilo_is_ai_cooking_intent('));
   assert.ok(aiPhp.includes('محصول آماده'));
 });
+
+test('54. Zebilo AI uses 2-step search planning and balanced multi-bucket retrieval across >500 products without dropping drinks or snacks', () => {
+  const mkItem = (
+    id: number,
+    name: string,
+    categoryName: string,
+    categoryNames: string[],
+    price: number,
+    salesCount = 1
+  ): AppProduct => ({
+    ...milk,
+    id,
+    name,
+    categoryId: categoryName,
+    categoryName,
+    categoryNames,
+    price,
+    salesCount,
+    inStock: true,
+    stockQuantity: 10,
+  });
+
+  // Simulate a real 600+ product store where drinks sit past index 550 and don't literally say "نوشیدنی" in their names
+  const hugeCatalog: AppProduct[] = [];
+  for (let i = 1; i <= 540; i += 1) {
+    hugeCatalog.push(mkItem(i, `چیپس نمکی مدل ${i}`, 'چیپس و پفک', ['تنقلات', 'چیپس و پفک'], 28000, 100));
+  }
+  hugeCatalog.push(mkItem(601, 'کوکاکولا خانواده ۱.۵ لیتری', 'نوشابه', ['نوشابه', 'نوشیدنی'], 42000, 5));
+  hugeCatalog.push(mkItem(602, 'دلستر هلو ۱ لیتری بهنوش', 'ماءالشعیر', ['ماءالشعیر'], 39000, 3));
+  hugeCatalog.push(mkItem(603, 'آبمیوه انبه سن ایچ', 'آبمیوه', ['آبمیوه'], 55000, 2));
+  hugeCatalog.push(mkItem(604, 'پفک نمکی مینو', 'پفک', ['تنقلات'], 18000, 10));
+
+  const categories = summarizeCatalogCategoriesForAi(hugeCatalog, 50);
+  assert.ok(categories.some((c) => c.startsWith('نوشابه (')));
+  assert.ok(categories.some((c) => c.startsWith('ماءالشعیر (')));
+  assert.ok(categories.some((c) => c.startsWith('آبمیوه (')));
+
+  const query = 'مهمان دارم نوشیدنی و تنقلات برام بچین';
+  const fallbackPlan = buildFallbackAiSearchPlan(query, hugeCatalog);
+  const normalizedPlan = normalizeAiCatalogSearchPlan(
+    {
+      needsProducts: true,
+      intent: 'guest_hosting',
+      excludeReadyMade: false,
+      selectedCategories: ['نوشابه', 'ماءالشعیر', 'آبمیوه', 'چیپس و پفک'],
+      searchTerms: ['کوکاکولا', 'دلستر', 'آبمیوه', 'چیپس', 'پفک'],
+    },
+    query,
+    hugeCatalog
+  );
+
+  for (const plan of [fallbackPlan, normalizedPlan]) {
+    const { compact } = selectCatalogByAiSearchPlan(hugeCatalog, plan, query, 40);
+    const ids = compact.map((c) => c.id);
+    assert.ok(ids.includes(601), 'Must include Coca-Cola past index 500');
+    assert.ok(ids.includes(602), 'Must include Delster even without literal word نوشیدنی');
+    assert.ok(ids.includes(603), 'Must include Sunich juice even without literal word نوشیدنی');
+    assert.ok(compact.some((c) => c.cat === 'چیپس و پفک' || c.id === 604), 'Must also include snacks for balanced hosting cart');
+  }
+
+  // Client, Express server, and WP plugin must all search beyond 500 items and wire 2-step planner
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.equal(apiSrc.includes('.slice(0, 500)'), false, 'zabiloApi must not truncate catalog to 500 items');
+  assert.ok(apiSrc.includes('slice(0, 3000)'));
+  assert.ok(apiSrc.includes('categoryNames'));
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes('summarizeCatalogCategoriesForAi('));
+  assert.ok(serverSrc.includes('normalizeAiCatalogSearchPlan('));
+  assert.ok(serverSrc.includes("aiCatalogJsonParser = express.json({ limit: '4mb' })"));
+
+  const aiPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/ai-assistant.php'),
+    'utf-8'
+  );
+  assert.ok(aiPhp.includes('function zabilo_ai_load_full_instock_catalog('));
+  assert.ok(aiPhp.includes('function zabilo_ai_plan_catalog_search('));
+  assert.ok(aiPhp.includes('function zabilo_ai_select_catalog_by_plan('));
+  assert.ok(aiPhp.includes('wc_get_product($pid)'));
+  assert.equal(aiPhp.includes("'limit'        => 500"), false);
+});
+
