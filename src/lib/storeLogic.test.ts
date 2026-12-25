@@ -95,6 +95,29 @@ import {
   type PromoBundle,
 } from './storeLogic';
 
+function readZabiloBridgePluginPhp(): string {
+  const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginDir, 'zabilo-wp-bridge.php'), 'utf-8');
+  const includesDir = path.join(pluginDir, 'includes');
+  const moduleOrder = [
+    'core-catalog.php',
+    'auth-customers.php',
+    'wallet-referrals.php',
+    'orders-cron.php',
+    'payments.php',
+    'rest-api.php',
+    'admin-pages.php',
+  ];
+  const chunks = [mainPhp];
+  for (const file of moduleOrder) {
+    const full = path.join(includesDir, file);
+    if (fs.existsSync(full)) {
+      chunks.push(fs.readFileSync(full, 'utf-8'));
+    }
+  }
+  return chunks.join('\n\n');
+}
+
 const milk: AppProduct = {
   id: 101,
   wpProductId: 501,
@@ -351,10 +374,7 @@ test('zabiloApi enforces SMS-only OTP and handles standalone mode cleanly', asyn
   const snippet = await getWpPluginSnippet();
   assert.ok(snippet.includes('rest_api_init'));
 
-  const phpPluginSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const phpPluginSource = readZabiloBridgePluginPhp();
   assert.ok(phpPluginSource.includes('zabilo_issue_customer_token'));
   assert.ok(phpPluginSource.includes('zabilo_verify_customer_token_from_request'));
   assert.ok(phpPluginSource.includes('zabilo_is_allowed_origin'));
@@ -569,10 +589,7 @@ test('isValidCoordinatePair, buildCourierMapUrl, and order mapping handle delive
 });
 
 test('WP plugin v2.2.0 supports X-Zabilo-Token, atomic wallet tables, SQL locks, Aqayepardakht payment gateway, Jalali slots & capacity, delivery codes, and courier module', () => {
-  const phpPluginSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const phpPluginSource = readZabiloBridgePluginPhp();
   assert.ok(phpPluginSource.includes('Version: 2.2.9'));
   assert.match(phpPluginSource, /'app_latest_version'\s*=>\s*'2\.9\.7'/);
   assert.ok(phpPluginSource.includes('aqayepardakht_enabled'));
@@ -1271,10 +1288,7 @@ test('Jalali calendar conversion, per-slot startHour/capacity enforcement, and s
 });
 
 test('WP plugin scheduling, courier role/module, and customer-only delivery code privacy invariants hold', () => {
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   const courierPhp = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
     'utf-8'
@@ -1322,10 +1336,7 @@ test('WP plugin scheduling, courier role/module, and customer-only delivery code
 });
 
 test('COD removal, courier status guards, delivered protection, status sync, abandoned pending cron, sole-courier auto-assign, and server location validation invariants hold', () => {
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   const courierPhp = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
     'utf-8'
@@ -1478,10 +1489,7 @@ test('Out-of-stock products are blocked from cart additions and protected in Pro
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.ok(appSrc.includes('onOpenCategory={handleOpenCategory}'));
 
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   assert.ok(mainPhp.includes('!$product->is_in_stock()'));
 });
 
@@ -1553,10 +1561,7 @@ test('Multi-category matching, percent-encoded Persian slugs, generic all-produc
     path.resolve(process.cwd(), 'src/components/HomeView.tsx'),
     'utf-8'
   );
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(serverSrc.includes("app.get('/api/store/products'"));
   assert.ok(apiSrc.includes('export async function fetchStoreProductsByFilter'));
@@ -1649,10 +1654,7 @@ test('Product reviews helpers validate, map, summarize, merge, and wire cleanly 
   );
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(productDetailSrc.includes('ProductReviewsSection'));
   assert.ok(productDetailSrc.includes('getProductReviews'));
@@ -1688,10 +1690,7 @@ test('App launches cleanly without static pre-splash icon, unifies login/signup 
     'utf-8'
   );
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   const productDetailSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ProductDetailView.tsx'),
     'utf-8'
@@ -2363,10 +2362,7 @@ test('v2.9.6 growth features: active order add-items, substitution policy, subsc
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
     'utf-8'
   );
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(homeSrc.includes('home-due-subscriptions'));
   assert.ok(homeSrc.includes('home-promo-bundles'));
@@ -2536,10 +2532,7 @@ test('Catalog caching, thumbnail sanitization, lazy loading, and popular horizon
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(homeSrc.includes('buildHomeCategoryShelves'));
   assert.ok(homeSrc.includes('IntersectionObserver'));
@@ -2688,10 +2681,7 @@ test('ZarinPal REST v4 gateway integrates safely alongside Aqayepardakht across 
   );
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(checkoutSrc.includes('resolveAvailableOnlineGateways'));
   assert.ok(checkoutSrc.includes('payment-gateway-${gw.id}'));
@@ -2720,10 +2710,7 @@ test('ZarinPal REST v4 gateway integrates safely alongside Aqayepardakht across 
 });
 
 test('WP plugin main settings page organizes all 6 sections into allowlisted RTL tabs inside a single form', () => {
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(mainPhp.includes('$zabilo_allowed_tabs'));
   assert.ok(mainPhp.includes("in_array($zabilo_active_tab, $zabilo_allowed_tabs, true)"));
@@ -2821,10 +2808,7 @@ test('Behpardakht Mellat SOAP 1.1 gateway integrates safely alongside Aqayeparda
   );
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(checkoutSrc.includes("id === 'behpardakht'"));
   assert.ok(checkoutSrc.includes('PaymentGatewayLogo'));
@@ -2922,10 +2906,7 @@ test('Myket store compliance: strips REQUEST_INSTALL_PACKAGES, redirects Android
     path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
     'utf-8'
   );
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   const androidScript = fs.readFileSync(
     path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
     'utf-8'
@@ -3044,10 +3025,7 @@ test('40. WordPress-managed promo bundles replace hardcoded seeds and validate s
   const seedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/data/seedCatalog.ts'), 'utf-8');
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.equal(seedSrc.includes('bundle-breakfast'), false);
   assert.equal(seedSrc.includes('bundle-kitchen'), false);
@@ -3075,10 +3053,7 @@ test('41. Mobile catalog loads progressively with retries/compact JSON and splas
     path.resolve(process.cwd(), 'scripts/configure-android.mjs'),
     'utf-8'
   );
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   // Catalog resilience & progressive first-paint
   assert.ok(apiSrc.includes('async function fetchJsonWithRetry'));
@@ -3111,10 +3086,7 @@ test('42. Empty WooCommerce categories (count <= 0) are excluded from API, HomeV
 
   const homeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HomeView.tsx'), 'utf-8');
   const catsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CategoriesView.tsx'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   assert.ok(homeSrc.includes('visibleCategories.map((cat)'));
   assert.ok(catsSrc.includes('nonEmptyCategories'));
@@ -3150,10 +3122,7 @@ test('44. Inline bundleProducts, targeted Store API bundle fallback, and NVMe st
   const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
 
   // WP plugin inline bundle products + atomic static JSON snapshot
   assert.ok(mainPhp.includes('function zabilo_serialize_wc_product('));
@@ -3379,10 +3348,7 @@ test('46. Smart bundles (same-category auto-replace + personal smart bundle), 4-
   assert.ok(cartSrc.includes('data-testid="proceed-to-payment-btn"'));
   assert.ok(cartSrc.includes('data-testid="submit-order-btn"'));
 
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   assert.ok(mainPhp.includes('auto_replace_bundle_items'));
   assert.ok(mainPhp.includes('personal_bundle_enabled'));
   assert.ok(mainPhp.includes('personal_bundle_discount_percent'));
@@ -3461,10 +3427,7 @@ test('47. Category parent-child hierarchy (2-row Home roots + below-banner subca
   assert.ok(cartSrc.includes('کالای یخچالی'));
   assert.equal(cartSrc.includes('زنجیره سرد'), false);
 
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   assert.ok(mainPhp.includes("'parent' => (int) $t->parent,"));
 });
 
@@ -3589,10 +3552,7 @@ test('Top discounted shelf, brand/price filters, skeleton loader, restock demand
   assert.ok(apiSrc.includes('/wp-json/zabilo/v1/demand/restock'));
   assert.ok(apiSrc.includes('/wp-json/zabilo/v1/cart/heartbeat'));
 
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   assert.ok(mainPhp.includes('* Version: 2.2.9'));
   assert.ok(mainPhp.includes("define('ZABILO_RESTOCK_DEMAND_OPTION', 'zabilo_restock_demand_stats');"));
   assert.ok(mainPhp.includes("define('ZABILO_ABANDONED_CARTS_OPTION', 'zabilo_abandoned_carts');"));
@@ -3778,16 +3738,56 @@ test('49. Smart shopping list importer, send-to-other recipient, low-stock badge
   assert.ok(searchSrc.includes('calculateUnitPriceLabel('));
   assert.ok(searchSrc.includes('text-[13px] font-bold text-slate-900 leading-[19px] line-clamp-2 min-h-[38px]'));
 
-  const mainPhp = fs.readFileSync(
-    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
-    'utf-8'
-  );
+  const mainPhp = readZabiloBridgePluginPhp();
   assert.ok(mainPhp.includes('* Version: 2.2.9'));
   assert.ok(mainPhp.includes('_zabilo_is_other_recipient'));
   assert.ok(mainPhp.includes('_zabilo_recipient_name'));
   assert.ok(mainPhp.includes('_zabilo_recipient_phone'));
 });
 
+test('WP plugin is cleanly modularized into domain files under includes/ with conditional is_admin() loading and zero duplicate functions', () => {
+  const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginDir, 'zabilo-wp-bridge.php'), 'utf-8');
+  const mainLines = mainPhp.split('\n').length;
 
+  assert.ok(mainLines < 150, `Expected lightweight bootstrap under 150 lines, got ${mainLines}`);
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+  assert.ok(mainPhp.includes("if (is_admin()) {"));
+  assert.ok(mainPhp.includes("require_once __DIR__ . '/includes/admin-pages.php';"));
 
+  const expectedModules = [
+    'core-catalog.php',
+    'auth-customers.php',
+    'wallet-referrals.php',
+    'courier.php',
+    'orders-cron.php',
+    'payments.php',
+    'rest-api.php',
+    'admin-pages.php',
+  ];
 
+  const declaredFunctions = new Map<string, string>();
+  for (const file of ['zabilo-wp-bridge.php', ...expectedModules.map((m) => `includes/${m}`)]) {
+    const fullPath = path.join(pluginDir, file);
+    assert.ok(fs.existsSync(fullPath), `Missing plugin module: ${file}`);
+    const content = fs.readFileSync(fullPath, 'utf-8');
+    assert.ok(content.startsWith('<?php'), `${file} must start with <?php`);
+    assert.ok(content.includes("if (!defined('ABSPATH'))"), `${file} must guard ABSPATH`);
+
+    if (file !== 'zabilo-wp-bridge.php') {
+      assert.ok(
+        mainPhp.includes(`'/${file}'`),
+        `Bootstrap must reference ${file}`
+      );
+    }
+
+    for (const match of content.matchAll(/^function\s+(zabilo_[a-z0-9_]+)\s*\(/gm)) {
+      const fnName = match[1];
+      assert.ok(
+        !declaredFunctions.has(fnName),
+        `Duplicate PHP function ${fnName} in ${file} and ${declaredFunctions.get(fnName)}`
+      );
+      declaredFunctions.set(fnName, file);
+    }
+  }
+});

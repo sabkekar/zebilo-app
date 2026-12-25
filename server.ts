@@ -3,6 +3,7 @@ import express, { type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createServer as createViteServer } from 'vite';
 import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
@@ -3420,35 +3421,147 @@ async function startServer() {
     }
   });
 
+  const crc32Table = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let j = 0; j < 8; j++) {
+        c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      table[i] = c >>> 0;
+    }
+    return table;
+  })();
+
+  const computeCrc32 = (buf: Buffer): number => {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc = crc32Table[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+
+  const buildPluginZipBuffer = (entries: Array<{ name: string; data: Buffer }>): Buffer => {
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBuf = Buffer.from(entry.name, 'utf-8');
+      const raw = entry.data;
+      const compressed = zlib.deflateRawSync(raw);
+      const crc = computeCrc32(raw);
+
+      const localHeader = Buffer.alloc(30);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(0, 6);
+      localHeader.writeUInt16LE(8, 8);
+      localHeader.writeUInt16LE(0, 10);
+      localHeader.writeUInt16LE(0, 12);
+      localHeader.writeUInt32LE(crc, 14);
+      localHeader.writeUInt32LE(compressed.length, 18);
+      localHeader.writeUInt32LE(raw.length, 22);
+      localHeader.writeUInt16LE(nameBuf.length, 26);
+      localHeader.writeUInt16LE(0, 28);
+
+      localParts.push(localHeader, nameBuf, compressed);
+
+      const centralHeader = Buffer.alloc(46);
+      centralHeader.writeUInt32LE(0x02014b50, 0);
+      centralHeader.writeUInt16LE(20, 4);
+      centralHeader.writeUInt16LE(20, 6);
+      centralHeader.writeUInt16LE(0, 8);
+      centralHeader.writeUInt16LE(8, 10);
+      centralHeader.writeUInt16LE(0, 12);
+      centralHeader.writeUInt16LE(0, 14);
+      centralHeader.writeUInt32LE(crc, 16);
+      centralHeader.writeUInt32LE(compressed.length, 20);
+      centralHeader.writeUInt32LE(raw.length, 24);
+      centralHeader.writeUInt16LE(nameBuf.length, 28);
+      centralHeader.writeUInt16LE(0, 30);
+      centralHeader.writeUInt16LE(0, 32);
+      centralHeader.writeUInt16LE(0, 34);
+      centralHeader.writeUInt16LE(0, 36);
+      centralHeader.writeUInt32LE(0, 38);
+      centralHeader.writeUInt32LE(offset, 42);
+
+      centralParts.push(centralHeader, nameBuf);
+      offset += localHeader.length + nameBuf.length + compressed.length;
+    }
+
+    const centralDir = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralDir.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    return Buffer.concat([...localParts, centralDir, eocd]);
+  };
+
   app.get('/api/wp/plugin-snippet', (_req, res) => {
-    const pluginPath = path.resolve(
-      process.cwd(),
-      'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'
-    );
+    const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+    const pluginPath = path.join(pluginDir, 'zabilo-wp-bridge.php');
+    const includesDir = path.join(pluginDir, 'includes');
     let snippet = '';
+    const modules: string[] = [];
     try {
       snippet = fs.readFileSync(pluginPath, 'utf-8');
+      if (fs.existsSync(includesDir)) {
+        for (const f of fs.readdirSync(includesDir).sort()) {
+          if (f.endsWith('.php')) {
+            modules.push(`includes/${f}`);
+          }
+        }
+      }
     } catch {
       snippet = '<?php // Plugin file not found';
     }
-    res.json({ snippet });
+    res.json({ snippet, modules });
   });
 
   app.get('/api/wp/plugin-download', (_req, res) => {
-    const pluginPath = path.resolve(
-      process.cwd(),
-      'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'
-    );
-    if (!fs.existsSync(pluginPath)) {
+    const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+    const mainPath = path.join(pluginDir, 'zabilo-wp-bridge.php');
+    if (!fs.existsSync(mainPath)) {
       res.status(404).send('Plugin file not found');
       return;
     }
+
+    const entries: Array<{ name: string; data: Buffer }> = [
+      {
+        name: 'zabilo-wp-bridge/zabilo-wp-bridge.php',
+        data: fs.readFileSync(mainPath),
+      },
+    ];
+
+    const includesDir = path.join(pluginDir, 'includes');
+    if (fs.existsSync(includesDir)) {
+      for (const file of fs.readdirSync(includesDir).sort()) {
+        if (!file.endsWith('.php')) continue;
+        const full = path.join(includesDir, file);
+        if (fs.statSync(full).isFile()) {
+          entries.push({
+            name: `zabilo-wp-bridge/includes/${file}`,
+            data: fs.readFileSync(full),
+          });
+        }
+      }
+    }
+
+    const zipBuffer = buildPluginZipBuffer(entries);
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="zabilo-wp-bridge.php"'
+      'attachment; filename="zabilo-wp-bridge.zip"'
     );
-    res.setHeader('Content-Type', 'application/x-php; charset=utf-8');
-    res.sendFile(pluginPath);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(zipBuffer.length));
+    res.send(zipBuffer);
   });
 
   if (process.env.NODE_ENV !== 'production') {

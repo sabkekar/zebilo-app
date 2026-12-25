@@ -90,16 +90,12 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
   };
 
   const handleDownloadPlugin = () => {
-    if (!snippet) return;
-    const blob = new Blob([snippet], { type: 'text/php;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = url;
-    link.download = 'zabilo-wp-bridge.php';
+    link.href = '/api/wp/plugin-download';
+    link.download = 'zabilo-wp-bridge.zip';
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
   };
 
   return (
@@ -189,36 +185,31 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
         {/* Companion Plugin Download */}
         <div className="rounded-2xl bg-[#F7FAF8] border border-slate-200/80 p-3.5 space-y-2.5 text-xs text-slate-600 leading-5">
           <p className="font-bold text-slate-900">
-            افزونه اختصاصی وردپرس زبیلو (نسخه ۲.۰.۰ - با زمان‌بندی شمسی و ماژول پیک):
+            افزونه ماژولار وردپرس زبیلو (نسخه ۲.۲.۹ — ساختار پوشه‌بندی‌شده و بهینه):
           </p>
           <p>
-            با نصب و فعال‌سازی فایل{' '}
+            با دانلود و آپلود بسته کامل{' '}
             <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
-              zabilo-wp-bridge.php
+              zabilo-wp-bridge.zip
             </code>{' '}
-            به‌همراه ماژول{' '}
-            <code dir="ltr" className="px-1 py-0.5 rounded bg-white border border-slate-200">
-              includes/courier.php
-            </code>{' '}
-            در پوشه{' '}
+            در بخش افزونه‌های وردپرس (مسیر{' '}
             <code
               dir="ltr"
               className="inline-block px-1.5 py-0.5 rounded bg-white border border-slate-200"
             >
               wp-content/plugins/zabilo-wp-bridge/
-            </code>{' '}
-            تمام امکانات شامل کاتالوگ محصولات، بازه‌های زمانی شمسی با ظرفیت هر بازه، کد تحویل ۴ رقمی، نقش پیک و API اختصاصی پیک فعال می‌شوند.
+            </code>
+            )، هسته سبک به‌همراه ماژول‌های مجزای کاتالوگ، احراز هویت، کیف پول، سفارش‌ها، پیک، درگاه‌های پرداخت، API و پنل مدیریت (بارگذاری شرطی فقط در ادمین) نصب می‌شوند.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              disabled={!snippet}
               onClick={handleDownloadPlugin}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F7B33] text-white font-bold hover:bg-[#0A5F26] disabled:opacity-50 transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F7B33] text-white font-bold hover:bg-[#0A5F26] transition"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>دانلود فایل افزونه وردپرس (.php)</span>
+              <span>دانلود بسته کامل افزونه (.zip)</span>
             </button>
 
             <button
@@ -226,7 +217,7 @@ export const WordPressSyncModal: React.FC<WordPressSyncModalProps> = ({
               onClick={() => setShowSnippet((v) => !v)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-[#0F7B33] font-bold hover:bg-[#EFF7F1] transition"
             >
-              <span>{showSnippet ? 'مخفی کردن کد افزونه' : 'مشاهده و کپی کد افزونه'}</span>
+              <span>{showSnippet ? 'مخفی کردن فایل راه‌انداز' : 'مشاهده فایل راه‌انداز اصلی'}</span>
             </button>
           </div>
 
