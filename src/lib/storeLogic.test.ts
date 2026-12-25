@@ -89,6 +89,7 @@ import {
   validateReferralPhone,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
+  isAiCookingOrBakingIntent,
   normalizeOpenAiCompatibleBaseUrl,
   selectCompactCatalogForAi,
   verifyAndBuildAiSuggestedCart,
@@ -3879,4 +3880,69 @@ test('52. Zebilo AI (GapGPT / OpenAI-compatible) parses budgets, normalizes URLs
   assert.ok(phpSource.includes('function zabilo_test_ai_connection('));
 });
 
+test('53. Zebilo AI prioritizes raw recipe ingredients over ready-made final products on cooking and baking requests', () => {
+  const cakeQuery = 'من میخوام یه کیک وانیلی بپزم، مواد اولیه کیک رو برام اضافه کن';
+  assert.equal(isAiCookingOrBakingIntent(cakeQuery), true);
+  assert.equal(isAiCookingOrBakingIntent('دو تا شیر میخوام'), false);
 
+  const mkItem = (id: number, name: string, categoryName: string, price: number): AppProduct => ({
+    ...milk,
+    id,
+    name,
+    categoryId: categoryName,
+    categoryName,
+    price,
+    inStock: true,
+    stockQuantity: 10,
+  });
+
+  const mixedCatalog: AppProduct[] = [
+    mkItem(1, 'کیک وانیلی آماده ۲ عددی', 'کیک و شیرینی', 65000),
+    mkItem(2, 'آرد سفید قنادی ۱ کیلویی', 'لوازم قنادی', 42000),
+    mkItem(3, 'شکر سفید ۱ کیلویی', 'مواد غذایی', 49000),
+    mkItem(4, 'تخم مرغ ۱۵ عددی', 'تخم مرغ و لبنیات', 98000),
+    mkItem(5, 'وانیل شکری ۵۰ گرمی', 'لوازم قنادی', 28000),
+    mkItem(6, 'بکینگ پودر ۵۰ گرمی', 'لوازم قنادی', 22000),
+    mkItem(7, 'روغن مایع آفتابگردان', 'روغن', 85000),
+    mkItem(8, 'شیر کم چرب ۱ لیتری', 'لبنیات', 36000),
+  ];
+
+  const compact = selectCompactCatalogForAi(mixedCatalog, cakeQuery, 30);
+  const topIds = compact.map((c) => c.id);
+  const firstSeven = topIds.slice(0, 7);
+
+  // All 7 baking ingredients must strictly outrank the ready-made vanilla cake
+  for (const ingredientId of [2, 3, 4, 5, 6, 7, 8]) {
+    assert.ok(
+      firstSeven.includes(ingredientId),
+      `Expected baking ingredient #${ingredientId} to be in top 7, got ${topIds.join(',')}`
+    );
+  }
+  assert.equal(
+    topIds[topIds.length - 1],
+    1,
+    `Ready-made vanilla cake should be ranked last below all baking ingredients, got ${topIds.join(',')}`
+  );
+
+  // With >30 items (neutral fillers + ingredients + ready-made cake), cake must drop out of the top 30
+  const fillers = Array.from({ length: 30 }, (_, i) => mkItem(100 + i, `مایع ظرفشویی ${i + 1}`, 'شوینده', 45000));
+  const largeCompact = selectCompactCatalogForAi([...mixedCatalog, ...fillers], cakeQuery, 30);
+  assert.equal(largeCompact.length, 30);
+  assert.equal(
+    largeCompact.some((c) => c.id === 1),
+    false,
+    'Ready-made vanilla cake must be pushed out of the compact catalog when cooking ingredients & fillers exist'
+  );
+
+  // Server & WordPress plugin prompt & intent parity
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes('isAiCookingOrBakingIntent'));
+  assert.ok(serverSrc.includes('محصول آماده'));
+
+  const aiPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/ai-assistant.php'),
+    'utf-8'
+  );
+  assert.ok(aiPhp.includes('function zabilo_is_ai_cooking_intent('));
+  assert.ok(aiPhp.includes('محصول آماده'));
+});

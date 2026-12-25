@@ -3553,7 +3553,7 @@ export async function askZebiloAiAssistant(params: {
     try {
       const compactPayload = params.catalog
         .filter((p) => p && p.inStock && p.price > 0)
-        .slice(0, 350)
+        .slice(0, 500)
         .map((p) => ({
           id: p.id,
           wpProductId: p.wpProductId,

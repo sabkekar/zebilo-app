@@ -5065,30 +5065,152 @@ export function extractJsonObjectFromAiText(raw: string): Record<string, unknown
   return null;
 }
 
+const AI_RECIPE_INGREDIENT_MAP: Array<{ triggers: string[]; ingredients: string[] }> = [
+  {
+    triggers: ['کیک', 'کاپ کیک', 'پنکیک', 'شیرینی', 'مافین', 'دسر', 'بیسکویت'],
+    ingredients: [
+      'آرد',
+      'ارد',
+      'شکر',
+      'تخم مرغ',
+      'روغن',
+      'کره',
+      'شیر',
+      'وانیل',
+      'بکینگ پودر',
+      'بیکینگ پودر',
+      'کاکائو',
+      'خامه',
+      'نشاسته',
+      'ماست',
+    ],
+  },
+  {
+    triggers: ['پیتزا', 'لازانیا'],
+    ingredients: ['آرد', 'خمیر', 'پنیر', 'پیتزا', 'سس', 'گوجه', 'قارچ', 'سوسیس', 'کالباس', 'ذرت', 'روغن', 'مخمر'],
+  },
+  {
+    triggers: ['ماکارونی', 'پاستا', 'اسپاگتی', 'رشته'],
+    ingredients: ['ماکارونی', 'پاستا', 'اسپاگتی', 'رب', 'گوجه', 'پنیر', 'خامه', 'روغن', 'قارچ', 'گوشت', 'مرغ', 'سیر'],
+  },
+  {
+    triggers: ['آش', 'سوپ', 'حلیم', 'عدسی'],
+    ingredients: ['عدس', 'نخود', 'لوبیا', 'رشته', 'جو', 'کشک', 'پیاز', 'رب', 'ادویه', 'مرغ', 'روغن'],
+  },
+  {
+    triggers: ['پلو', 'چلو', 'برنج', 'خورشت', 'خورش', 'قورمه', 'قیمه', 'فسنجان', 'کباب', 'جوجه'],
+    ingredients: ['برنج', 'روغن', 'لپه', 'لوبیا', 'رب', 'زعفران', 'آبلیمو', 'ادویه', 'سماق', 'ماست', 'گوشت', 'مرغ'],
+  },
+  {
+    triggers: ['کوکو', 'کتلت', 'املت', 'صبحانه', 'نیمرو'],
+    ingredients: ['تخم مرغ', 'روغن', 'نان', 'پنیر', 'کره', 'مربا', 'عسل', 'شیر', 'چای', 'ارده', 'شیره'],
+  },
+  {
+    triggers: ['سالاد', 'ساندویچ'],
+    ingredients: ['سس', 'مایونز', 'روغن زیتون', 'سرکه', 'آبلیمو', 'خیارشور', 'ذرت', 'نخودفرنگی', 'تن', 'ماست', 'گردو', 'نان'],
+  },
+];
+
+const AI_COOKING_INTENT_REGEX =
+  /بپزم|پختن|پخت|درست کنم|مواد اولیه|مواد لازم|طرز تهیه|رسپی|دستور پخت|میخوام درست|می‌خوام درست|بدرستم/;
+
+export function isAiCookingOrBakingIntent(query: string): boolean {
+  return AI_COOKING_INTENT_REGEX.test(normalizeSearchText(query));
+}
+
 export function selectCompactCatalogForAi(
   products: AppProduct[],
   queryHint: string,
-  maxItems = 180
+  maxItems = 260
 ): Array<{ id: number; name: string; cat: string; price: number }> {
-  const tokens = normalizeSearchText(queryHint)
+  const normQuery = normalizeSearchText(queryHint);
+  const rawTokens = normQuery
     .split(/\s+/)
     .filter((t) => t.length >= 2);
+
+  const ingredientBoosts = new Set<string>();
+  const cookingIntent = isAiCookingOrBakingIntent(normQuery);
+
+  for (const rule of AI_RECIPE_INGREDIENT_MAP) {
+    if (rule.triggers.some((trig) => normQuery.includes(normalizeSearchText(trig)))) {
+      for (const ing of rule.ingredients) {
+        ingredientBoosts.add(normalizeSearchText(ing));
+      }
+    }
+  }
+  if (cookingIntent && ingredientBoosts.size === 0) {
+    for (const base of ['آرد', 'شکر', 'تخم مرغ', 'روغن', 'کره', 'شیر', 'وانیل', 'بکینگ پودر', 'برنج', 'رب', 'ماکارونی', 'ادویه', 'نمک']) {
+      ingredientBoosts.add(normalizeSearchText(base));
+    }
+  }
+
+  const readyMadeKeywords = [
+    'کیک آماده',
+    'کیک صبحانه',
+    'تی تاب',
+    'کلوچه',
+    'ویفر',
+    'بیسکویت',
+    'اسنک',
+    'چیپس',
+    'پفک',
+    'پیتزا آماده',
+    'لازانیا آماده',
+    'بستنی',
+  ];
+  const cakeProductRegex = /(?:^|\s)(کیک|کاپ کیک|مافین|پنکیک)(?:\s|$)/;
+  const bakingMixOrToolRegex = /پودر کیک|مخلوط کیک|قالب|اسانس|بکینگ|بیکینگ|خمیر/;
+
+  const matchesIngredient = (text: string, ing: string): boolean => {
+    if (!text.includes(ing)) return false;
+    // Prevent "شیر" from matching "شیرینی" / "شیرین"
+    if (ing === 'شیر' && /(?:^|\s)شیرین/.test(text) && !/(?:^|\s)شیر(?:\s|$)/.test(text)) {
+      return false;
+    }
+    return true;
+  };
 
   const scored = products
     .filter((p) => p && p.inStock && Number(p.price) > 0)
     .map((p) => {
-      const hay = normalizeSearchText(`${p.name} ${p.categoryName}`);
+      const nameNorm = normalizeSearchText(p.name);
+      const catNorm = normalizeSearchText(p.categoryName);
+      const hay = `${nameNorm} ${catNorm}`;
       let score = 0;
-      for (const t of tokens) {
-        if (hay.includes(t)) score += 3;
+
+      const isReadyMade =
+        cookingIntent &&
+        ingredientBoosts.size > 0 &&
+        !bakingMixOrToolRegex.test(nameNorm) &&
+        (readyMadeKeywords.some((rm) => nameNorm.includes(normalizeSearchText(rm))) ||
+          (cakeProductRegex.test(nameNorm) && !nameNorm.includes('پودر') && !nameNorm.includes('پنیر')));
+
+      if (isReadyMade) {
+        score -= 15;
+      } else {
+        for (const ing of ingredientBoosts) {
+          if (matchesIngredient(nameNorm, ing)) {
+            score += 10;
+          } else if (matchesIngredient(catNorm, ing)) {
+            score += 4;
+          }
+        }
       }
+
+      for (const t of rawTokens) {
+        if (hay.includes(t)) {
+          // Avoid letting ready-made products drown out raw ingredients on cooking prompts
+          score += cookingIntent ? (isReadyMade ? 0 : 1) : 3;
+        }
+      }
+
       return { p, score };
     })
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return (b.p.salesCount || 0) - (a.p.salesCount || 0);
     })
-    .slice(0, Math.max(30, Math.min(300, maxItems)));
+    .slice(0, Math.max(30, Math.min(400, maxItems)));
 
   return scored.map(({ p }) => ({
     id: p.id,

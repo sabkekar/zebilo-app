@@ -35,6 +35,7 @@ import {
   sanitizeSafeUpdateUrl,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
+  isAiCookingOrBakingIntent,
   normalizeOpenAiCompatibleBaseUrl,
   selectCompactCatalogForAi,
   toPersianDigits,
@@ -3640,7 +3641,7 @@ async function startServer() {
     // Build verified product list strictly from client-supplied real catalog snapshot (re-checked for price/stock)
     const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
     const safeProducts: AppProduct[] = [];
-    for (const entry of rawCatalog.slice(0, 400)) {
+    for (const entry of rawCatalog.slice(0, 500)) {
       if (!entry || typeof entry !== 'object') continue;
       const p = entry as Partial<AppProduct>;
       const id = Number(p.id || 0);
@@ -3688,18 +3689,25 @@ async function startServer() {
       return;
     }
 
-    const compactCatalog = selectCompactCatalogForAi(safeProducts, message, 180);
+    const cookingIntent = isAiCookingOrBakingIntent(message);
+    const compactCatalog = selectCompactCatalogForAi(safeProducts, message, 260);
     const systemPrompt = [
       'تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.',
       'قوانین بسیار مهم:',
       '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
       '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
-      '3. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
+      '3. **بسیار مهم برای آشپزی و شیرینی‌پزی**: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.',
+      '4. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
       '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
-      '4. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
+      '5. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
+      cookingIntent
+        ? 'توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!'
+        : '',
       'کاتالوگ کالاهای موجود (id, name, cat, price به تومان):',
       JSON.stringify(compactCatalog),
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       { role: 'system', content: systemPrompt },
