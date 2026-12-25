@@ -2096,7 +2096,7 @@ function zabilo_render_ai_assistant_page() {
     $api_key = $clear_key ? '' : ($new_key !== '' ? $new_key : (string) $current['api_key']);
     $model = sanitize_text_field(wp_unslash((string) ($_POST['ai_model'] ?? 'gpt-4o-mini'))) ?: 'gpt-4o-mini';
     $daily_limit = max(1, min(200, (int) ($_POST['ai_daily_limit'] ?? 15)));
-    $max_catalog = max(30, min(300, (int) ($_POST['ai_max_catalog_items'] ?? 180)));
+    $max_catalog = max(40, min(120, (int) ($_POST['ai_max_catalog_items'] ?? 70)));
 
     update_option(ZABILO_AI_SETTINGS_OPTION, array(
       'enabled'           => $enabled,
@@ -2159,7 +2159,7 @@ function zabilo_render_ai_assistant_page() {
             <th>آدرس Base URL سرویس</th>
             <td>
               <input type="url" dir="ltr" class="regular-text" style="width:100%;max-width:420px;" name="ai_base_url" value="<?php echo esc_attr($cfg['base_url']); ?>" placeholder="https://api.gapgpt.app/v1" />
-              <p class="description">مثلاً <code>https://api.gapgpt.app/v1</code> یا <code>https://api.gapgpt.ir/v1</code> (اگر <code>/v1</code> نداشته باشد خودکار اضافه می‌شود).</p>
+              <p class="description">مثلاً <code>https://api.gapgpt.app/v1</code> یا آدرس سازگار با OpenAI گوگل استودیو (<code>https://generativelanguage.googleapis.com/v1beta/openai</code>).</p>
             </td>
           </tr>
           <tr>
@@ -2191,8 +2191,8 @@ function zabilo_render_ai_assistant_page() {
           <tr>
             <th>حداکثر کالای ارسالی به مدل</th>
             <td>
-              <input type="number" dir="ltr" min="30" max="300" name="ai_max_catalog_items" value="<?php echo esc_attr($cfg['max_catalog_items']); ?>" style="width:100px;" />
-              <p class="description">تعداد کالاهای موجود که در هر درخواست برای هوش مصنوعی ارسال می‌شوند (پیشنهاد: ۱۵۰ تا ۲۰۰).</p>
+              <input type="number" dir="ltr" min="40" max="120" name="ai_max_catalog_items" value="<?php echo esc_attr($cfg['max_catalog_items']); ?>" style="width:100px;" />
+              <p class="description">تعداد کالاهای موجود که در هر درخواست برای هوش مصنوعی ارسال می‌شوند (پیشنهاد اقتصادی: ۷۰).</p>
             </td>
           </tr>
         </table>

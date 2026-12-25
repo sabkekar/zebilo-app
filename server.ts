@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer as createViteServer } from 'vite';
+import { GoogleGenAI } from '@google/genai';
 import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
   APP_VERSION,
@@ -3639,24 +3640,78 @@ async function startServer() {
   const AI_RESPONSE_CACHE_TTL_MS = 30 * 60 * 1000;
   const aiResponseCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
 
+  let cachedGeminiClient: GoogleGenAI | null = null;
+  let cachedGeminiKey = '';
+  const getGeminiClient = (apiKey: string): GoogleGenAI => {
+    if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+      cachedGeminiKey = apiKey;
+      cachedGeminiClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+    }
+    return cachedGeminiClient;
+  };
+
+  type ResolvedServerAiProvider =
+    | { enabled: false; kind: 'none'; model: ''; apiKey: ''; baseUrl: '' }
+    | { enabled: true; kind: 'gemini'; model: string; apiKey: string; baseUrl: '' }
+    | { enabled: true; kind: 'openai_compatible'; model: string; apiKey: string; baseUrl: string };
+
+  const resolveServerAiProvider = (): ResolvedServerAiProvider => {
+    const enabledFlag = String(process.env.AI_ASSISTANT_ENABLED ?? 'true').trim().toLowerCase();
+    if (enabledFlag === 'false' || enabledFlag === '0' || enabledFlag === 'off') {
+      return { enabled: false, kind: 'none', model: '', apiKey: '', baseUrl: '' };
+    }
+    const mode = String(process.env.AI_PROVIDER || 'auto').trim().toLowerCase();
+    const geminiKey = String(process.env.GEMINI_API_KEY || '').trim();
+    const geminiModel = String(process.env.GEMINI_MODEL || 'gemini-helium').trim() || 'gemini-helium';
+    const gapgptKey = String(process.env.GAPGPT_API_KEY || '').trim();
+    const gapgptBase = String(process.env.GAPGPT_BASE_URL || '').trim();
+    const gapgptModel = String(process.env.GAPGPT_MODEL || 'gpt-4o-mini').trim() || 'gpt-4o-mini';
+
+    if (mode === 'gemini') {
+      return geminiKey
+        ? { enabled: true, kind: 'gemini', model: geminiModel, apiKey: geminiKey, baseUrl: '' }
+        : { enabled: false, kind: 'none', model: '', apiKey: '', baseUrl: '' };
+    }
+    if (mode === 'gapgpt') {
+      return gapgptKey && gapgptBase
+        ? { enabled: true, kind: 'openai_compatible', model: gapgptModel, apiKey: gapgptKey, baseUrl: gapgptBase }
+        : { enabled: false, kind: 'none', model: '', apiKey: '', baseUrl: '' };
+    }
+    // auto: prefer GapGPT if explicitly configured (Iran-friendly), otherwise fall back to Gemini API
+    if (gapgptKey && gapgptBase) {
+      return { enabled: true, kind: 'openai_compatible', model: gapgptModel, apiKey: gapgptKey, baseUrl: gapgptBase };
+    }
+    if (geminiKey) {
+      return { enabled: true, kind: 'gemini', model: geminiModel, apiKey: geminiKey, baseUrl: '' };
+    }
+    return { enabled: false, kind: 'none', model: '', apiKey: '', baseUrl: '' };
+  };
+
   app.get('/api/ai/status', (_req, res) => {
-    const apiKey = String(process.env.GAPGPT_API_KEY || '').trim();
-    const baseUrl = String(process.env.GAPGPT_BASE_URL || '').trim();
+    const provider = resolveServerAiProvider();
     res.json({
-      configured: apiKey.length > 0 && baseUrl.length > 0,
+      configured: provider.enabled,
+      enabled: provider.enabled,
+      provider: provider.kind === 'none' ? undefined : provider.kind,
     });
   });
 
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
-    const apiKey = String(process.env.GAPGPT_API_KEY || '').trim();
-    const rawBaseUrl = String(process.env.GAPGPT_BASE_URL || '').trim();
-    const model = String(process.env.GAPGPT_MODEL || 'gpt-4o-mini').trim() || 'gpt-4o-mini';
+    const provider = resolveServerAiProvider();
+    const model = provider.model;
 
-    if (!apiKey || !rawBaseUrl) {
+    if (!provider.enabled) {
+      const enabledFlag = String(process.env.AI_ASSISTANT_ENABLED ?? 'true').trim().toLowerCase();
+      const explicitlyDisabled = enabledFlag === 'false' || enabledFlag === '0' || enabledFlag === 'off';
       res.status(503).json({
         ok: false,
-        code: 'not_configured',
-        message: 'کلید یا آدرس سرویس هوش مصنوعی روی سرور تنظیم نشده است.',
+        code: explicitlyDisabled ? 'disabled' : 'not_configured',
+        message: explicitlyDisabled
+          ? 'دستیار خرید هوشمند در حال حاضر غیرفعال است.'
+          : 'کلید یا آدرس سرویس هوش مصنوعی روی سرور تنظیم نشده است.',
       });
       return;
     }
@@ -3790,19 +3845,109 @@ async function startServer() {
       return;
     }
 
-    const baseUrl = normalizeOpenAiCompatibleBaseUrl(rawBaseUrl);
-    const endpoint = `${baseUrl}/chat/completions`;
-
     const callUpstreamChat = async (
       chatMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
       opts: { temperature: number; maxTokens: number; timeoutMs: number; useJsonMode?: boolean }
     ): Promise<{ ok: true; content: string; model: string } | { ok: false; status: number; message: string }> => {
+      const wantJson = opts.useJsonMode !== false;
+
+      // Path A: Google AI Studio / Gemini API via official @google/genai Interactions API
+      if (provider.kind === 'gemini') {
+        const ai = getGeminiClient(provider.apiKey);
+        const systemInstruction = chatMessages
+          .filter((m) => m.role === 'system')
+          .map((m) => m.content)
+          .join('\n')
+          .trim();
+        const nonSystem = chatMessages.filter((m) => m.role !== 'system');
+        const userInput =
+          nonSystem.length === 1
+            ? nonSystem[0].content
+            : nonSystem
+                .map((m) => `${m.role === 'assistant' ? 'دستیار' : 'مشتری'}: ${m.content}`)
+                .join('\n');
+
+        const supportsMinimalThinking =
+          provider.model === 'gemini-helium' || /flash-lite/i.test(provider.model);
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+        try {
+          const interaction = await Promise.race([
+            ai.interactions.create({
+              model: provider.model,
+              input: userInput,
+              ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+              store: false,
+              ...(supportsMinimalThinking
+                ? { generation_config: { thinking_level: 'minimal' } }
+                : {}),
+              ...(wantJson
+                ? { response_format: { type: 'text', mime_type: 'application/json' } }
+                : {}),
+            }),
+            new Promise<never>((_, reject) => {
+              controller.signal.addEventListener('abort', () => reject(new Error('TIMEOUT')));
+            }),
+          ]);
+          const content = String(interaction.output_text || '').trim();
+          if (!content) {
+            return { ok: false, status: 502, message: 'پاسخ هوش مصنوعی خالی بود.' };
+          }
+          return { ok: true, content, model: provider.model };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          const status = (err as { status?: number })?.status;
+          if (msg === 'TIMEOUT') {
+            return { ok: false, status: 504, message: 'زمان انتظار پاسخ از سرویس هوش مصنوعی تمام شد.' };
+          }
+          if (/User location is not supported/i.test(msg)) {
+            return {
+              ok: false,
+              status: 400,
+              message: 'موقعیت جغرافیایی سرور برای اتصال مستقیم به گوگل پشتیبانی نمی‌شود.',
+            };
+          }
+          if (status === 401 || status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+            return {
+              ok: false,
+              status: 502,
+              message: 'کلید Gemini API نامعتبر است. لطفاً آن را در بخش Secrets بررسی کنید.',
+            };
+          }
+          if (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
+            return {
+              ok: false,
+              status: 429,
+              message: 'سقف رایگان یا تعداد مجاز درخواست‌های Gemini API موقتاً پر شده است.',
+            };
+          }
+          if (status === 404 || /NOT_FOUND/i.test(msg)) {
+            return {
+              ok: false,
+              status: 502,
+              message: `مدل انتخاب‌شده (${provider.model}) در Gemini API پیدا نشد.`,
+            };
+          }
+          return {
+            ok: false,
+            status: 502,
+            message: 'پاسخ معتبری از Gemini API دریافت نشد.',
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      // Path B: GapGPT or any OpenAI-compatible Chat Completions endpoint
+      const baseUrl = normalizeOpenAiCompatibleBaseUrl(provider.baseUrl);
+      const endpoint = `${baseUrl}/chat/completions`;
       const execute = async (useJsonMode: boolean) => {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
         try {
           const payload: Record<string, unknown> = {
-            model,
+            model: provider.model,
             messages: chatMessages,
             temperature: opts.temperature,
             max_tokens: opts.maxTokens,
@@ -3813,7 +3958,7 @@ async function startServer() {
           return await fetch(endpoint, {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${apiKey}`,
+              Authorization: `Bearer ${provider.apiKey}`,
               'Content-Type': 'application/json',
               Accept: 'application/json',
             },
@@ -3825,7 +3970,6 @@ async function startServer() {
         }
       };
 
-      const wantJson = opts.useJsonMode !== false;
       let upstream = await execute(wantJson);
       let rawText = await upstream.text();
       if (wantJson && (upstream.status === 400 || upstream.status === 422) && /response_format/i.test(rawText)) {
@@ -3833,6 +3977,13 @@ async function startServer() {
         rawText = await upstream.text();
       }
       if (!upstream.ok) {
+        if (/User location is not supported/i.test(rawText)) {
+          return {
+            ok: false,
+            status: 400,
+            message: 'موقعیت جغرافیایی سرور برای اتصال مستقیم به گوگل پشتیبانی نمی‌شود.',
+          };
+        }
         if (upstream.status === 401 || upstream.status === 403) {
           return { ok: false, status: 502, message: 'کلید API یا دسترسی مدل در سرویس هوش مصنوعی نامعتبر است.' };
         }
@@ -3853,7 +4004,7 @@ async function startServer() {
       if (!content) {
         return { ok: false, status: 502, message: 'پاسخ هوش مصنوعی خالی بود.' };
       }
-      return { ok: true, content, model: data?.model || model };
+      return { ok: true, content, model: data?.model || provider.model };
     };
 
     const historyMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
@@ -3870,10 +4021,10 @@ async function startServer() {
       }
     }
 
-    // Check 30-minute cache for fresh single-turn requests (saves 100% cost on repeated/starter prompts)
+    // Check 30-minute cache for fresh single-turn requests (scoped per provider:model so switching providers stays fresh)
     const isFreshSingleTurn = historyMessages.length <= 1;
     const cacheKey = isFreshSingleTurn
-      ? `${normalizeSearchText(message)}|${budgetToman}|${Math.floor(safeProducts.length / 50)}`
+      ? `${provider.kind}:${provider.model}|${normalizeSearchText(message)}|${budgetToman}|${Math.floor(safeProducts.length / 50)}`
       : '';
     if (cacheKey) {
       const hit = aiResponseCache.get(cacheKey);

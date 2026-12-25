@@ -4975,7 +4975,7 @@ export function normalizeOpenAiCompatibleBaseUrl(rawUrl?: string | null): string
       return 'https://api.gapgpt.app/v1';
     }
     const normalized = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
-    return /\/v\d+$/i.test(normalized) ? normalized : `${normalized}/v1`;
+    return /\/v\d+[a-z]*(?:\/openai)?$/i.test(normalized) ? normalized : `${normalized}/v1`;
   } catch {
     return 'https://api.gapgpt.app/v1';
   }

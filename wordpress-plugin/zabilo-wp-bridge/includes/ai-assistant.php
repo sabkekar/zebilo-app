@@ -47,7 +47,7 @@ function zabilo_normalize_ai_base_url($raw_url) {
   // Remove trailing /chat/completions if pasted accidentally
   $clean = preg_replace('#/chat/completions$#i', '', $clean);
   $clean = rtrim((string) $clean, '/');
-  if (!preg_match('#/v\d+$#i', $clean)) {
+  if (!preg_match('#/v\d+[a-z]*(?:/openai)?$#i', $clean)) {
     $clean .= '/v1';
   }
   return $clean;

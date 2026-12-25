@@ -4113,4 +4113,49 @@ test('55. Zebilo AI cost optimizations: compact pipe-delimited catalog, smart pl
   assert.ok(aiPhp.includes("'max_tokens'  => 700"));
 });
 
+test('56. Zebilo AI supports Google AI Studio (/v1beta/openai + @google/genai Interactions API) and master enable/disable toggles', () => {
+  // 1. Google AI Studio OpenAI-compatible URL must NOT get an extra /v1 suffix
+  assert.equal(
+    normalizeOpenAiCompatibleBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai/'),
+    'https://generativelanguage.googleapis.com/v1beta/openai'
+  );
+  assert.equal(
+    normalizeOpenAiCompatibleBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'),
+    'https://generativelanguage.googleapis.com/v1beta/openai'
+  );
+  // Standard GapGPT root still gets /v1 appended
+  assert.equal(
+    normalizeOpenAiCompatibleBaseUrl('https://api.gapgpt.app'),
+    'https://api.gapgpt.app/v1'
+  );
+
+  // 2. Server wires @google/genai Interactions API with User-Agent, store:false, minimal thinking, provider routing, and kill switch
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes("import { GoogleGenAI } from '@google/genai';"));
+  assert.ok(serverSrc.includes("'User-Agent': 'aistudio-build'"));
+  assert.ok(serverSrc.includes('ai.interactions.create('));
+  assert.ok(serverSrc.includes('store: false'));
+  assert.ok(serverSrc.includes("thinking_level: 'minimal'"));
+  assert.ok(serverSrc.includes('process.env.AI_ASSISTANT_ENABLED'));
+  assert.ok(serverSrc.includes('process.env.AI_PROVIDER'));
+  assert.ok(serverSrc.includes('${provider.kind}:${provider.model}|'));
+  assert.ok(serverSrc.includes('User location is not supported'));
+
+  // 3. WP plugin normalizes /v1beta/openai properly and admin panel enforces 40..120 items + ai_enabled toggle
+  const aiPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/ai-assistant.php'),
+    'utf-8'
+  );
+  assert.ok(aiPhp.includes('#/v\\d+[a-z]*(?:/openai)?$#i'));
+
+  const adminPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/admin-pages.php'),
+    'utf-8'
+  );
+  assert.ok(adminPhp.includes('name="ai_enabled"'));
+  assert.ok(adminPhp.includes('min="40" max="120"'));
+  assert.ok(adminPhp.includes('https://generativelanguage.googleapis.com/v1beta/openai'));
+});
+
+
 
