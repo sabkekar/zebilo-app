@@ -984,6 +984,44 @@ export default function App() {
     [cartItems, appliedCoupon, remoteConfig.delivery, remoteConfig.bundles]
   );
 
+  const [isCartBubbleCollapsed, setIsCartBubbleCollapsed] = useState(false);
+  const isFloatingCartRoute =
+    route === 'home' ||
+    route === 'categories' ||
+    route === 'search' ||
+    route === 'orders' ||
+    route === 'profile';
+
+  useEffect(() => {
+    if (!isFloatingCartRoute || cartSummary.totalUnits <= 0 || typeof window === 'undefined') {
+      setIsCartBubbleCollapsed(false);
+      return;
+    }
+    let lastScrollY = window.scrollY;
+    let expandTimer: number | null = null;
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      // Only collapse on real vertical page scroll so horizontal shelf swipes stay unaffected
+      if (Math.abs(currentY - lastScrollY) < 6) return;
+      lastScrollY = currentY;
+      setIsCartBubbleCollapsed(true);
+      if (expandTimer !== null) {
+        window.clearTimeout(expandTimer);
+      }
+      expandTimer = window.setTimeout(() => {
+        setIsCartBubbleCollapsed(false);
+        expandTimer = null;
+      }, 650);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (expandTimer !== null) {
+        window.clearTimeout(expandTimer);
+      }
+    };
+  }, [isFloatingCartRoute, cartSummary.totalUnits]);
+
   const dueSubscriptions = useMemo(
     () => getDueSubscriptions(subscriptions),
     [subscriptions]
@@ -2423,61 +2461,83 @@ export default function App() {
         })}
       </nav>
 
-      {/* Smart Live Floating Cart Summary Bar (mobile & desktop, non-checkout browse views) */}
-      {cartSummary.totalUnits > 0 &&
-        (route === 'home' ||
-          route === 'categories' ||
-          route === 'search' ||
-          route === 'orders' ||
-          route === 'profile') && (
-          <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] left-3 right-3 sm:left-6 sm:right-auto sm:min-w-[330px] sm:max-w-md md:bottom-5 z-30 pointer-events-none">
-            <button
-              type="button"
-              data-testid="floating-cart-bubble"
-              onClick={() => navigateTo('cart')}
-              aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
-              className="pointer-events-auto w-full px-3.5 py-2.5 rounded-2xl bg-[#0F7B33] text-white shadow-xl shadow-emerald-950/25 flex items-center justify-between gap-3 hover:bg-[#0A5F26] active:scale-[0.99] transition"
+      {/* Smart Live Floating Cart Summary Bar (auto-collapses to basket icon on vertical scroll) */}
+      {cartSummary.totalUnits > 0 && isFloatingCartRoute && (
+        <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] left-3 right-3 sm:right-6 sm:left-auto sm:w-[350px] md:bottom-5 z-30 pointer-events-none flex justify-start">
+          <button
+            type="button"
+            data-testid="floating-cart-bubble"
+            data-collapsed={isCartBubbleCollapsed ? 'true' : 'false'}
+            onClick={() => navigateTo('cart')}
+            aria-label={`مشاهده سبد خرید (${toPersianDigits(cartSummary.totalUnits)} کالا)`}
+            className={`pointer-events-auto h-14 bg-[#0F7B33] text-white shadow-xl shadow-emerald-950/25 flex items-center hover:bg-[#0A5F26] active:scale-[0.98] rounded-2xl transition-[width,padding,box-shadow,background-color,transform] duration-500 ${
+              isCartBubbleCollapsed
+                ? 'w-14 px-2.5 justify-center gap-0 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-lg shadow-emerald-950/30'
+                : 'w-full px-3.5 justify-between gap-2.5 ease-[cubic-bezier(0.34,1.22,0.64,1)]'
+            }`}
+          >
+            <div
+              className={`flex items-center min-w-0 transition-all duration-500 ${
+                isCartBubbleCollapsed ? 'gap-0' : 'flex-1 gap-2.5'
+              }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="relative w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                  <svg viewBox="0 0 36 36" className="w-5 h-5" aria-hidden="true">
-                    <path
-                      d="M11 15 C11 8.5, 25 8.5, 25 15"
-                      fill="none"
-                      stroke="#FFFFFF"
-                      strokeWidth="2.8"
-                      strokeLinecap="round"
-                    />
-                    <rect x="4" y="14" width="28" height="3.2" rx="1.6" fill="#FFFFFF" />
-                    <path
-                      d="M6.5 17.5 H29.5 L27 28.5 C26.6 30.2 25.2 31.2 23.5 31.2 H12.5 C10.8 31.2 9.4 30.2 9 28.5 L6.5 17.5 Z"
-                      fill="#FFFFFF"
-                    />
-                  </svg>
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0F7B33] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
-                    {toPersianDigits(cartSummary.totalUnits)}
-                  </span>
-                </div>
-
-                <div className="text-right min-w-0">
-                  <p className="text-xs font-extrabold truncate tabular-nums">
-                    {toPersianDigits(cartSummary.totalUnits)} کالا · {formatToman(cartSummary.subtotal)}
-                  </p>
-                  <p className="text-[11px] text-emerald-100 truncate tabular-nums">
-                    {cartSummary.remainingForFreeShipping === 0
-                      ? 'ارسال رایگان فعال شد'
-                      : `${formatToman(cartSummary.remainingForFreeShipping)} تا ارسال رایگان`}
-                  </p>
-                </div>
+              <div
+                className={`relative w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0 transition-transform duration-500 ease-[cubic-bezier(0.34,1.25,0.64,1)] ${
+                  isCartBubbleCollapsed ? 'scale-105' : 'scale-100'
+                }`}
+              >
+                <svg viewBox="0 0 36 36" className="w-5 h-5" aria-hidden="true">
+                  <path
+                    d="M11 15 C11 8.5, 25 8.5, 25 15"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                  />
+                  <rect x="4" y="14" width="28" height="3.2" rx="1.6" fill="#FFFFFF" />
+                  <path
+                    d="M6.5 17.5 H29.5 L27 28.5 C26.6 30.2 25.2 31.2 23.5 31.2 H12.5 C10.8 31.2 9.4 30.2 9 28.5 L6.5 17.5 Z"
+                    fill="#FFFFFF"
+                  />
+                </svg>
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-[#0F7B33] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
+                  {toPersianDigits(cartSummary.totalUnits)}
+                </span>
               </div>
 
-              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shrink-0">
-                <span>مشاهده سبد</span>
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </span>
-            </button>
-          </div>
-        )}
+              <div
+                aria-hidden={isCartBubbleCollapsed}
+                className={`text-right min-w-0 overflow-hidden whitespace-nowrap transition-all ease-out ${
+                  isCartBubbleCollapsed
+                    ? 'max-w-0 opacity-0 translate-x-2 duration-200 delay-0'
+                    : 'flex-1 max-w-[240px] opacity-100 translate-x-0 duration-300 delay-100'
+                }`}
+              >
+                <p className="text-xs font-extrabold truncate tabular-nums">
+                  {toPersianDigits(cartSummary.totalUnits)} کالا · {formatToman(cartSummary.subtotal)}
+                </p>
+                <p className="text-[11px] text-emerald-100 truncate tabular-nums">
+                  {cartSummary.remainingForFreeShipping === 0
+                    ? 'ارسال رایگان فعال شد'
+                    : `${formatToman(cartSummary.remainingForFreeShipping)} تا ارسال رایگان`}
+                </p>
+              </div>
+            </div>
+
+            <span
+              aria-hidden={isCartBubbleCollapsed}
+              className={`inline-flex items-center gap-1 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shrink-0 overflow-hidden whitespace-nowrap transition-all ease-out ${
+                isCartBubbleCollapsed
+                  ? 'max-w-0 opacity-0 scale-90 px-0 py-0 duration-150 delay-0'
+                  : 'max-w-[130px] opacity-100 scale-100 px-2.5 py-1.5 duration-300 delay-150'
+              }`}
+            >
+              <span>مشاهده سبد</span>
+              <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Double-Back Exit Toast */}
       {backExitNotice && (

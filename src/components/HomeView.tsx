@@ -766,193 +766,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* One-Tap Repeat Last Order Shortcut */}
-      {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (
-        <section
-          aria-label="تکرار سریع آخرین سفارش"
-          className="rounded-3xl bg-white border border-[#D4EAD9] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center -space-x-2 space-x-reverse shrink-0">
-              {lastOrderPlan.addableItems.slice(0, 3).map(({ product }) => (
-                <div
-                  key={product.id}
-                  className="w-11 h-11 rounded-xl bg-[#FAFDFB] border border-[#D4EAD9] overflow-hidden flex items-center justify-center"
-                >
-                  <ProductVisual
-                    image={product.image}
-                    visualKey={product.visualKey}
-                    name={product.name}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-slate-900">
-                تکرار آخرین سفارش (#{toPersianDigits(lastOrder.orderNumber)})
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                {toPersianDigits(lastOrderPlan.addedUnits)} قلم کالای موجود آماده افزودن به سبد
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onReorderOrder(lastOrder)}
-            className="h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>خرید مجدد یکجا</span>
-          </button>
-        </section>
-      )}
-
-      {/* Due Recurring Subscription Reminder */}
-      {dueSubscriptions.length > 0 && onOrderDueSubscription && (
-        <section
-          aria-label="یادآور خرید دوره‌ای"
-          data-testid="home-due-subscriptions"
-          className="rounded-3xl bg-[#FFF8EB] border border-[#F5DCB0] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-              <CalendarClock className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-extrabold text-amber-950 truncate">
-                زمان سفارش دوره‌ای «{dueSubscriptions[0].title}» رسیده است
-              </p>
-              <p className="text-[11px] text-amber-800/90 mt-0.5 tabular-nums truncate">
-                {toPersianDigits(dueSubscriptions[0].items.length)} قلم کالا · هر{' '}
-                {toPersianDigits(dueSubscriptions[0].cadenceDays)} روز یک‌بار
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onOrderDueSubscription(dueSubscriptions[0])}
-              className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
-            >
-              افزودن به سبد
-            </button>
-            {onOpenQuickBuy && (
-              <button
-                type="button"
-                onClick={onOpenQuickBuy}
-                className="h-9 px-3 rounded-xl bg-white border border-[#E9D1A1] text-amber-900 text-xs font-bold hover:bg-amber-50 transition"
-              >
-                مدیریت
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Ready-Made Promo Bundles Carousel */}
-      {resolvedBundles.length > 0 && onAddBundle && (
-        <section
-          aria-label="پکیج‌های آماده با تخفیف ترکیبی"
-          data-testid="home-promo-bundles"
-          className="space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Package className="w-4 h-4 text-[#0F7B33]" />
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                پکیج‌های اقتصادی آماده
-              </h2>
-            </div>
-            <span className="text-[11px] font-bold text-[#0F7B33]">
-              تخفیف ترکیبی خودکار
-            </span>
-          </div>
-
-          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
-            {resolvedBundles.map((resolved) => (
-              <article
-                key={resolved.bundle.id}
-                className="w-[272px] sm:w-[292px] shrink-0 rounded-3xl bg-white border border-[#D4EAD9] p-4 flex flex-col justify-between gap-3 shadow-2xs"
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-extrabold text-slate-900 line-clamp-1">
-                        {resolved.bundle.title}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
-                        {resolved.bundle.subtitle}
-                      </p>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums ${
-                        resolved.bundle.discountPercent > 0
-                          ? 'bg-[#FFE8E6] text-[#D9382E]'
-                          : 'bg-[#E9F5EC] text-[#0F7B33]'
-                      }`}
-                    >
-                      {resolved.bundle.discountPercent > 0
-                        ? `${toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف`
-                        : resolved.bundle.badge || 'پیشنهاد هوشمند'}
-                    </span>
-                  </div>
-                  {resolved.replacedCount && resolved.replacedCount > 0 ? (
-                    <p className="text-[10px] font-semibold text-[#0F7B33]">
-                      شامل جایگزین موجود از همان دسته‌بندی
-                    </p>
-                  ) : null}
-
-                  <div className="flex items-center gap-1.5">
-                    {resolved.matchedItems.slice(0, 4).map(({ product, quantity }) => (
-                      <div
-                        key={product.id}
-                        title={`${product.name} (×${quantity})`}
-                        className="relative w-12 h-12 rounded-xl bg-[#FAFDFB] border border-slate-100 p-0.5 flex items-center justify-center overflow-hidden"
-                      >
-                        <ProductVisual
-                          image={product.thumbnail || product.image}
-                          visualKey={product.visualKey}
-                          name={product.name}
-                        />
-                        {quantity > 1 && (
-                          <span className="absolute bottom-0 left-0 px-1 rounded-tr-md bg-[#0F7B33] text-white text-[9px] font-bold tabular-nums">
-                            ×{toPersianDigits(quantity)}
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <div className="min-w-0">
-                    {resolved.discountAmount > 0 && (
-                      <p className="text-[10px] text-slate-400 line-through tabular-nums">
-                        {formatToman(resolved.originalTotal)}
-                      </p>
-                    )}
-                    <p className="text-sm font-black text-[#0F7B33] tabular-nums">
-                      {formatToman(resolved.finalPrice)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid={`add-bundle-${resolved.bundle.id}`}
-                    onClick={() => onAddBundle(resolved)}
-                    className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>افزودن پکیج</span>
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
       {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
       {activeBanners.length > 0 && currentSlide && (
       <section
@@ -1067,6 +880,195 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
       </section>
+      )}
+
+      {/* One-Tap Repeat Last Order Shortcut */}
+      {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (
+        <section
+          aria-label="تکرار سریع آخرین سفارش"
+          className="rounded-3xl bg-white border border-[#D4EAD9] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center -space-x-2 space-x-reverse shrink-0">
+              {lastOrderPlan.addableItems.slice(0, 3).map(({ product }) => (
+                <div
+                  key={product.id}
+                  className="w-11 h-11 rounded-xl bg-[#FAFDFB] border border-[#D4EAD9] overflow-hidden flex items-center justify-center"
+                >
+                  <ProductVisual
+                    image={product.image}
+                    visualKey={product.visualKey}
+                    name={product.name}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                تکرار آخرین سفارش (#{toPersianDigits(lastOrder.orderNumber)})
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                {toPersianDigits(lastOrderPlan.addedUnits)} قلم کالای موجود آماده افزودن به سبد
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onReorderOrder(lastOrder)}
+            className="h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>خرید مجدد یکجا</span>
+          </button>
+        </section>
+      )}
+
+      {/* Due Recurring Subscription Reminder */}
+      {dueSubscriptions.length > 0 && onOrderDueSubscription && (
+        <section
+          aria-label="یادآور خرید دوره‌ای"
+          data-testid="home-due-subscriptions"
+          className="rounded-3xl bg-[#FFF8EB] border border-[#F5DCB0] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <CalendarClock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-amber-950 truncate">
+                زمان سفارش دوره‌ای «{dueSubscriptions[0].title}» رسیده است
+              </p>
+              <p className="text-[11px] text-amber-800/90 mt-0.5 tabular-nums truncate">
+                {toPersianDigits(dueSubscriptions[0].items.length)} قلم کالا · هر{' '}
+                {toPersianDigits(dueSubscriptions[0].cadenceDays)} روز یک‌بار
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOrderDueSubscription(dueSubscriptions[0])}
+              className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold hover:bg-[#0A5F26] transition"
+            >
+              افزودن به سبد
+            </button>
+            {onOpenQuickBuy && (
+              <button
+                type="button"
+                onClick={onOpenQuickBuy}
+                className="h-9 px-3 rounded-xl bg-white border border-[#E9D1A1] text-amber-900 text-xs font-bold hover:bg-amber-50 transition"
+              >
+                مدیریت
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Ready-Made Promo Bundles Carousel */}
+      {resolvedBundles.length > 0 && onAddBundle && (
+        <section
+          aria-label="زنبیلت رو سریع پر کن"
+          data-testid="home-promo-bundles"
+          className="space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-[#0F7B33]" />
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                زنبیلت رو سریع پر کن
+              </h2>
+            </div>
+            {resolvedBundles.some((r) => r.bundle.discountPercent > 0) && (
+              <span className="text-[11px] font-bold text-[#0F7B33]">
+                تخفیف ترکیبی خودکار
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+            {resolvedBundles.map((resolved) => (
+              <article
+                key={resolved.bundle.id}
+                className="w-[272px] sm:w-[292px] shrink-0 rounded-3xl bg-white border border-[#D4EAD9] p-4 flex flex-col justify-between gap-3 shadow-2xs"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-extrabold text-slate-900 line-clamp-1">
+                        {resolved.bundle.title}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                        {resolved.bundle.subtitle}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap shrink-0 tabular-nums ${
+                        resolved.bundle.discountPercent > 0
+                          ? 'bg-[#FFE8E6] text-[#D9382E]'
+                          : 'bg-[#E9F5EC] text-[#0F7B33]'
+                      }`}
+                    >
+                      {resolved.bundle.discountPercent > 0
+                        ? `${toPersianDigits(resolved.bundle.discountPercent)}٪ تخفیف`
+                        : resolved.bundle.badge || 'پیشنهاد هوشمند'}
+                    </span>
+                  </div>
+                  {resolved.replacedCount && resolved.replacedCount > 0 ? (
+                    <p className="text-[10px] font-semibold text-[#0F7B33]">
+                      شامل جایگزین موجود از همان دسته‌بندی
+                    </p>
+                  ) : null}
+
+                  <div className="flex items-center gap-1.5">
+                    {resolved.matchedItems.slice(0, 4).map(({ product, quantity }) => (
+                      <div
+                        key={product.id}
+                        title={`${product.name} (×${quantity})`}
+                        className="relative w-12 h-12 rounded-xl bg-[#FAFDFB] border border-slate-100 p-0.5 flex items-center justify-center overflow-hidden"
+                      >
+                        <ProductVisual
+                          image={product.thumbnail || product.image}
+                          visualKey={product.visualKey}
+                          name={product.name}
+                        />
+                        {quantity > 1 && (
+                          <span className="absolute bottom-0 left-0 px-1 rounded-tr-md bg-[#0F7B33] text-white text-[9px] font-bold tabular-nums">
+                            ×{toPersianDigits(quantity)}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="min-w-0">
+                    {resolved.discountAmount > 0 && (
+                      <p className="text-[10px] text-slate-400 line-through tabular-nums">
+                        {formatToman(resolved.originalTotal)}
+                      </p>
+                    )}
+                    <p className="text-sm font-black text-[#0F7B33] tabular-nums">
+                      {formatToman(resolved.finalPrice)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`add-bundle-${resolved.bundle.id}`}
+                    onClick={() => onAddBundle(resolved)}
+                    className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>افزودن پکیج</span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Smart Consumption-Cycle Reorder Reminders */}
