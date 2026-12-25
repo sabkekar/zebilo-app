@@ -29,6 +29,7 @@ import {
   toPersianDigits,
   validateProductReviewInput,
   validateReferralPhone,
+  type AiAssistantPlanResponse,
   type AppCategory,
   type AppOrder,
   type AppProduct,
@@ -528,6 +529,10 @@ function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloR
             ...raw.cashback,
           }
         : SEED_REMOTE_CONFIG.cashback,
+    aiAssistant:
+      raw.aiAssistant && typeof raw.aiAssistant === 'object'
+        ? { enabled: Boolean(raw.aiAssistant.enabled) }
+        : { enabled: false },
   };
 }
 
@@ -3518,4 +3523,108 @@ export async function cancelPendingOrder(orderIdOrWpId: {
   return { ok: false, message: 'سفارش در انتظار پرداخت یافت نشد.' };
 }
 
+export async function getAiAssistantStatus(): Promise<{ configured: boolean }> {
+  if (typeof window === 'undefined' || isNativeCapacitorRuntime()) {
+    return { configured: false };
+  }
+  try {
+    const res = await fetch('/api/ai/status', { method: 'GET' });
+    if (!res.ok) return { configured: false };
+    const data = (await res.json()) as { configured?: boolean };
+    return { configured: Boolean(data?.configured) };
+  } catch {
+    return { configured: false };
+  }
+}
 
+export async function askZebiloAiAssistant(params: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  catalog: AppProduct[];
+  budgetToman?: number;
+}): Promise<AiAssistantPlanResponse> {
+  const cleanMsg = params.message.trim();
+  if (cleanMsg.length < 2) {
+    return { ok: false, message: 'لطفاً درخواست خرید خود را بنویسید.' };
+  }
+
+  // 1. In web/preview runtime, try Express server proxy first (uses AI Studio Secrets securely)
+  if (!isNativeCapacitorRuntime()) {
+    try {
+      const compactPayload = params.catalog
+        .filter((p) => p && p.inStock && p.price > 0)
+        .slice(0, 350)
+        .map((p) => ({
+          id: p.id,
+          wpProductId: p.wpProductId,
+          name: p.name,
+          subtitle: p.subtitle,
+          categoryId: p.categoryId,
+          categoryName: p.categoryName,
+          price: p.price,
+          originalPrice: p.originalPrice,
+          discountPercent: p.discountPercent,
+          inStock: p.inStock,
+          stockQuantity: p.stockQuantity,
+          visualKey: p.visualKey,
+          image: p.image,
+          salesCount: p.salesCount,
+        }));
+
+      const res = await fetch('/api/ai/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: cleanMsg,
+          history: params.history.slice(-6),
+          budgetToman: params.budgetToman || 0,
+          catalog: compactPayload,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AiAssistantPlanResponse;
+      if (res.ok && data.ok) {
+        return data;
+      }
+      if (data.code !== 'not_configured') {
+        return {
+          ok: false,
+          code: data.code,
+          message: data.message || 'پاسخ معتبری از دستیار هوشمند دریافت نشد.',
+        };
+      }
+    } catch {
+      // Fall through to WordPress bridge endpoint
+    }
+  }
+
+  // 2. Native Android app / WordPress bridge endpoint (reads GapGPT key from WP Admin securely)
+  try {
+    const token = await ensureNativeTokenLoaded();
+    const headers = token
+      ? buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' })
+      : { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/ai/assistant`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        message: cleanMsg,
+        history: params.history.slice(-6),
+        budgetToman: params.budgetToman || 0,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as AiAssistantPlanResponse;
+    if (res.ok && data.ok) {
+      return data;
+    }
+    return {
+      ok: false,
+      code: data.code,
+      message: data.message || 'دستیار هوشمند در حال حاضر در دسترس نیست.',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'عدم دسترسی به سرویس دستیار هوشمند. لطفاً اینترنت خود را بررسی کنید.',
+    };
+  }
+}

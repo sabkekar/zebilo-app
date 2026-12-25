@@ -103,6 +103,12 @@ add_action('woocommerce_admin_order_data_after_shipping_address', function ($ord
   if ($wallet_used > 0) {
     echo '<p style="margin:0 0 6px;color:#0f7b33;"><strong>کسرشده از کیف پول زبیلو:</strong> ' . esc_html(number_format($wallet_used)) . ' تومان</p>';
   }
+  $cashback_amount = (int) $order->get_meta('_zabilo_cashback_amount');
+  if ($cashback_amount > 0) {
+    $cashback_credited = $order->get_meta('_zabilo_cashback_credited') === '1';
+    $cb_status_text = $cashback_credited ? 'واریز شده به کیف پول' : 'در انتظار تکمیل سفارش';
+    echo '<p style="margin:0 0 6px;color:#0f7b33;"><strong>کش‌بک سفارش:</strong> ' . esc_html(number_format($cashback_amount)) . ' تومان <span style="color:#646970;font-size:11px;">(' . esc_html($cb_status_text) . ')</span></p>';
+  }
 
   $existing_mission = function_exists('zabilo_get_mission_by_order') ? zabilo_get_mission_by_order($order->get_id()) : null;
   $mission_locked = ($order->get_status() === 'completed') || (is_array($existing_mission) && ($existing_mission['status'] ?? '') === 'delivered');
@@ -210,6 +216,15 @@ add_action('admin_menu', function () {
     'manage_options',
     'zabilo-wallet-referrals',
     'zabilo_render_wallet_referrals_page'
+  );
+
+  add_submenu_page(
+    'zabilo-app-bridge',
+    'دستیار خرید هوشمند (Zebilo AI)',
+    'دستیار هوشمند (AI)',
+    'manage_options',
+    'zabilo-ai-assistant',
+    'zabilo_render_ai_assistant_page'
   );
 });
 
@@ -593,17 +608,39 @@ function zabilo_render_wallet_referrals_page() {
   $err = '';
 
   if (isset($_POST['zabilo_save_ref_settings']) && check_admin_referer('zabilo_manage_wallet_settings')) {
+    $existing_cfg = zabilo_get_wallet_referral_settings();
     $reward_amount = max(0, (int) ($_POST['reward_amount'] ?? 50000));
     $signup_gift_amount = max(0, (int) ($_POST['signup_gift_amount'] ?? 0));
     $download_url = esc_url_raw(wp_unslash((string) ($_POST['download_url'] ?? '')), array('http', 'https')) ?: home_url('/');
     $invite_template = sanitize_textarea_field(wp_unslash((string) ($_POST['invite_template'] ?? '')));
-    update_option(ZABILO_WALLET_SETTINGS_OPTION, array(
+    update_option(ZABILO_WALLET_SETTINGS_OPTION, array_merge($existing_cfg, array(
       'reward_amount'      => $reward_amount,
       'signup_gift_amount' => $signup_gift_amount,
       'download_url'       => $download_url,
       'invite_template'    => $invite_template ?: "سلام! برای خرید آنلاین محصولات تازه، اپلیکیشن زبیلو را نصب کن:\n{link}",
-    ));
+    )));
     $notice = 'تنظیمات هدیه ثبت‌نام، پاداش دعوت از دوستان و لینک دانلود ذخیره شد.';
+  }
+
+  if (isset($_POST['zabilo_save_cashback_settings']) && check_admin_referer('zabilo_manage_cashback_settings')) {
+    $existing_cfg = zabilo_get_wallet_referral_settings();
+    $cb_enabled = !empty($_POST['cashback_enabled']);
+    $cb_pct_raw = (float) wp_unslash((string) ($_POST['cashback_percent'] ?? '0'));
+    if (!is_finite($cb_pct_raw)) {
+      $cb_pct_raw = 0;
+    }
+    $cb_percent = round(max(0, min(50, $cb_pct_raw)), 2);
+    $cb_min = max(0, (int) ($_POST['cashback_min_order_amount'] ?? 0));
+    $cb_max = max(0, (int) ($_POST['cashback_max_per_order'] ?? 0));
+    $cb_days = max(1, min(365, (int) ($_POST['cashback_expiry_days'] ?? 14)));
+    update_option(ZABILO_WALLET_SETTINGS_OPTION, array_merge($existing_cfg, array(
+      'cashback_enabled'          => $cb_enabled,
+      'cashback_percent'          => $cb_percent,
+      'cashback_min_order_amount' => $cb_min,
+      'cashback_max_per_order'    => $cb_max,
+      'cashback_expiry_days'      => $cb_days,
+    )));
+    $notice = 'تنظیمات کش‌بک سفارش‌ها با موفقیت ذخیره شد.';
   }
 
   if (isset($_POST['zabilo_adjust_wallet_btn']) && check_admin_referer('zabilo_manage_wallet_adjust')) {
@@ -737,6 +774,54 @@ function zabilo_render_wallet_referrals_page() {
           <p><button type="submit" name="zabilo_adjust_wallet_btn" class="button button-primary">اعمال تغییر در کیف پول مشتری</button></p>
         </form>
       </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
+      <h2 style="margin-top:0;">۳. تنظیمات کش‌بک سفارش (پاداش خرید)</h2>
+      <form method="post">
+        <?php wp_nonce_field('zabilo_manage_cashback_settings'); ?>
+        <table class="form-table">
+          <tr>
+            <th>وضعیت کش‌بک خودکار</th>
+            <td>
+              <label>
+                <input type="checkbox" name="cashback_enabled" value="1" <?php checked(!empty($cfg['cashback_enabled'])); ?> />
+                <strong>فعال‌سازی کش‌بک کیف پول برای سفارش‌های اپلیکیشن</strong>
+              </label>
+              <p class="description">کش‌بک به‌صورت سمت سرور هنگام ثبت سفارش محاسبه می‌شود و پس از تغییر وضعیت سفارش به <strong>«تکمیل‌شده / تحویل‌شده»</strong> با کلید یکتا (بدون امکان واریز تکراری) به کیف پول مشتری واریز می‌گردد.</p>
+            </td>
+          </tr>
+          <tr>
+            <th>درصد کش‌بک (٪)</th>
+            <td>
+              <input type="number" dir="ltr" step="0.5" min="0" max="50" name="cashback_percent" value="<?php echo esc_attr($cfg['cashback_percent'] ?? 3); ?>" style="width:120px;" />
+              <p class="description">درصدی از جمع کل اقلام سفارش (بین ۰ تا ۵۰٪، مثلاً <code>3</code>).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>حداقل مبلغ سفارش (تومان)</th>
+            <td>
+              <input type="number" dir="ltr" min="0" step="1000" name="cashback_min_order_amount" value="<?php echo esc_attr($cfg['cashback_min_order_amount'] ?? 250000); ?>" style="width:180px;" />
+              <p class="description">برای سفارش‌های کمتر از این مبلغ، کش‌بک تعلق نمی‌گیرد (عدد ۰ = بدون حداقل).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>سقف کش‌بک در هر سفارش (تومان)</th>
+            <td>
+              <input type="number" dir="ltr" min="0" step="1000" name="cashback_max_per_order" value="<?php echo esc_attr($cfg['cashback_max_per_order'] ?? 50000); ?>" style="width:180px;" />
+              <p class="description">حداکثر پاداش کش‌بک برای یک سفارش (عدد ۰ = بدون سقف).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>مدت اعتبار نمایشی کش‌بک (روز)</th>
+            <td>
+              <input type="number" dir="ltr" min="1" max="365" name="cashback_expiry_days" value="<?php echo esc_attr($cfg['cashback_expiry_days'] ?? 14); ?>" style="width:120px;" />
+              <p class="description">در سبد خرید و جزئیات سفارش به مشتری نمایش داده می‌شود (مثلاً ۱۴ روز).</p>
+            </td>
+          </tr>
+        </table>
+        <p><button type="submit" name="zabilo_save_cashback_settings" class="button button-primary">ذخیره تنظیمات کش‌بک</button></p>
+      </form>
     </div>
 
     <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:16px;margin-top:16px;">
@@ -1990,5 +2075,139 @@ function zabilo_render_admin_page() {
       });
     });
   </script>
+  <?php
+}
+
+function zabilo_render_ai_assistant_page() {
+  if (!current_user_can('manage_options')) {
+    return;
+  }
+
+  $notice = '';
+  $err = '';
+  $test_result = null;
+
+  if (isset($_POST['zabilo_save_ai_settings']) && check_admin_referer('zabilo_manage_ai_settings')) {
+    $current = zabilo_get_ai_settings();
+    $enabled = !empty($_POST['ai_enabled']);
+    $base_url = zabilo_normalize_ai_base_url(wp_unslash((string) ($_POST['ai_base_url'] ?? 'https://api.gapgpt.app/v1')));
+    $new_key = trim((string) wp_unslash($_POST['ai_api_key'] ?? ''));
+    $clear_key = !empty($_POST['ai_clear_api_key']);
+    $api_key = $clear_key ? '' : ($new_key !== '' ? $new_key : (string) $current['api_key']);
+    $model = sanitize_text_field(wp_unslash((string) ($_POST['ai_model'] ?? 'gpt-4o-mini'))) ?: 'gpt-4o-mini';
+    $daily_limit = max(1, min(200, (int) ($_POST['ai_daily_limit'] ?? 15)));
+    $max_catalog = max(30, min(300, (int) ($_POST['ai_max_catalog_items'] ?? 180)));
+
+    update_option(ZABILO_AI_SETTINGS_OPTION, array(
+      'enabled'           => $enabled,
+      'base_url'          => $base_url,
+      'api_key'           => $api_key,
+      'model'             => $model,
+      'daily_limit'       => $daily_limit,
+      'max_catalog_items' => $max_catalog,
+    ));
+    $notice = 'تنظیمات دستیار خرید هوشمند با موفقیت ذخیره شد.';
+  }
+
+  if (isset($_POST['zabilo_test_ai_btn']) && check_admin_referer('zabilo_test_ai_connection')) {
+    if (function_exists('zabilo_test_ai_connection')) {
+      $test_result = zabilo_test_ai_connection(zabilo_get_ai_settings());
+      if (!empty($test_result['ok'])) {
+        $notice = (string) $test_result['message'];
+      } else {
+        $err = (string) ($test_result['message'] ?? 'تست اتصال ناموفق بود.');
+      }
+    }
+  }
+
+  $cfg = zabilo_get_ai_settings();
+  $has_key = !empty($cfg['api_key']);
+  $masked_key = $has_key ? (str_repeat('•', 12) . substr((string) $cfg['api_key'], -4)) : 'تنظیم نشده';
+  ?>
+  <div class="wrap" style="direction:rtl;text-align:right;font-family:tahoma,sans-serif;">
+    <h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <span>دستیار خرید هوشمند زبیلو (Zebilo AI / GapGPT)</span>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=zabilo-app-bridge')); ?>">بازگشت به تنظیمات زبیلو</a>
+    </h1>
+
+    <?php if ($notice): ?>
+      <div class="notice notice-success is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
+    <?php endif; ?>
+    <?php if ($err): ?>
+      <div class="notice notice-error is-dismissible"><p><?php echo esc_html($err); ?></p></div>
+    <?php endif; ?>
+
+    <div style="background:#fff;border:1px solid #dcdcde;border-radius:8px;padding:18px;max-width:780px;margin-top:14px;">
+      <p style="margin-top:0;color:#475569;line-height:1.8;">
+        این ماژول کلید API گپ‌جی‌پی‌تی (یا هر سرویس سازگار با OpenAI) را <strong>فقط روی سرور وردپرس</strong> نگه می‌دارد.
+        وقتی مشتری درخواست خریدش را می‌نویسد، سرور فقط کالاهای <strong>موجود</strong> فروشگاه را ارسال می‌کند و پس از دریافت پیشنهاد مدل، قیمت واقعی، موجودی و جایگزین ارزان‌تر را دوباره از ووکامرس راستی‌آزمایی می‌کند.
+      </p>
+
+      <form method="post">
+        <?php wp_nonce_field('zabilo_manage_ai_settings'); ?>
+        <table class="form-table">
+          <tr>
+            <th>وضعیت دستیار هوشمند</th>
+            <td>
+              <label>
+                <input type="checkbox" name="ai_enabled" value="1" <?php checked(!empty($cfg['enabled'])); ?> />
+                <strong>فعال‌سازی دستیار خرید هوشمند در اپلیکیشن</strong>
+              </label>
+            </td>
+          </tr>
+          <tr>
+            <th>آدرس Base URL سرویس</th>
+            <td>
+              <input type="url" dir="ltr" class="regular-text" style="width:100%;max-width:420px;" name="ai_base_url" value="<?php echo esc_attr($cfg['base_url']); ?>" placeholder="https://api.gapgpt.app/v1" />
+              <p class="description">مثلاً <code>https://api.gapgpt.app/v1</code> یا <code>https://api.gapgpt.ir/v1</code> (اگر <code>/v1</code> نداشته باشد خودکار اضافه می‌شود).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>کلید API (محرمانه)</th>
+            <td>
+              <input type="password" dir="ltr" class="regular-text" style="width:100%;max-width:420px;" name="ai_api_key" value="" placeholder="<?php echo esc_attr($has_key ? 'برای حفظ کلید فعلی خالی بگذارید' : 'کلید API گپ‌جی‌پی‌تی را وارد کنید'); ?>" autocomplete="new-password" />
+              <p class="description">وضعیت فعلی: <code><?php echo esc_html($masked_key); ?></code></p>
+              <?php if ($has_key): ?>
+                <label style="display:inline-block;margin-top:4px;color:#b32d2e;">
+                  <input type="checkbox" name="ai_clear_api_key" value="1" /> حذف کلید ذخیره‌شده
+                </label>
+              <?php endif; ?>
+            </td>
+          </tr>
+          <tr>
+            <th>نام مدل (Model ID)</th>
+            <td>
+              <input type="text" dir="ltr" class="regular-text" name="ai_model" value="<?php echo esc_attr($cfg['model']); ?>" placeholder="gpt-4o-mini" />
+              <p class="description">پیشنهاد اقتصادی و سریع: <code>gpt-4o-mini</code> (یا نام دقیق یکی از مدل‌های فعال در پنل گپ‌جی‌پی‌تی شما).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>سقف پیام روزانه هر کاربر</th>
+            <td>
+              <input type="number" dir="ltr" min="1" max="200" name="ai_daily_limit" value="<?php echo esc_attr($cfg['daily_limit']); ?>" style="width:100px;" />
+              <p class="description">برای کنترل هزینه توکن در روز (مثلاً ۱۵ پیام در روز برای هر کاربر).</p>
+            </td>
+          </tr>
+          <tr>
+            <th>حداکثر کالای ارسالی به مدل</th>
+            <td>
+              <input type="number" dir="ltr" min="30" max="300" name="ai_max_catalog_items" value="<?php echo esc_attr($cfg['max_catalog_items']); ?>" style="width:100px;" />
+              <p class="description">تعداد کالاهای موجود که در هر درخواست برای هوش مصنوعی ارسال می‌شوند (پیشنهاد: ۱۵۰ تا ۲۰۰).</p>
+            </td>
+          </tr>
+        </table>
+        <p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button type="submit" name="zabilo_save_ai_settings" class="button button-primary">ذخیره تنظیمات دستیار هوشمند</button>
+        </p>
+      </form>
+
+      <hr style="margin:20px 0;" />
+      <form method="post" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <?php wp_nonce_field('zabilo_test_ai_connection'); ?>
+        <button type="submit" name="zabilo_test_ai_btn" class="button" <?php echo $has_key ? '' : 'disabled="disabled"'; ?>>تست اتصال به API هوش مصنوعی</button>
+        <span style="color:#646970;font-size:12px;">یک درخواست تست کوچک از همین هاست به آدرس Base URL ارسال می‌کند و زمان پاسخ را نشان می‌دهد.</span>
+      </form>
+    </div>
+  </div>
   <?php
 }

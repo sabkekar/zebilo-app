@@ -87,6 +87,11 @@ import {
   toggleSubscriptionPause,
   toPersianDigits,
   validateReferralPhone,
+  extractBudgetTomanFromText,
+  extractJsonObjectFromAiText,
+  normalizeOpenAiCompatibleBaseUrl,
+  selectCompactCatalogForAi,
+  verifyAndBuildAiSuggestedCart,
   type AppOrder,
   type AppProduct,
   type AppPromoBanner,
@@ -105,6 +110,7 @@ function readZabiloBridgePluginPhp(): string {
     'wallet-referrals.php',
     'orders-cron.php',
     'payments.php',
+    'ai-assistant.php',
     'rest-api.php',
     'admin-pages.php',
   ];
@@ -3762,6 +3768,7 @@ test('WP plugin is cleanly modularized into domain files under includes/ with co
     'courier.php',
     'orders-cron.php',
     'payments.php',
+    'ai-assistant.php',
     'rest-api.php',
     'admin-pages.php',
   ];
@@ -3791,3 +3798,85 @@ test('WP plugin is cleanly modularized into domain files under includes/ with co
     }
   }
 });
+
+test('51. Cashback settings are configurable in WP Admin, served via /config, calculated server-side, and credited idempotently on completed orders', () => {
+  const seedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/data/seedCatalog.ts'), 'utf-8');
+  assert.match(seedSrc, /cashback:\s*\{\s*enabled:\s*false,/);
+
+  const phpSource = readZabiloBridgePluginPhp();
+  assert.ok(phpSource.includes("'cashback_enabled'          => false"));
+  assert.ok(phpSource.includes("'cashback_percent'          => 3"));
+  assert.ok(phpSource.includes("'cashback_min_order_amount' => 250000"));
+  assert.ok(phpSource.includes("'cashback_max_per_order'    => 50000"));
+  assert.ok(phpSource.includes("'cashback_expiry_days'      => 14"));
+  assert.ok(phpSource.includes('function zabilo_build_cashback_config('));
+  assert.ok(phpSource.includes('function zabilo_calculate_order_cashback('));
+  assert.ok(phpSource.includes("'cashback'              => zabilo_build_cashback_config(),"));
+  assert.ok(phpSource.includes('$cashback_eval = zabilo_calculate_order_cashback($subtotal);'));
+  assert.ok(phpSource.includes("add_action('woocommerce_order_status_completed', 'zabilo_maybe_credit_cashback_on_completed_order'"));
+  assert.ok(phpSource.includes("$idem_key = 'cashback_order_' . $order_id;"));
+  assert.ok(phpSource.includes("'_zabilo_cashback_credited'"));
+  assert.ok(phpSource.includes("zabilo_manage_cashback_settings"));
+  assert.ok(phpSource.includes("array_merge($existing_cfg, array("));
+});
+
+test('52. Zebilo AI (GapGPT / OpenAI-compatible) parses budgets, normalizes URLs, rejects fake/OOS IDs, attaches real cheaper alternatives, and keeps keys server-side', () => {
+  assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.gapgpt.app'), 'https://api.gapgpt.app/v1');
+  assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.gapgpt.ir/v1/'), 'https://api.gapgpt.ir/v1');
+  assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.gapgpt.app/v1/chat/completions'), 'https://api.gapgpt.app/v1');
+
+  assert.equal(extractBudgetTomanFromText('برای ۴ نفر با بودجه ۲ میلیون تومان'), 2_000_000);
+  assert.equal(extractBudgetTomanFromText('خرید یک هفته زیر دو میلیون'), 2_000_000);
+  assert.equal(extractBudgetTomanFromText('سبد صبحانه اقتصادی تا ۵۰۰ هزار تومان'), 500_000);
+  assert.equal(extractBudgetTomanFromText('حداکثر 1,500,000 تومان'), 1_500_000);
+
+  const fenced = extractJsonObjectFromAiText('```json\n{"reply":"سلام","items":[{"productId":1,"quantity":2}]}\n```');
+  assert.equal(fenced?.reply, 'سلام');
+  assert.ok(Array.isArray(fenced?.items));
+
+  const expensiveMilk: AppProduct = { ...milk, id: 901, categoryId: 'dairy', price: 48000, inStock: true, stockQuantity: 5 };
+  const cheapMilk: AppProduct = { ...milk, id: 902, categoryId: 'dairy', price: 32000, inStock: true, stockQuantity: 10 };
+  const oosMilk: AppProduct = { ...milk, id: 903, categoryId: 'dairy', price: 20000, inStock: false, stockQuantity: 0 };
+
+  const compact = selectCompactCatalogForAi([expensiveMilk, cheapMilk, oosMilk], 'شیر', 50);
+  assert.equal(compact.length, 2);
+  assert.ok(compact.every((c) => c.id !== 903));
+
+  const verified = verifyAndBuildAiSuggestedCart(
+    {
+      reply: 'سبد آماده شد',
+      items: [
+        { productId: 901, quantity: 3, price: 1, reason: 'شیر تازه' }, // fake client/AI price must be ignored
+        { productId: 903, quantity: 1 }, // OOS must be dropped
+        { productId: 999999, quantity: 1 }, // hallucinated ID must be dropped
+      ],
+    },
+    [expensiveMilk, cheapMilk, oosMilk],
+    100_000
+  );
+
+  assert.equal(verified.items.length, 1);
+  assert.equal(verified.items[0].unitPrice, 48000);
+  assert.equal(verified.totalPrice, 144000);
+  assert.equal(verified.overBudget, true);
+  assert.equal(verified.items[0].cheaperAlternative?.id, 902);
+
+  // Security hygiene: never expose API key in client-side source
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  const viewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AiAssistantView.tsx'), 'utf-8');
+  assert.equal(apiSrc.includes('GAPGPT_API_KEY'), false);
+  assert.equal(viewSrc.includes('GAPGPT_API_KEY'), false);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes("app.get('/api/ai/status'"));
+  assert.ok(serverSrc.includes("app.post('/api/ai/assistant'"));
+  assert.ok(serverSrc.includes('process.env.GAPGPT_API_KEY'));
+  assert.ok(serverSrc.includes('process.env.GAPGPT_BASE_URL'));
+
+  const phpSource = readZabiloBridgePluginPhp();
+  assert.ok(phpSource.includes("register_rest_route('zabilo/v1', '/ai/assistant'"));
+  assert.ok(phpSource.includes('function zabilo_render_ai_assistant_page('));
+  assert.ok(phpSource.includes('function zabilo_test_ai_connection('));
+});
+
+

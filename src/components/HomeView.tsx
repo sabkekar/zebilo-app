@@ -82,6 +82,8 @@ interface HomeViewProps {
   onAddBundle?: (resolved: ResolvedBundle) => void;
   onOrderDueSubscription?: (sub: RecurringSubscription) => void;
   onOpenQuickBuy?: () => void;
+  onOpenAiAssistant?: () => void;
+  aiAssistantAvailable?: boolean;
   recentSearches?: string[];
   onRecordRecentSearch?: (query: string) => void;
   onRemoveRecentSearch?: (query: string) => void;
@@ -119,6 +121,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAddBundle,
   onOrderDueSubscription,
   onOpenQuickBuy,
+  onOpenAiAssistant,
+  aiAssistantAvailable = false,
   recentSearches = [],
   onRecordRecentSearch,
   onRemoveRecentSearch,
@@ -880,6 +884,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
       </section>
+      )}
+
+      {/* Zebilo AI Shopping Assistant Entry Card */}
+      {aiAssistantAvailable && onOpenAiAssistant && (
+        <section
+          aria-label="دستیار خرید هوشمند"
+          data-testid="home-ai-assistant-card"
+          className="rounded-3xl bg-gradient-to-l from-[#EFF7F1] via-white to-[#F4FAF5] border border-[#CFE6D5] p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#0F7B33] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-[#114222] truncate">
+                دستیار خرید هوشمند زبیلو
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                بودجه و نیازت رو بگو، سبدت رو خودکار از کالاهای موجود بچینم!
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenAiAssistant}
+            className="h-10 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] active:scale-[0.98] transition shrink-0"
+          >
+            <span>شروع</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+        </section>
       )}
 
       {/* One-Tap Repeat Last Order Shortcut */}

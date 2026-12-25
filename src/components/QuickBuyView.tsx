@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Settings,
   ShoppingBasket,
+  Sparkles,
   Trash2,
   X,
   Zap,
@@ -55,6 +56,8 @@ interface QuickBuyViewProps {
   onQuickCheckout: () => void;
   onOpenCart: () => void;
   onSearchRemoteProducts?: (query: string) => Promise<AppProduct[]>;
+  onOpenAiAssistant?: () => void;
+  aiAssistantAvailable?: boolean;
 }
 
 export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
@@ -76,6 +79,8 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
   onQuickCheckout,
   onOpenCart,
   onSearchRemoteProducts,
+  onOpenAiAssistant,
+  aiAssistantAvailable = false,
 }) => {
   const [frequentIds, setFrequentIds] = useState<number[]>(() => {
     if (typeof window !== 'undefined') {
@@ -324,6 +329,30 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
           <Zap className="w-6 h-6" />
         </div>
       </div>
+
+      {/* Zebilo AI Entry */}
+      {aiAssistantAvailable && onOpenAiAssistant && (
+        <button
+          type="button"
+          onClick={onOpenAiAssistant}
+          className="w-full rounded-3xl bg-white border border-[#CFE6D5] p-3.5 flex items-center justify-between gap-3 text-right hover:bg-[#F4FAF5] active:scale-[0.99] transition shadow-2xs"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-10 h-10 rounded-2xl bg-[#0F7B33] text-white flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-[#114222] truncate">
+                دستیار خرید هوشمند (Zebilo AI)
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                با زبان طبیعی بنویس یا بگو تا سبد خریدت رو خودکار بچینه
+              </p>
+            </div>
+          </div>
+          <ArrowLeft className="w-4 h-4 text-[#0F7B33] shrink-0" />
+        </button>
+      )}
 
       {/* Smart Shopping List Text Importer */}
       <section

@@ -565,10 +565,15 @@ function zabilo_get_tickets() {
 
 function zabilo_get_wallet_referral_settings() {
   $defaults = array(
-    'reward_amount'      => 50000,
-    'signup_gift_amount' => 25000,
-    'download_url'       => home_url('/'),
-    'invite_template'    => "سلام! من از اپلیکیشن زبیلو خرید می‌کنم و پیشنهاد می‌کنم تو هم نصبش کنی:\n{link}",
+    'reward_amount'             => 50000,
+    'signup_gift_amount'        => 25000,
+    'download_url'              => home_url('/'),
+    'invite_template'           => "سلام! من از اپلیکیشن زبیلو خرید می‌کنم و پیشنهاد می‌کنم تو هم نصبش کنی:\n{link}",
+    'cashback_enabled'          => false,
+    'cashback_percent'          => 3,
+    'cashback_min_order_amount' => 250000,
+    'cashback_max_per_order'    => 50000,
+    'cashback_expiry_days'      => 14,
   );
   $saved = get_option(ZABILO_WALLET_SETTINGS_OPTION, array());
   if (!is_array($saved)) {
@@ -578,5 +583,14 @@ function zabilo_get_wallet_referral_settings() {
   $merged['reward_amount'] = max(0, (int) $merged['reward_amount']);
   $merged['signup_gift_amount'] = max(0, (int) ($merged['signup_gift_amount'] ?? 25000));
   $merged['download_url'] = esc_url_raw((string) $merged['download_url'], array('http', 'https')) ?: home_url('/');
+  $merged['cashback_enabled'] = !empty($merged['cashback_enabled']);
+  $cb_pct = (float) ($merged['cashback_percent'] ?? 3);
+  if (!is_finite($cb_pct)) {
+    $cb_pct = 0;
+  }
+  $merged['cashback_percent'] = round(max(0, min(50, $cb_pct)), 2);
+  $merged['cashback_min_order_amount'] = max(0, (int) ($merged['cashback_min_order_amount'] ?? 0));
+  $merged['cashback_max_per_order'] = max(0, (int) ($merged['cashback_max_per_order'] ?? 0));
+  $merged['cashback_expiry_days'] = max(1, min(365, (int) ($merged['cashback_expiry_days'] ?? 14)));
   return $merged;
 }

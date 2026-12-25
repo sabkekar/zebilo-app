@@ -22,6 +22,7 @@ import { OnboardingAuthScreen } from './components/OnboardingAuthScreen';
 import { OrdersView } from './components/OrdersView';
 import { ProductDetailView } from './components/ProductDetailView';
 import { ProfileView } from './components/ProfileView';
+import { AiAssistantView } from './components/AiAssistantView';
 import { QuickBuyView } from './components/QuickBuyView';
 import { SearchView } from './components/SearchView';
 import { ZabiloAnimatedSplash } from './components/ZabiloAnimatedSplash';
@@ -102,6 +103,7 @@ import {
   fetchProductsByIds,
   fetchPushNotifications,
   fetchStoreProductsByFilter,
+  getAiAssistantStatus,
   getAqayepardakhtPaymentStatus,
   getCachedPushNotifications,
   getCustomerAddresses,
@@ -256,6 +258,20 @@ export default function App() {
     'wordpress' | 'unconfigured' | 'error'
   >(() => (initialCachedCatalog ? 'wordpress' : 'unconfigured'));
   const [isSyncing, setIsSyncing] = useState(false);
+  const [aiServerConfigured, setAiServerConfigured] = useState(false);
+  const isAiAssistantAvailable = aiServerConfigured || Boolean(remoteConfig.aiAssistant?.enabled);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAiAssistantStatus().then((st) => {
+      if (!cancelled && st.configured) {
+        setAiServerConfigured(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [isLoadingFilterProducts, setIsLoadingFilterProducts] = useState(false);
   const loadedFilterKeysRef = useRef<Set<string>>(new Set());
 
@@ -2119,6 +2135,8 @@ export default function App() {
             onAddBundle={handleAddBundleToCart}
             onOrderDueSubscription={handleOrderSubscriptionNow}
             onOpenQuickBuy={() => navigateTo('quick-buy')}
+            onOpenAiAssistant={() => navigateTo('ai-assistant')}
+            aiAssistantAvailable={isAiAssistantAvailable}
             recentSearches={recentSearches}
             onRecordRecentSearch={handleRecordRecentSearch}
             onRemoveRecentSearch={handleRemoveRecentSearch}
@@ -2235,6 +2253,29 @@ export default function App() {
                 return res.products;
               }
               return [];
+            }}
+            onOpenAiAssistant={() => navigateTo('ai-assistant')}
+            aiAssistantAvailable={isAiAssistantAvailable}
+          />
+        )}
+
+        {route === 'ai-assistant' && (
+          <AiAssistantView
+            products={products}
+            cartUnits={cartSummary.totalUnits}
+            onBack={() => handleBackStep('ui')}
+            onOpenCart={() => navigateTo('cart')}
+            onOpenProduct={handleOpenProduct}
+            onAddSuggestedItemsToCart={(suggestedItems) => {
+              setCartItems((prev) => {
+                let next = prev;
+                for (const entry of suggestedItems) {
+                  if (!entry.product || !entry.product.inStock) continue;
+                  next = applyCartQuantityDelta(next, entry.product, Math.max(1, entry.quantity));
+                }
+                return next;
+              });
+              navigateTo('cart');
             }}
           />
         )}
@@ -2438,28 +2479,30 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs) */}
-      <nav
-        aria-label="ناوبری پایین موبایل"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(var(--zabilo-safe-bottom)+6px)] grid grid-cols-5 items-center"
-      >
-        {navItems.map((item) => {
-          const active = route === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateTo(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-2xl touch-manipulation transition-colors duration-100 ${
-                active ? 'text-[#0F7B33] bg-[#EBF7EE]' : 'text-slate-500'
-              }`}
-            >
-              <item.Icon className="w-5 h-5" />
-              <span className="text-[10px] font-bold">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs; hidden inside AI chat composer screen) */}
+      {route !== 'ai-assistant' && (
+        <nav
+          aria-label="ناوبری پایین موبایل"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(var(--zabilo-safe-bottom)+6px)] grid grid-cols-5 items-center"
+        >
+          {navItems.map((item) => {
+            const active = route === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-2xl touch-manipulation transition-colors duration-100 ${
+                  active ? 'text-[#0F7B33] bg-[#EBF7EE]' : 'text-slate-500'
+                }`}
+              >
+                <item.Icon className="w-5 h-5" />
+                <span className="text-[10px] font-bold">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Smart Live Floating Cart Summary Bar (auto-collapses to basket icon on vertical scroll) */}
       {cartSummary.totalUnits > 0 && isFloatingCartRoute && (

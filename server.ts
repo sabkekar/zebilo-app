@@ -33,9 +33,14 @@ import {
   normalizePromoBundles,
   safeDecodeSlug,
   sanitizeSafeUpdateUrl,
+  extractBudgetTomanFromText,
+  extractJsonObjectFromAiText,
+  normalizeOpenAiCompatibleBaseUrl,
+  selectCompactCatalogForAi,
   toPersianDigits,
   validateProductReviewInput,
   validateReferralPhone,
+  verifyAndBuildAiSuggestedCart,
   type AppCategory,
   type AppOrder,
   type AppProduct,
@@ -3562,6 +3567,254 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Length', String(zipBuffer.length));
     res.send(zipBuffer);
+  });
+
+  // In-memory rate limit for preview AI assistant endpoint (20 req / 10 min per IP)
+  const aiRateWindow = new Map<string, number[]>();
+  const checkServerAiRateLimit = (ipKey: string): boolean => {
+    const now = Date.now();
+    const cutoff = now - 10 * 60 * 1000;
+    const prev = (aiRateWindow.get(ipKey) || []).filter((t) => t > cutoff);
+    if (prev.length >= 20) {
+      aiRateWindow.set(ipKey, prev);
+      return false;
+    }
+    prev.push(now);
+    aiRateWindow.set(ipKey, prev);
+    return true;
+  };
+
+  app.get('/api/ai/status', (_req, res) => {
+    const apiKey = String(process.env.GAPGPT_API_KEY || '').trim();
+    const baseUrl = String(process.env.GAPGPT_BASE_URL || '').trim();
+    res.json({
+      configured: apiKey.length > 0 && baseUrl.length > 0,
+    });
+  });
+
+  app.post('/api/ai/assistant', async (req: Request, res: Response) => {
+    const apiKey = String(process.env.GAPGPT_API_KEY || '').trim();
+    const rawBaseUrl = String(process.env.GAPGPT_BASE_URL || '').trim();
+    const model = String(process.env.GAPGPT_MODEL || 'gpt-4o-mini').trim() || 'gpt-4o-mini';
+
+    if (!apiKey || !rawBaseUrl) {
+      res.status(503).json({
+        ok: false,
+        code: 'not_configured',
+        message: 'کلید یا آدرس سرویس هوش مصنوعی روی سرور تنظیم نشده است.',
+      });
+      return;
+    }
+
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkServerAiRateLimit(clientIp)) {
+      res.status(429).json({
+        ok: false,
+        code: 'rate_limited',
+        message: 'تعداد درخواست‌ها زیاد است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      message?: unknown;
+      budgetToman?: unknown;
+      history?: unknown;
+      catalog?: unknown;
+    };
+    const message = String(body.message || '').trim().slice(0, 600);
+    if (message.length < 2) {
+      res.status(400).json({
+        ok: false,
+        message: 'لطفاً درخواست خرید خود را بنویسید (مثلاً: سبد یک هفته برای ۴ نفر با بودجه ۲ میلیون).',
+      });
+      return;
+    }
+
+    const explicitBudget = Number(body.budgetToman || 0);
+    const budgetToman =
+      Number.isFinite(explicitBudget) && explicitBudget > 0
+        ? Math.round(explicitBudget)
+        : extractBudgetTomanFromText(message);
+
+    // Build verified product list strictly from client-supplied real catalog snapshot (re-checked for price/stock)
+    const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
+    const safeProducts: AppProduct[] = [];
+    for (const entry of rawCatalog.slice(0, 400)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const p = entry as Partial<AppProduct>;
+      const id = Number(p.id || 0);
+      const price = Math.round(Number(p.price || 0));
+      if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(price) || price <= 0 || !p.inStock) {
+        continue;
+      }
+      safeProducts.push({
+        id,
+        wpProductId: typeof p.wpProductId === 'number' ? p.wpProductId : undefined,
+        name: String(p.name || '').slice(0, 120),
+        subtitle: String(p.subtitle || '').slice(0, 120),
+        categoryId: String(p.categoryId || ''),
+        categoryName: String(p.categoryName || ''),
+        price,
+        originalPrice: typeof p.originalPrice === 'number' ? p.originalPrice : price,
+        discountPercent: typeof p.discountPercent === 'number' ? p.discountPercent : 0,
+        rating: typeof p.rating === 'number' ? p.rating : 0,
+        reviewCount: typeof p.reviewCount === 'number' ? p.reviewCount : 0,
+        salesCount: typeof p.salesCount === 'number' ? p.salesCount : 0,
+        inStock: true,
+        stockQuantity:
+          typeof p.stockQuantity === 'number' && Number.isFinite(p.stockQuantity) && p.stockQuantity > 0
+            ? Math.floor(p.stockQuantity)
+            : 0,
+        visualKey: String(p.visualKey || 'grocery'),
+        image: typeof p.image === 'string' ? p.image : undefined,
+        description: String(p.description || '').slice(0, 200),
+        specs: p.specs || {
+          brand: '',
+          productType: '',
+          weight: '',
+          origin: '',
+          expiry: '',
+          storage: '',
+        },
+      });
+    }
+
+    if (safeProducts.length === 0) {
+      res.status(422).json({
+        ok: false,
+        message: 'لیست کالاهای موجود هنوز بارگذاری نشده است. لطفاً چند لحظه بعد دوباره امتحان کنید.',
+      });
+      return;
+    }
+
+    const compactCatalog = selectCompactCatalogForAi(safeProducts, message, 180);
+    const systemPrompt = [
+      'تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.',
+      'قوانین بسیار مهم:',
+      '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
+      '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
+      '3. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
+      '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
+      '4. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
+      'کاتالوگ کالاهای موجود (id, name, cat, price به تومان):',
+      JSON.stringify(compactCatalog),
+    ].join('\n');
+
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
+    ];
+
+    if (Array.isArray(body.history)) {
+      for (const h of body.history.slice(-6)) {
+        if (!h || typeof h !== 'object') continue;
+        const rec = h as { role?: unknown; content?: unknown };
+        const content = String(rec.content || '').trim().slice(0, 400);
+        if (!content) continue;
+        messages.push({
+          role: rec.role === 'assistant' ? 'assistant' : 'user',
+          content,
+        });
+      }
+    }
+
+    const userPrompt =
+      budgetToman > 0
+        ? `${message}\n(بودجه تشخیص داده‌شده: ${budgetToman.toLocaleString('en-US')} تومان)`
+        : message;
+    messages.push({ role: 'user', content: userPrompt });
+
+    const baseUrl = normalizeOpenAiCompatibleBaseUrl(rawBaseUrl);
+    const endpoint = `${baseUrl}/chat/completions`;
+
+    const callUpstream = async (useJsonMode: boolean) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45_000);
+      try {
+        const payload: Record<string, unknown> = {
+          model,
+          messages,
+          temperature: 0.35,
+          max_tokens: 1400,
+        };
+        if (useJsonMode) {
+          payload.response_format = { type: 'json_object' };
+        }
+        return await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    try {
+      let upstream = await callUpstream(true);
+      let rawText = await upstream.text();
+
+      if (
+        (upstream.status === 400 || upstream.status === 422) &&
+        /response_format/i.test(rawText)
+      ) {
+        upstream = await callUpstream(false);
+        rawText = await upstream.text();
+      }
+
+      if (!upstream.ok) {
+        if (upstream.status === 401 || upstream.status === 403) {
+          res.status(502).json({
+            ok: false,
+            message: 'کلید API یا دسترسی مدل در سرویس هوش مصنوعی نامعتبر است.',
+          });
+          return;
+        }
+        if (upstream.status === 429) {
+          res.status(429).json({
+            ok: false,
+            message: 'سرویس هوش مصنوعی موقتاً شلوغ است. لطفاً چند لحظه بعد تلاش کنید.',
+          });
+          return;
+        }
+        res.status(502).json({
+          ok: false,
+          message: `پاسخ معتبری از سرویس هوش مصنوعی دریافت نشد (کد ${upstream.status}).`,
+        });
+        return;
+      }
+
+      const data = JSON.parse(rawText) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        model?: string;
+      };
+      const content = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!content) {
+        res.status(502).json({ ok: false, message: 'پاسخ هوش مصنوعی خالی بود.' });
+        return;
+      }
+
+      const parsedPlan = extractJsonObjectFromAiText(content) || {
+        reply: content.slice(0, 500),
+        items: [],
+      };
+      const verified = verifyAndBuildAiSuggestedCart(parsedPlan, safeProducts, budgetToman);
+      res.json({
+        ok: true,
+        ...verified,
+        model: data?.model || model,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'ارتباط با سرویس هوش مصنوعی برقرار نشد. لطفاً دوباره تلاش کنید.',
+      });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -330,7 +330,45 @@ export interface ZabiloRemoteConfig {
   personalBundle?: PersonalBundleConfig;
   staticCatalogUrl?: string;
   cashback?: CashbackConfig;
+  aiAssistant?: AiAssistantConfig;
   updatedAt?: string;
+}
+
+export interface AiAssistantConfig {
+  enabled: boolean;
+}
+
+export interface AiAssistantSuggestedItem {
+  product: AppProduct;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  reason?: string;
+  cheaperAlternative?: AppProduct | null;
+}
+
+export interface AiAssistantPlanResponse {
+  ok: boolean;
+  reply?: string;
+  budgetToman?: number;
+  totalPrice?: number;
+  overBudget?: boolean;
+  items?: AiAssistantSuggestedItem[];
+  remainingDailyQuota?: number;
+  model?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface AiAssistantChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  budgetToman?: number;
+  totalPrice?: number;
+  overBudget?: boolean;
+  items?: AiAssistantSuggestedItem[];
+  isError?: boolean;
 }
 
 export type PaymentMethodId = 'online' | 'wallet';
@@ -2494,7 +2532,8 @@ export type ActiveAppRoute =
   | 'checkout'
   | 'orders'
   | 'profile'
-  | 'product-detail';
+  | 'product-detail'
+  | 'ai-assistant';
 
 export function pushNavigationStack(
   stack: ActiveAppRoute[],
@@ -4923,12 +4962,253 @@ export function validateOtherRecipient(
   return { ok: true, cleanName, normalizedPhone };
 }
 
+export function normalizeOpenAiCompatibleBaseUrl(rawUrl?: string | null): string {
+  const clean = String(rawUrl || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/+$/, '');
+  if (!clean) return 'https://api.gapgpt.app/v1';
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return 'https://api.gapgpt.app/v1';
+    }
+    const normalized = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    return /\/v\d+$/i.test(normalized) ? normalized : `${normalized}/v1`;
+  } catch {
+    return 'https://api.gapgpt.app/v1';
+  }
+}
 
+export function extractBudgetTomanFromText(rawText: string): number {
+  let str = String(rawText || '');
+  const fa = '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩';
+  const en = '01234567890123456789';
+  str = str.replace(/[۰-۹٠-٩]/g, (d) => en[fa.indexOf(d)] || d);
 
+  const words: Array<[string, string]> = [
+    ['نیم', '0.5'],
+    ['یک', '1'],
+    ['یه', '1'],
+    ['دو', '2'],
+    ['سه', '3'],
+    ['چهار', '4'],
+    ['پنج', '5'],
+    ['شش', '6'],
+    ['هفت', '7'],
+    ['هشت', '8'],
+    ['نه', '9'],
+    ['ده', '10'],
+  ];
+  for (const [word, digit] of words) {
+    str = str.replace(
+      new RegExp(`(?<![a-zآ-ی])${word}\\s+(میلیون|ملیون|هزار)`, 'g'),
+      `${digit} $1`
+    );
+  }
 
+  const millionMatch = str.match(/(\d+(?:[.,]\d+)?)\s*(?:میلیون|ملیون)/);
+  if (millionMatch) {
+    const num = Number(millionMatch[1].replace(',', '.'));
+    if (Number.isFinite(num) && num > 0 && num <= 500) {
+      return Math.round(num * 1_000_000);
+    }
+  }
 
+  const thousandMatch = str.match(/(\d+(?:[.,]\d+)?)\s*هزار/);
+  if (thousandMatch) {
+    const num = Number(thousandMatch[1].replace(',', '.'));
+    if (Number.isFinite(num) && num > 0 && num <= 500_000) {
+      return Math.round(num * 1_000);
+    }
+  }
 
+  const rawToman = str.match(/(\d{1,3}(?:,\d{3})+|\d{5,9})\s*(?:تومان|تومن)/);
+  if (rawToman) {
+    const num = Number(rawToman[1].replace(/,/g, ''));
+    if (Number.isFinite(num) && num >= 10_000) {
+      return Math.round(num);
+    }
+  }
 
+  return 0;
+}
 
+export function extractJsonObjectFromAiText(raw: string): Record<string, unknown> | null {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fallback to slicing first outer JSON object
+  }
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
+export function selectCompactCatalogForAi(
+  products: AppProduct[],
+  queryHint: string,
+  maxItems = 180
+): Array<{ id: number; name: string; cat: string; price: number }> {
+  const tokens = normalizeSearchText(queryHint)
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
 
+  const scored = products
+    .filter((p) => p && p.inStock && Number(p.price) > 0)
+    .map((p) => {
+      const hay = normalizeSearchText(`${p.name} ${p.categoryName}`);
+      let score = 0;
+      for (const t of tokens) {
+        if (hay.includes(t)) score += 3;
+      }
+      return { p, score };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (b.p.salesCount || 0) - (a.p.salesCount || 0);
+    })
+    .slice(0, Math.max(30, Math.min(300, maxItems)));
+
+  return scored.map(({ p }) => ({
+    id: p.id,
+    name: p.name.slice(0, 70),
+    cat: p.categoryName,
+    price: Math.round(p.price),
+  }));
+}
+
+export function findCheaperInStockAlternative(
+  product: AppProduct,
+  allProducts: AppProduct[],
+  excludedIds?: Set<number>
+): AppProduct | null {
+  const currentPrice = Math.round(Number(product.price) || 0);
+  if (currentPrice <= 0 || !product.categoryId) return null;
+
+  let best: AppProduct | null = null;
+  for (const cand of allProducts) {
+    if (!cand || cand.id === product.id || !cand.inStock) continue;
+    if (excludedIds && excludedIds.has(cand.id)) continue;
+    if (cand.categoryId !== product.categoryId) continue;
+    const cPrice = Math.round(Number(cand.price) || 0);
+    if (cPrice <= 0 || cPrice >= currentPrice) continue;
+    if (!best || cPrice < best.price) {
+      best = cand;
+    }
+  }
+  return best;
+}
+
+export function verifyAndBuildAiSuggestedCart(
+  aiPlan: Record<string, unknown> | null,
+  allProducts: AppProduct[],
+  explicitBudgetToman = 0
+): {
+  reply: string;
+  budgetToman: number;
+  totalPrice: number;
+  overBudget: boolean;
+  items: AiAssistantSuggestedItem[];
+} {
+  const byId = new Map<number, AppProduct>();
+  for (const p of allProducts) {
+    if (p && p.id > 0) {
+      byId.set(p.id, p);
+      if (p.wpProductId && p.wpProductId > 0) {
+        byId.set(p.wpProductId, p);
+      }
+    }
+  }
+
+  const rawItems = Array.isArray(aiPlan?.items) ? aiPlan!.items : [];
+  const planBudget = Number(aiPlan?.budgetToman || 0);
+  const budgetToman =
+    explicitBudgetToman > 0
+      ? Math.round(explicitBudgetToman)
+      : Number.isFinite(planBudget) && planBudget > 0
+        ? Math.round(planBudget)
+        : 0;
+
+  const items: AiAssistantSuggestedItem[] = [];
+  const seenIds = new Set<number>();
+  let totalPrice = 0;
+
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const row = entry as Record<string, unknown>;
+    const rawId = Number(row.productId ?? row.id ?? 0);
+    const product = byId.get(rawId);
+    if (!product || !product.inStock || seenIds.has(product.id)) continue;
+
+    const unitPrice = Math.round(Number(product.price) || 0);
+    if (unitPrice <= 0) continue;
+
+    let qty = Math.max(1, Math.min(20, Math.round(Number(row.quantity ?? row.qty ?? 1) || 1)));
+    if (typeof product.stockQuantity === 'number' && product.stockQuantity > 0) {
+      qty = Math.min(qty, product.stockQuantity);
+    }
+
+    seenIds.add(product.id);
+    const lineTotal = unitPrice * qty;
+    totalPrice += lineTotal;
+
+    const altId = Number(row.cheaperAlternativeId || 0);
+    let cheaperAlternative: AppProduct | null = null;
+    if (altId > 0 && altId !== product.id) {
+      const cand = byId.get(altId);
+      if (cand && cand.inStock && cand.price > 0 && cand.price < unitPrice) {
+        cheaperAlternative = cand;
+      }
+    }
+    if (!cheaperAlternative) {
+      cheaperAlternative = findCheaperInStockAlternative(product, allProducts, seenIds);
+    }
+
+    items.push({
+      product,
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+      reason: typeof row.reason === 'string' ? row.reason.trim().slice(0, 120) : undefined,
+      cheaperAlternative,
+    });
+
+    if (items.length >= 24) break;
+  }
+
+  const rawReply = typeof aiPlan?.reply === 'string' ? aiPlan.reply.trim() : '';
+  const reply =
+    rawReply ||
+    (items.length > 0
+      ? 'سبد پیشنهادی شما بر اساس کالاهای موجود فروشگاه آماده شد.'
+      : 'پیشنهاد مرتبطی از کالاهای موجود فروشگاه پیدا نشد. لطفاً جزئیات بیشتری بنویسید.');
+
+  return {
+    reply,
+    budgetToman,
+    totalPrice,
+    overBudget: budgetToman > 0 && totalPrice > budgetToman,
+    items,
+  };
+}

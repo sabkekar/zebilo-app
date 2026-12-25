@@ -509,3 +509,96 @@ function zabilo_maybe_reward_referral_on_first_order($order_or_id) {
 add_action('woocommerce_order_status_processing', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
 add_action('woocommerce_order_status_out-for-delivery', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
 add_action('woocommerce_order_status_completed', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);
+
+function zabilo_build_cashback_config($wallet_cfg = null) {
+  $cfg = is_array($wallet_cfg) ? $wallet_cfg : zabilo_get_wallet_referral_settings();
+  $pct = max(0, min(50, (float) ($cfg['cashback_percent'] ?? 0)));
+  $enabled = !empty($cfg['cashback_enabled']) && $pct > 0;
+  return array(
+    'enabled'        => $enabled,
+    'percent'        => round($pct, 2),
+    'minOrderAmount' => max(0, (int) ($cfg['cashback_min_order_amount'] ?? 0)),
+    'maxPerOrder'    => max(0, (int) ($cfg['cashback_max_per_order'] ?? 0)),
+    'expiryDays'     => max(1, min(365, (int) ($cfg['cashback_expiry_days'] ?? 14))),
+  );
+}
+
+function zabilo_calculate_order_cashback($subtotal_toman, $wallet_cfg = null) {
+  $cb = zabilo_build_cashback_config($wallet_cfg);
+  $safe_subtotal = max(0, (int) round((float) $subtotal_toman));
+  if (!$cb['enabled'] || $safe_subtotal <= 0 || $safe_subtotal < $cb['minOrderAmount']) {
+    return array(
+      'enabled'    => $cb['enabled'],
+      'eligible'   => false,
+      'amount'     => 0,
+      'percent'    => $cb['percent'],
+      'expiryDays' => $cb['expiryDays'],
+    );
+  }
+  $raw_reward = (int) round(($safe_subtotal * $cb['percent']) / 100);
+  $amount = $cb['maxPerOrder'] > 0 ? min($cb['maxPerOrder'], $raw_reward) : $raw_reward;
+  return array(
+    'enabled'    => true,
+    'eligible'   => $amount > 0,
+    'amount'     => max(0, $amount),
+    'percent'    => $cb['percent'],
+    'expiryDays' => $cb['expiryDays'],
+  );
+}
+
+function zabilo_maybe_credit_cashback_on_completed_order($order_or_id) {
+  $order = $order_or_id instanceof WC_Order ? $order_or_id : (function_exists('wc_get_order') ? wc_get_order($order_or_id) : null);
+  if (!($order instanceof WC_Order)) {
+    return;
+  }
+  if ($order->get_meta('_zabilo_cashback_credited') === '1') {
+    return;
+  }
+  if ((string) $order->get_status() !== 'completed') {
+    return;
+  }
+
+  $amount = max(0, (int) $order->get_meta('_zabilo_cashback_amount'));
+  if ($amount <= 0) {
+    return;
+  }
+
+  $user_id = (int) $order->get_customer_id();
+  if ($user_id <= 0) {
+    $phone = zabilo_normalize_iran_phone((string) $order->get_billing_phone());
+    if ($phone !== '' && preg_match('/^09\d{9}$/', $phone)) {
+      $u = zabilo_find_user_by_phone($phone);
+      if ($u instanceof WP_User) {
+        $user_id = (int) $u->ID;
+      }
+    }
+  }
+  if ($user_id <= 0) {
+    return;
+  }
+
+  $order_id = (int) $order->get_id();
+  $idem_key = 'cashback_order_' . $order_id;
+  $expiry_days = max(1, min(365, (int) ($order->get_meta('_zabilo_cashback_expiry_days') ?: 14)));
+
+  $credit_res = zabilo_credit_user_wallet(
+    $user_id,
+    $amount,
+    'کش‌بک پاداش خرید سفارش #' . $order->get_order_number(),
+    'cashback',
+    $order_id,
+    $idem_key
+  );
+
+  if (is_wp_error($credit_res)) {
+    return;
+  }
+
+  $order->update_meta_data('_zabilo_cashback_credited', '1');
+  $order->update_meta_data('_zabilo_cashback_credited_at', gmdate('c'));
+  $order->update_meta_data('_zabilo_cashback_expires_at', gmdate('c', time() + ($expiry_days * DAY_IN_SECONDS)));
+  $order->add_order_note(sprintf('کش‌بک سفارش به مبلغ %s تومان به کیف پول مشتری واریز شد.', number_format($amount)));
+  $order->save();
+}
+
+add_action('woocommerce_order_status_completed', 'zabilo_maybe_credit_cashback_on_completed_order', 12, 1);

@@ -24,6 +24,7 @@ define('ZABILO_WALLET_DB_VERSION_OPTION', 'zabilo_wallet_db_version');
 define('ZABILO_RESTOCK_DEMAND_OPTION', 'zabilo_restock_demand_stats');
 define('ZABILO_ABANDONED_CARTS_OPTION', 'zabilo_abandoned_carts');
 define('ZABILO_ABANDONED_CART_NOTICES_OPTION', 'zabilo_abandoned_cart_notices');
+define('ZABILO_AI_SETTINGS_OPTION', 'zabilo_ai_assistant_settings_v1');
 
 // Load modular domain files from includes/
 require_once __DIR__ . '/includes/core-catalog.php';
@@ -34,6 +35,7 @@ if (file_exists(__DIR__ . '/includes/courier.php')) {
 }
 require_once __DIR__ . '/includes/orders-cron.php';
 require_once __DIR__ . '/includes/payments.php';
+require_once __DIR__ . '/includes/ai-assistant.php';
 require_once __DIR__ . '/includes/rest-api.php';
 
 // Load WordPress Admin UI & AJAX handlers only in admin/AJAX requests

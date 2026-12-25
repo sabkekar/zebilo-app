@@ -582,7 +582,7 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   otpEnabled: false,
   pluginDetected: false,
   cashback: {
-    enabled: true,
+    enabled: false,
     percent: 3,
     minOrderAmount: 250_000,
     maxPerOrder: 50_000,

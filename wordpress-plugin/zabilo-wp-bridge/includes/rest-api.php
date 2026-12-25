@@ -123,6 +123,10 @@ add_action('rest_api_init', function () {
           'enabled'         => !empty($s['personal_bundle_enabled']),
           'discountPercent' => min(50, max(0, (int) ($s['personal_bundle_discount_percent'] ?? 0))),
         ),
+        'cashback'              => zabilo_build_cashback_config(),
+        'aiAssistant'           => array(
+          'enabled' => function_exists('zabilo_is_ai_assistant_ready') && zabilo_is_ai_assistant_ready(),
+        ),
         'staticCatalogUrl'      => $static_catalog_url,
         'updatedAt'             => gmdate('c'),
       ));
@@ -1020,6 +1024,15 @@ add_action('rest_api_init', function () {
           }
 
           $order->calculate_totals();
+
+          if (function_exists('zabilo_calculate_order_cashback')) {
+            $cashback_eval = zabilo_calculate_order_cashback($subtotal);
+            if (!empty($cashback_eval['eligible']) && (int) ($cashback_eval['amount'] ?? 0) > 0) {
+              $order->update_meta_data('_zabilo_cashback_amount', (string) (int) $cashback_eval['amount']);
+              $order->update_meta_data('_zabilo_cashback_percent', (string) $cashback_eval['percent']);
+              $order->update_meta_data('_zabilo_cashback_expiry_days', (string) (int) $cashback_eval['expiryDays']);
+            }
+          }
 
           $payable_before_wallet = max(0, (int) round((float) $order->get_total()));
           $wallet_used = 0;
@@ -2181,5 +2194,11 @@ add_action('rest_api_init', function () {
         ),
       ));
     },
+  ));
+
+  register_rest_route('zabilo/v1', '/ai/assistant', array(
+    'methods'             => 'POST',
+    'permission_callback' => '__return_true',
+    'callback'            => 'zabilo_handle_ai_assistant_request',
   ));
 });
