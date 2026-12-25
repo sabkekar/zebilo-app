@@ -138,6 +138,13 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
   $max_tokens = isset($opts['max_tokens']) ? max(100, (int) $opts['max_tokens']) : 1400;
   $timeout = isset($opts['timeout']) ? max(5, (int) $opts['timeout']) : 45;
 
+  $is_gemini_reasoning = (bool) preg_match('/gemini-(?:helium|2\.5|3|4)/i', $model);
+  $supports_minimal_effort = (bool) preg_match('/gemini-helium|flash-lite/i', $model);
+  $allow_reasoning_effort = !isset($opts['skip_reasoning_effort']) && $supports_minimal_effort;
+  if ($is_gemini_reasoning && $max_tokens < 2048) {
+    $max_tokens = 2048;
+  }
+
   $endpoint = $base_url . '/chat/completions';
   $body = array(
     'model'       => $model,
@@ -145,6 +152,9 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
     'temperature' => $temperature,
     'max_tokens'  => $max_tokens,
   );
+  if ($allow_reasoning_effort) {
+    $body['reasoning_effort'] = 'minimal';
+  }
   if ($use_json_mode) {
     $body['response_format'] = array('type' => 'json_object');
   }
@@ -166,6 +176,13 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
   $status_code = (int) wp_remote_retrieve_response_code($response);
   $raw_body = (string) wp_remote_retrieve_body($response);
 
+  // Some gateway models reject reasoning_effort — retry once without it
+  if ($allow_reasoning_effort && ($status_code === 400 || $status_code === 422) && stripos($raw_body, 'reasoning_effort') !== false) {
+    $retry_opts = $opts;
+    $retry_opts['skip_reasoning_effort'] = true;
+    return zabilo_call_openai_compatible_chat($messages, $s, $use_json_mode, $retry_opts);
+  }
+
   // Some gateway models reject response_format=json_object — retry once without it
   if ($use_json_mode && ($status_code === 400 || $status_code === 422) && stripos($raw_body, 'response_format') !== false) {
     return zabilo_call_openai_compatible_chat($messages, $s, false, $opts);
@@ -183,13 +200,30 @@ function zabilo_call_openai_compatible_chat(array $messages, $cfg = null, $use_j
 
   $data = json_decode($raw_body, true);
   $content = '';
-  if (is_array($data) && isset($data['choices'][0]['message']['content'])) {
-    $content = is_string($data['choices'][0]['message']['content'])
-      ? $data['choices'][0]['message']['content']
-      : '';
+  $finish_reason = '';
+  if (is_array($data) && isset($data['choices'][0])) {
+    $choice = $data['choices'][0];
+    $finish_reason = isset($choice['finish_reason']) ? (string) $choice['finish_reason'] : '';
+    if (isset($choice['message']['content'])) {
+      $raw_content = $choice['message']['content'];
+      if (is_string($raw_content)) {
+        $content = $raw_content;
+      } elseif (is_array($raw_content)) {
+        $parts = array();
+        foreach ($raw_content as $blk) {
+          if (is_array($blk) && isset($blk['text']) && is_string($blk['text'])) {
+            $parts[] = $blk['text'];
+          }
+        }
+        $content = implode('', $parts);
+      }
+    }
   }
   if (trim($content) === '') {
-    return new WP_Error('ai_empty_reply', 'پاسخ هوش مصنوعی خالی بود.', array('status' => 502));
+    $msg = $finish_reason === 'length'
+      ? 'پاسخ هوش مصنوعی به‌دلیل سقف توکن قطع شد. مدل را روی gemini-3.5-flash-lite بگذارید.'
+      : 'پاسخ هوش مصنوعی خالی بود.';
+    return new WP_Error('ai_empty_reply', $msg, array('status' => 502));
   }
 
   return array(

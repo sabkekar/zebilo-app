@@ -4140,6 +4140,8 @@ test('56. Zebilo AI supports Google AI Studio (/v1beta/openai + @google/genai In
   assert.ok(serverSrc.includes('process.env.AI_PROVIDER'));
   assert.ok(serverSrc.includes('${provider.kind}:${provider.model}|'));
   assert.ok(serverSrc.includes('User location is not supported'));
+  assert.ok(serverSrc.includes("payload.reasoning_effort = 'minimal'"));
+  assert.ok(serverSrc.includes('isGeminiReasoning && opts.maxTokens < 2048 ? 2048'));
 
   // 3. WP plugin normalizes /v1beta/openai properly and admin panel enforces 40..120 items + ai_enabled toggle
   const aiPhp = fs.readFileSync(
@@ -4147,6 +4149,8 @@ test('56. Zebilo AI supports Google AI Studio (/v1beta/openai + @google/genai In
     'utf-8'
   );
   assert.ok(aiPhp.includes('#/v\\d+[a-z]*(?:/openai)?$#i'));
+  assert.ok(aiPhp.includes("$body['reasoning_effort'] = 'minimal'"));
+  assert.ok(aiPhp.includes('$is_gemini_reasoning && $max_tokens < 2048'));
 
   const adminPhp = fs.readFileSync(
     path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/admin-pages.php'),

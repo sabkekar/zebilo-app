@@ -3942,7 +3942,11 @@ async function startServer() {
       // Path B: GapGPT or any OpenAI-compatible Chat Completions endpoint
       const baseUrl = normalizeOpenAiCompatibleBaseUrl(provider.baseUrl);
       const endpoint = `${baseUrl}/chat/completions`;
-      const execute = async (useJsonMode: boolean) => {
+      const isGeminiReasoning = /gemini-(?:helium|2\.5|3|4)/i.test(provider.model);
+      const supportsMinimalEffort = /gemini-helium|flash-lite/i.test(provider.model);
+      const effectiveMaxTokens =
+        isGeminiReasoning && opts.maxTokens < 2048 ? 2048 : opts.maxTokens;
+      const execute = async (useJsonMode: boolean, useMinimalEffort: boolean) => {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
         try {
@@ -3950,8 +3954,11 @@ async function startServer() {
             model: provider.model,
             messages: chatMessages,
             temperature: opts.temperature,
-            max_tokens: opts.maxTokens,
+            max_tokens: effectiveMaxTokens,
           };
+          if (useMinimalEffort) {
+            payload.reasoning_effort = 'minimal';
+          }
           if (useJsonMode) {
             payload.response_format = { type: 'json_object' };
           }
@@ -3970,10 +3977,18 @@ async function startServer() {
         }
       };
 
-      let upstream = await execute(wantJson);
+      let useMinimalEffort = supportsMinimalEffort;
+      let useJson = wantJson;
+      let upstream = await execute(useJson, useMinimalEffort);
       let rawText = await upstream.text();
-      if (wantJson && (upstream.status === 400 || upstream.status === 422) && /response_format/i.test(rawText)) {
-        upstream = await execute(false);
+      if (useMinimalEffort && (upstream.status === 400 || upstream.status === 422) && /reasoning_effort/i.test(rawText)) {
+        useMinimalEffort = false;
+        upstream = await execute(useJson, useMinimalEffort);
+        rawText = await upstream.text();
+      }
+      if (useJson && (upstream.status === 400 || upstream.status === 422) && /response_format/i.test(rawText)) {
+        useJson = false;
+        upstream = await execute(useJson, useMinimalEffort);
         rawText = await upstream.text();
       }
       if (!upstream.ok) {
@@ -3997,12 +4012,30 @@ async function startServer() {
         };
       }
       const data = JSON.parse(rawText) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{
+          finish_reason?: string;
+          message?: { content?: string | Array<{ text?: string }> };
+        }>;
         model?: string;
       };
-      const content = String(data?.choices?.[0]?.message?.content || '').trim();
+      const rawContent = data?.choices?.[0]?.message?.content;
+      const finishReason = String(data?.choices?.[0]?.finish_reason || '');
+      const content = (
+        typeof rawContent === 'string'
+          ? rawContent
+          : Array.isArray(rawContent)
+            ? rawContent.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('')
+            : ''
+      ).trim();
       if (!content) {
-        return { ok: false, status: 502, message: 'پاسخ هوش مصنوعی خالی بود.' };
+        return {
+          ok: false,
+          status: 502,
+          message:
+            finishReason === 'length'
+              ? 'پاسخ هوش مصنوعی به‌دلیل سقف توکن قطع شد. مدل را روی gemini-3.5-flash-lite بگذارید.'
+              : 'پاسخ هوش مصنوعی خالی بود.',
+        };
       }
       return { ok: true, content, model: data?.model || provider.model };
     };
