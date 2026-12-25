@@ -1248,12 +1248,74 @@ async function startServer() {
         .map((c, idx) => mapWooCategoryToAppCategory(c, idx));
     };
 
+    // 1a. Fast path: static NVMe catalog snapshot (~1.3s for all 3000+ products)
+    const mapBridgeCatalogPayload = async (data: {
+      ok?: boolean;
+      products?: WooProductRaw[];
+      categories?: WooCategoryRaw[];
+    }) => {
+      wpConfig.lastSyncAt = new Date().toISOString();
+      wpConfig.lastError = undefined;
+      let mappedCats = Array.isArray(data.categories)
+        ? data.categories
+            .filter(isValidWooCategory)
+            .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+        : [];
+      const hasParentInfo = mappedCats.some(
+        (c) => typeof c.parentId === 'number' && c.parentId > 0
+      );
+      if (!hasParentInfo && mappedCats.length > 0) {
+        const storeRefCats = await fetchAllStoreCategories();
+        if (storeRefCats.length > 0) {
+          mappedCats = mergeCategoryParentIds(mappedCats, storeRefCats);
+        }
+      }
+      const payload = {
+        source: 'wordpress' as const,
+        syncedAt: wpConfig.lastSyncAt,
+        products: (data.products || []).map(mapWooProductToAppProduct),
+        categories: mappedCats,
+      };
+      catalogCache.set(siteUrl, {
+        expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+        payload,
+      });
+      return payload;
+    };
+
+    if (!forceSync) {
+      try {
+        const snapRes = await fetch(
+          `${siteUrl}/wp-content/uploads/zabilo-cache/catalog-compact.json`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(12000),
+          }
+        );
+        if (snapRes.ok) {
+          const snapData = (await snapRes.json()) as {
+            ok?: boolean;
+            products?: WooProductRaw[];
+            categories?: WooCategoryRaw[];
+          };
+          if (Array.isArray(snapData.products) && snapData.products.length > 0) {
+            const payload = await mapBridgeCatalogPayload(snapData);
+            res.json(payload);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to live bridge compact endpoint
+      }
+    }
+
+    // 1b. Live WP bridge compact catalog endpoint (use compact=1 + 25s timeout so it never truncates at 100 items)
     try {
       const bridgeRes = await fetch(
-        `${siteUrl}/wp-json/zabilo/v1/catalog${forceSync ? '?sync=1' : ''}`,
+        `${siteUrl}/wp-json/zabilo/v1/catalog?compact=1${forceSync ? '&sync=1' : ''}`,
         {
           headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(25000),
         }
       );
       if (bridgeRes.ok) {
@@ -1263,32 +1325,7 @@ async function startServer() {
           categories?: WooCategoryRaw[];
         };
         if (data.ok && Array.isArray(data.products)) {
-          wpConfig.lastSyncAt = new Date().toISOString();
-          wpConfig.lastError = undefined;
-          let mappedCats = Array.isArray(data.categories)
-            ? data.categories
-                .filter(isValidWooCategory)
-                .map((c, idx) => mapWooCategoryToAppCategory(c, idx))
-            : [];
-          const hasParentInfo = mappedCats.some(
-            (c) => typeof c.parentId === 'number' && c.parentId > 0
-          );
-          if (!hasParentInfo && mappedCats.length > 0) {
-            const storeRefCats = await fetchAllStoreCategories();
-            if (storeRefCats.length > 0) {
-              mappedCats = mergeCategoryParentIds(mappedCats, storeRefCats);
-            }
-          }
-          const payload = {
-            source: 'wordpress' as const,
-            syncedAt: wpConfig.lastSyncAt,
-            products: data.products.map(mapWooProductToAppProduct),
-            categories: mappedCats,
-          };
-          catalogCache.set(siteUrl, {
-            expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
-            payload,
-          });
+          const payload = await mapBridgeCatalogPayload(data);
           res.json(payload);
           return;
         }
@@ -3648,51 +3685,94 @@ async function startServer() {
         ? Math.round(explicitBudget)
         : extractBudgetTomanFromText(message);
 
-    // Build verified product list from full client-supplied real catalog snapshot (re-checked for price/stock)
-    const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
-    const safeProducts: AppProduct[] = [];
-    for (const entry of rawCatalog.slice(0, 3000)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const p = entry as Partial<AppProduct>;
-      const id = Number(p.id || 0);
-      const price = Math.round(Number(p.price || 0));
-      if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(price) || price <= 0 || p.inStock === false) {
-        continue;
+    // Always prefer the server's FULL live catalog (catalogCache / NVMe static snapshot = all 2600+ in-stock items)
+    // so stale or truncated client caches (e.g. 100-item Store API fallback) never hide drinks or other aisles.
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl || process.env.VITE_WP_SITE_URL || '');
+    let safeProducts: AppProduct[] = [];
+    const cachedFull = siteUrl ? catalogCache.get(siteUrl) : undefined;
+    if (cachedFull && Array.isArray(cachedFull.payload.products) && cachedFull.payload.products.length > 250) {
+      safeProducts = cachedFull.payload.products.filter(
+        (p) => p && p.inStock && Number(p.price) > 0
+      );
+    }
+    if (safeProducts.length === 0 && siteUrl) {
+      try {
+        const snapRes = await fetch(
+          `${siteUrl}/wp-content/uploads/zabilo-cache/catalog-compact.json`,
+          { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+        );
+        if (snapRes.ok) {
+          const snapData = (await snapRes.json()) as {
+            products?: WooProductRaw[];
+            categories?: WooCategoryRaw[];
+          };
+          if (Array.isArray(snapData.products) && snapData.products.length > 0) {
+            const mappedProducts = snapData.products.map(mapWooProductToAppProduct);
+            const mappedCats = Array.isArray(snapData.categories)
+              ? snapData.categories.filter(isValidWooCategory).map((c, idx) => mapWooCategoryToAppCategory(c, idx))
+              : [];
+            catalogCache.set(siteUrl, {
+              expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+              payload: {
+                source: 'wordpress',
+                syncedAt: new Date().toISOString(),
+                products: mappedProducts,
+                categories: mappedCats,
+              },
+            });
+            safeProducts = mappedProducts.filter((p) => p && p.inStock && Number(p.price) > 0);
+          }
+        }
+      } catch {
+        // Fall through to client-supplied catalog snapshot
       }
-      const categoryNames = Array.isArray(p.categoryNames)
-        ? p.categoryNames.map((c) => String(c || '').trim().slice(0, 60)).filter(Boolean).slice(0, 10)
-        : undefined;
-      safeProducts.push({
-        id,
-        wpProductId: typeof p.wpProductId === 'number' ? p.wpProductId : undefined,
-        name: String(p.name || '').slice(0, 120),
-        subtitle: String(p.subtitle || '').slice(0, 120),
-        categoryId: String(p.categoryId || ''),
-        categoryName: String(p.categoryName || ''),
-        categoryNames,
-        price,
-        originalPrice: typeof p.originalPrice === 'number' ? p.originalPrice : price,
-        discountPercent: typeof p.discountPercent === 'number' ? p.discountPercent : 0,
-        rating: typeof p.rating === 'number' ? p.rating : 0,
-        reviewCount: typeof p.reviewCount === 'number' ? p.reviewCount : 0,
-        salesCount: typeof p.salesCount === 'number' ? p.salesCount : 0,
-        inStock: true,
-        stockQuantity:
-          typeof p.stockQuantity === 'number' && Number.isFinite(p.stockQuantity) && p.stockQuantity > 0
-            ? Math.floor(p.stockQuantity)
-            : 0,
-        visualKey: String(p.visualKey || 'grocery'),
-        image: typeof p.image === 'string' ? p.image : undefined,
-        description: String(p.description || '').slice(0, 200),
-        specs: p.specs || {
-          brand: '',
-          productType: '',
-          weight: '',
-          origin: '',
-          expiry: '',
-          storage: '',
-        },
-      });
+    }
+
+    if (safeProducts.length === 0) {
+      const rawCatalog = Array.isArray(body.catalog) ? body.catalog : [];
+      for (const entry of rawCatalog.slice(0, 3500)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const p = entry as Partial<AppProduct>;
+        const id = Number(p.id || 0);
+        const price = Math.round(Number(p.price || 0));
+        if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(price) || price <= 0 || p.inStock === false) {
+          continue;
+        }
+        const categoryNames = Array.isArray(p.categoryNames)
+          ? p.categoryNames.map((c) => String(c || '').trim().slice(0, 60)).filter(Boolean).slice(0, 10)
+          : undefined;
+        safeProducts.push({
+          id,
+          wpProductId: typeof p.wpProductId === 'number' ? p.wpProductId : undefined,
+          name: String(p.name || '').slice(0, 120),
+          subtitle: String(p.subtitle || '').slice(0, 120),
+          categoryId: String(p.categoryId || ''),
+          categoryName: String(p.categoryName || ''),
+          categoryNames,
+          price,
+          originalPrice: typeof p.originalPrice === 'number' ? p.originalPrice : price,
+          discountPercent: typeof p.discountPercent === 'number' ? p.discountPercent : 0,
+          rating: typeof p.rating === 'number' ? p.rating : 0,
+          reviewCount: typeof p.reviewCount === 'number' ? p.reviewCount : 0,
+          salesCount: typeof p.salesCount === 'number' ? p.salesCount : 0,
+          inStock: true,
+          stockQuantity:
+            typeof p.stockQuantity === 'number' && Number.isFinite(p.stockQuantity) && p.stockQuantity > 0
+              ? Math.floor(p.stockQuantity)
+              : 0,
+          visualKey: String(p.visualKey || 'grocery'),
+          image: typeof p.image === 'string' ? p.image : undefined,
+          description: String(p.description || '').slice(0, 200),
+          specs: p.specs || {
+            brand: '',
+            productType: '',
+            weight: '',
+            origin: '',
+            expiry: '',
+            storage: '',
+          },
+        });
+      }
     }
 
     if (safeProducts.length === 0) {
@@ -3845,7 +3925,7 @@ async function startServer() {
         'قوانین بسیار مهم:',
         '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
         '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
-        '3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.',
+        '3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن (مثلاً برای «نوشیدنی» نوشیدنی‌های آماده مثل نوشابه، آبمیوه، ماءالشعیر/دلستر، لیموناد، دوغ یا شربت انتخاب کن، نه چای یا قهوه خشک مگر مشتری بخواهد) و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.',
         '4. **بسیار مهم برای آشپزی و شیرینی‌پزی**: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.',
         '5. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
         '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
