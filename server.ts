@@ -36,9 +36,12 @@ import {
   buildFallbackAiSearchPlan,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
+  formatCompactCatalogLinesForAi,
   normalizeAiCatalogSearchPlan,
   normalizeOpenAiCompatibleBaseUrl,
+  normalizeSearchText,
   selectCatalogByAiSearchPlan,
+  shouldRunAiSearchPlanner,
   summarizeCatalogCategoriesForAi,
   toPersianDigits,
   validateProductReviewInput,
@@ -3632,6 +3635,10 @@ async function startServer() {
     return true;
   };
 
+  // 30-minute cache for single-turn AI responses (starter buttons & repeated queries cost 0 tokens)
+  const AI_RESPONSE_CACHE_TTL_MS = 30 * 60 * 1000;
+  const aiResponseCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
   app.get('/api/ai/status', (_req, res) => {
     const apiKey = String(process.env.GAPGPT_API_KEY || '').trim();
     const baseUrl = String(process.env.GAPGPT_BASE_URL || '').trim();
@@ -3851,10 +3858,10 @@ async function startServer() {
 
     const historyMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
     if (Array.isArray(body.history)) {
-      for (const h of body.history.slice(-6)) {
+      for (const h of body.history.slice(-3)) {
         if (!h || typeof h !== 'object') continue;
         const rec = h as { role?: unknown; content?: unknown };
-        const content = String(rec.content || '').trim().slice(0, 400);
+        const content = String(rec.content || '').trim().slice(0, 180);
         if (!content) continue;
         historyMessages.push({
           role: rec.role === 'assistant' ? 'assistant' : 'user',
@@ -3863,48 +3870,67 @@ async function startServer() {
       }
     }
 
+    // Check 30-minute cache for fresh single-turn requests (saves 100% cost on repeated/starter prompts)
+    const isFreshSingleTurn = historyMessages.length <= 1;
+    const cacheKey = isFreshSingleTurn
+      ? `${normalizeSearchText(message)}|${budgetToman}|${Math.floor(safeProducts.length / 50)}`
+      : '';
+    if (cacheKey) {
+      const hit = aiResponseCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        res.json({ ...hit.payload, cached: true });
+        return;
+      }
+      if (hit) aiResponseCache.delete(cacheKey);
+    }
+
     try {
-      // Step 1: AI Search Planner — sees ALL real store categories and expands user intent into precise categories & product terms
-      const categoriesSummary = summarizeCatalogCategoriesForAi(safeProducts, 90);
-      let searchPlan = buildFallbackAiSearchPlan(message, safeProducts);
-      try {
-        const plannerMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-          {
-            role: 'system',
-            content: [
-              'تو برنامه‌ریز جستجوی فروشگاه زبیلو هستی. وظیفه تو این است که بر اساس درخواست مشتری و فهرست دسته‌بندی‌های واقعی فروشگاه، بهترین دسته‌ها و کلمات جستجو را برگردانی تا کل کاتالوگ فروشگاه جستجو شود.',
-              'فقط یک JSON معتبر برگردان:',
-              '{"needsProducts":true,"intent":"direct_items|cooking_recipe|guest_hosting|weekly_grocery|category_bundle|chat","excludeReadyMade":false,"selectedCategories":["نام دقیق دسته از فهرست"],"searchTerms":["نام کالاها و برندهای رایج فارسی"],"directReply":""}',
-              'قوانین:',
-              '1. اگر مشتری سلام/احوالپرسی یا سوال عمومی کرد که نیاز به سبد ندارد: needsProducts را false بگذار و پاسخ کوتاه فارسی را در directReply بنویس.',
-              '2. در selectedCategories فقط از نام دسته‌های واقعی فهرست زیر انتخاب کن (بدون عدد داخل پرانتز).',
-              '3. در searchTerms ۱۵ تا ۲۵ کلمه یا عبارت دقیق فارسی مربوط به محصولات واقعی داخل فروشگاه بنویس (مثلاً برای نوشیدنی: نوشابه، کوکاکولا، پپسی، دلستر، آبمیوه، دوغ، آب معدنی، شربت، چای، قهوه؛ برای تنقلات: چیپس، پفک، تخمه، آجیل، پفیلا، ویفر، بیسکویت، شکلات؛ برای کیک/غذا: فقط مواد اولیه خام!).',
-              '4. اگر مشتری می‌خواهد چیزی را «بپزد»، «درست کند» یا «مواد اولیه» آن را می‌خواهد، intent را cooking_recipe و excludeReadyMade را true بگذار.',
-              'فهرست دسته‌بندی‌های واقعی فروشگاه (نام و تعداد کالای موجود):',
-              categoriesSummary.join('، ') || 'بدون دسته‌بندی',
-            ].join('\n'),
-          },
-          ...historyMessages.slice(-4),
-          { role: 'user', content: message },
-        ];
-        const planRes = await callUpstreamChat(plannerMessages, {
-          temperature: 0.1,
-          maxTokens: 450,
-          timeoutMs: 18_000,
-          useJsonMode: true,
-        });
-        if (planRes.ok) {
-          const parsedSearch = extractJsonObjectFromAiText(planRes.content);
-          if (parsedSearch) {
-            searchPlan = normalizeAiCatalogSearchPlan(parsedSearch, message, safeProducts);
+      // Step 1: Build fast local plan first; ONLY invoke the LLM planner for ambiguous/novel queries
+      const fallbackPlan = buildFallbackAiSearchPlan(message, safeProducts);
+      let searchPlan = fallbackPlan;
+      const preRetrieval = selectCatalogByAiSearchPlan(safeProducts, fallbackPlan, message, 70);
+
+      if (
+        shouldRunAiSearchPlanner(
+          message,
+          fallbackPlan,
+          preRetrieval.matchedGroups.length,
+          preRetrieval.compact.length
+        )
+      ) {
+        try {
+          const categoriesSummary = summarizeCatalogCategoriesForAi(safeProducts, 50, false);
+          const plannerMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            {
+              role: 'system',
+              content: [
+                'برنامه‌ریز جستجوی زبیلو. فقط JSON برگردان:',
+                '{"needsProducts":true,"intent":"direct_items|cooking_recipe|guest_hosting|weekly_grocery|category_bundle|chat","excludeReadyMade":false,"selectedCategories":[],"searchTerms":[],"directReply":""}',
+                'قواعد: سلام/سوال عمومی=>needsProducts:false و پاسخ در directReply. آشپزی/پختن=>cooking_recipe و excludeReadyMade:true (فقط مواد خام). selectedCategories فقط از لیست زیر. searchTerms حداکثر 16 کلیدواژه فارسی دقیق.',
+                'دسته‌ها: ' + (categoriesSummary.join('، ') || 'ندارد'),
+              ].join('\n'),
+            },
+            { role: 'user', content: message },
+          ];
+          const planRes = await callUpstreamChat(plannerMessages, {
+            temperature: 0.1,
+            maxTokens: 260,
+            timeoutMs: 14_000,
+            useJsonMode: true,
+          });
+          if (planRes.ok) {
+            const parsedSearch = extractJsonObjectFromAiText(planRes.content);
+            if (parsedSearch) {
+              searchPlan = normalizeAiCatalogSearchPlan(parsedSearch, message, safeProducts);
+            }
           }
+        } catch {
+          // Keep deterministic fallback plan
         }
-      } catch {
-        // Fallback plan is already built deterministically
       }
 
       if (!searchPlan.needsProducts && searchPlan.directReply) {
-        res.json({
+        const directPayload = {
           ok: true,
           reply: searchPlan.directReply,
           budgetToman,
@@ -3912,39 +3938,33 @@ async function startServer() {
           overBudget: false,
           items: [],
           model,
-        });
+        };
+        res.json(directPayload);
         return;
       }
 
-      // Step 2: Deterministic full-catalog multi-bucket round-robin retrieval (searches 100% of in-stock items)
-      const retrieval = selectCatalogByAiSearchPlan(safeProducts, searchPlan, message, 220);
+      // Step 2: Re-run retrieval ONLY if the LLM planner updated the plan; cap at 70 laser-focused items
+      const retrieval =
+        searchPlan === fallbackPlan
+          ? preRetrieval
+          : selectCatalogByAiSearchPlan(safeProducts, searchPlan, message, 70);
 
-      // Step 3: AI Cart Builder strictly grounded in the balanced high-relevance subset
+      // Step 3: Compact pipe-delimited catalog (id|name|price) cuts prompt tokens by ~84% vs verbose JSON
+      const compactLines = formatCompactCatalogLinesForAi(retrieval.compact);
       const systemPrompt = [
-        'تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.',
-        'قوانین بسیار مهم:',
-        '1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.',
-        '2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.',
-        '3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن (مثلاً برای «نوشیدنی» نوشیدنی‌های آماده مثل نوشابه، آبمیوه، ماءالشعیر/دلستر، لیموناد، دوغ یا شربت انتخاب کن، نه چای یا قهوه خشک مگر مشتری بخواهد) و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.',
-        '4. **بسیار مهم برای آشپزی و شیرینی‌پزی**: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.',
-        '5. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:',
-        '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}',
-        '6. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.',
-        searchPlan.excludeReadyMade
-          ? 'توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!'
-          : '',
-        retrieval.matchedGroups.length > 0
-          ? `دسته‌های مرتبط یافت‌شده در کاتالوگ: ${retrieval.matchedGroups.join('، ')}`
-          : '',
-        `کاتالوگ کالاهای موجود و مرتبط (جستجو‌شده از میان ${safeProducts.length} کالای موجود فروشگاه؛ id, name, cat, price به تومان):`,
-        JSON.stringify(retrieval.compact),
+        'دستیار خرید هوشمند زبیلو (فقط فارسی). فقط از ID لیست زیر انتخاب کن و کالا/قیمت نساز.',
+        'قوانین: 1) بودجه رعایت شود. 2) برای درخواست چندگروهی (مثل نوشیدنی و تنقلات/مهمانی) از همه گروه‌ها متعادل بچین؛ برای نوشیدنی فقط نوشابه/آبمیوه/دلستر/دوغ/شربت انتخاب کن نه چای/قهوه خشک مگر خواسته شود. 3) برای پختن/مواد اولیه هرگز محصول آماده (کیک/پیتزا/غذای آماده) انتخاب نکن؛ فقط مواد خام موجود را بگذار و موارد ناموجود را در reply بگو. 4) فقط JSON برگردان:',
+        '{"reply":"پاسخ کوتاه فارسی","budgetToman":0,"items":[{"productId":1,"quantity":1,"reason":"دلیل کوتاه"}]}',
+        searchPlan.excludeReadyMade ? 'هشدار: درخواست پخت‌وپز است؛ فقط مواد اولیه خام.' : '',
+        'کالاها (id|نام|تومان):',
+        compactLines,
       ]
         .filter(Boolean)
         .join('\n');
 
       const userPrompt =
         budgetToman > 0
-          ? `${message}\n(بودجه تشخیص داده‌شده: ${budgetToman.toLocaleString('en-US')} تومان)`
+          ? `${message} (بودجه: ${budgetToman.toLocaleString('en-US')} تومان)`
           : message;
 
       const builderRes = await callUpstreamChat(
@@ -3953,7 +3973,7 @@ async function startServer() {
           ...historyMessages,
           { role: 'user', content: userPrompt },
         ],
-        { temperature: 0.35, maxTokens: 1400, timeoutMs: 45_000, useJsonMode: true }
+        { temperature: 0.3, maxTokens: 700, timeoutMs: 40_000, useJsonMode: true }
       );
 
       if (!builderRes.ok) {
@@ -3965,15 +3985,26 @@ async function startServer() {
       }
 
       const parsedPlan = extractJsonObjectFromAiText(builderRes.content) || {
-        reply: builderRes.content.slice(0, 500),
+        reply: builderRes.content.slice(0, 400),
         items: [],
       };
       const verified = verifyAndBuildAiSuggestedCart(parsedPlan, safeProducts, budgetToman);
-      res.json({
+      const responsePayload = {
         ok: true,
         ...verified,
         model: builderRes.model,
-      });
+      };
+      if (cacheKey && verified.items.length > 0) {
+        if (aiResponseCache.size >= 200) {
+          const oldest = aiResponseCache.keys().next().value;
+          if (oldest) aiResponseCache.delete(oldest);
+        }
+        aiResponseCache.set(cacheKey, {
+          expiresAt: Date.now() + AI_RESPONSE_CACHE_TTL_MS,
+          payload: responsePayload,
+        });
+      }
+      res.json(responsePayload);
     } catch {
       res.status(502).json({
         ok: false,

@@ -5261,7 +5261,11 @@ function aiTextMatchesTerm(text: string, term: string): boolean {
   return true;
 }
 
-export function summarizeCatalogCategoriesForAi(products: AppProduct[], maxCategories = 90): string[] {
+export function summarizeCatalogCategoriesForAi(
+  products: AppProduct[],
+  maxCategories = 60,
+  includeCounts = true
+): string[] {
   const counts = new Map<string, { label: string; count: number }>();
   for (const p of products) {
     if (!p || !p.inStock || Number(p.price) <= 0) continue;
@@ -5280,7 +5284,48 @@ export function summarizeCatalogCategoriesForAi(products: AppProduct[], maxCateg
   return Array.from(counts.values())
     .sort((a, b) => b.count - a.count)
     .slice(0, maxCategories)
-    .map((entry) => `${entry.label} (${entry.count})`);
+    .map((entry) => (includeCounts ? `${entry.label} (${entry.count})` : entry.label));
+}
+
+export function formatCompactCatalogLinesForAi(
+  items: Array<{ id: number; name: string; cat?: string; price: number }>
+): string {
+  return items
+    .map((p) => {
+      const cleanName = String(p.name || '')
+        .replace(/[|\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 48);
+      return `${p.id}|${cleanName}|${Math.round(p.price)}`;
+    })
+    .join('\n');
+}
+
+export function shouldRunAiSearchPlanner(
+  query: string,
+  fallbackPlan: AiCatalogSearchPlan,
+  matchedGroupsCount: number,
+  candidateCount: number
+): boolean {
+  const norm = normalizeSearchText(query);
+  // Skip planner for short greetings or clear intents already strongly matched locally
+  if (norm.length < 3) return false;
+  if (
+    fallbackPlan.intent !== 'direct_items' &&
+    matchedGroupsCount >= 1 &&
+    candidateCount >= 12
+  ) {
+    return false;
+  }
+  // Also skip for crisp single/double-item requests with solid direct matches
+  if (
+    norm.split(/\s+/).length <= 5 &&
+    matchedGroupsCount >= 1 &&
+    candidateCount >= 10
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function buildFallbackAiSearchPlan(query: string, products: AppProduct[] = []): AiCatalogSearchPlan {

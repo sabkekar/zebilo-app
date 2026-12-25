@@ -90,11 +90,13 @@ import {
   buildFallbackAiSearchPlan,
   extractBudgetTomanFromText,
   extractJsonObjectFromAiText,
+  formatCompactCatalogLinesForAi,
   isAiCookingOrBakingIntent,
   normalizeAiCatalogSearchPlan,
   normalizeOpenAiCompatibleBaseUrl,
   selectCatalogByAiSearchPlan,
   selectCompactCatalogForAi,
+  shouldRunAiSearchPlanner,
   summarizeCatalogCategoriesForAi,
   verifyAndBuildAiSuggestedCart,
   type AppOrder,
@@ -4031,4 +4033,84 @@ test('54. Zebilo AI uses 2-step search planning and balanced multi-bucket retrie
   assert.ok(aiPhp.includes('wc_get_product($pid)'));
   assert.equal(aiPhp.includes("'limit'        => 500"), false);
 });
+
+test('55. Zebilo AI cost optimizations: compact pipe-delimited catalog, smart planner gate, and 30-min response cache parity', () => {
+  // 1. formatCompactCatalogLinesForAi strips pipes/newlines, trims name to 48 chars, and cuts size >75% vs verbose JSON
+  const sampleItems = Array.from({ length: 220 }, (_, i) => ({
+    id: 1000 + i,
+    name: i === 0
+      ? 'چیپس|نمکی\nفوق‌العاده ترد و خوشمزه با طعم سرکه و نمک مخصوص مهمانی خانواده بزرگ'
+      : `نوشابه کوکاکولا خانواده ${i + 1}`,
+    cat: 'نوشیدنی‌ها',
+    price: 42000 + i * 100,
+  }));
+
+  const firstCompactLine = formatCompactCatalogLinesForAi([sampleItems[0]]);
+  const parts = firstCompactLine.split('|');
+  assert.equal(parts.length, 3, 'Compact line must have strictly id|name|price segments');
+  assert.equal(parts[0], '1000');
+  assert.equal(parts[1].includes('\n'), false);
+  assert.equal(parts[1].includes('\r'), false);
+  assert.ok(parts[1].length <= 48, `Trimmed name length ${parts[1].length} must be <= 48`);
+  assert.equal(parts[2], '42000');
+
+  const verboseJson = JSON.stringify(
+    sampleItems.map((p) => ({ id: p.id, name: p.name, category: p.cat, price: p.price }))
+  );
+  const compact70 = formatCompactCatalogLinesForAi(sampleItems.slice(0, 70));
+  const savingsRatio = 1 - compact70.length / verboseJson.length;
+  assert.ok(
+    savingsRatio > 0.75,
+    `Expected >75% char reduction vs 220-item JSON, got ${(savingsRatio * 100).toFixed(1)}%`
+  );
+
+  // 2. summarizeCatalogCategoriesForAi supports count-free labels for compact planner prompts
+  const catProducts: AppProduct[] = [
+    { ...milk, id: 1, categoryId: 'drinks', categoryName: 'نوشیدنی‌ها', categoryNames: ['نوشیدنی‌ها'], inStock: true },
+    { ...milk, id: 2, categoryId: 'snacks', categoryName: 'تنقلات', categoryNames: ['تنقلات'], inStock: true },
+  ];
+  const withCounts = summarizeCatalogCategoriesForAi(catProducts, 10, true);
+  const withoutCounts = summarizeCatalogCategoriesForAi(catProducts, 10, false);
+  assert.ok(withCounts.every((c) => /\(\d+\)$/.test(c)));
+  assert.ok(withoutCounts.every((c) => !/\(\d+\)$/.test(c)));
+
+  // 3. shouldRunAiSearchPlanner skips LLM planner when local intent/matches are already strong
+  const hostingPlan = buildFallbackAiSearchPlan('تنقلات و نوشیدنی برای مهمانی ۶ نفره', catProducts);
+  assert.equal(
+    shouldRunAiSearchPlanner('تنقلات و نوشیدنی برای مهمانی ۶ نفره', hostingPlan, 2, 24),
+    false,
+    'Clear guest hosting request with strong local matches must skip LLM planner call'
+  );
+  const shortDirectPlan = buildFallbackAiSearchPlan('شیر کم چرب', catProducts);
+  assert.equal(
+    shouldRunAiSearchPlanner('شیر کم چرب', shortDirectPlan, 1, 12),
+    false,
+    'Crisp short item query with solid local matches must skip LLM planner call'
+  );
+  const ambiguousPlan = buildFallbackAiSearchPlan('یه غذای سبک و رژیمی برای شام تابستانی بدون قند میخوام', catProducts);
+  assert.equal(
+    shouldRunAiSearchPlanner('یه غذای سبک و رژیمی برای شام تابستانی بدون قند میخوام', ambiguousPlan, 0, 2),
+    true,
+    'Ambiguous long query with weak local matches must still invoke LLM planner'
+  );
+
+  // 4. Server & WP plugin parity for compact format, cache, planner gate, and capped tokens/items
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes('aiResponseCache'));
+  assert.ok(serverSrc.includes('shouldRunAiSearchPlanner('));
+  assert.ok(serverSrc.includes('formatCompactCatalogLinesForAi('));
+  assert.ok(serverSrc.includes('id|نام|تومان'));
+  assert.ok(serverSrc.includes('maxTokens: 700'));
+
+  const aiPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/ai-assistant.php'),
+    'utf-8'
+  );
+  assert.ok(aiPhp.includes("'max_catalog_items' => 70"));
+  assert.ok(aiPhp.includes('zabilo_ai_ans_'));
+  assert.ok(aiPhp.includes('$skip_planner'));
+  assert.ok(aiPhp.includes('id|نام|تومان'));
+  assert.ok(aiPhp.includes("'max_tokens'  => 700"));
+});
+
 

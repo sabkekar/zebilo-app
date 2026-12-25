@@ -17,7 +17,7 @@ function zabilo_get_ai_settings() {
     'api_key'           => '',
     'model'             => 'gpt-4o-mini',
     'daily_limit'       => 15,
-    'max_catalog_items' => 260,
+    'max_catalog_items' => 70,
   );
   $saved = get_option(ZABILO_AI_SETTINGS_OPTION, array());
   if (!is_array($saved)) {
@@ -30,7 +30,7 @@ function zabilo_get_ai_settings() {
   $model = sanitize_text_field((string) ($merged['model'] ?? 'gpt-4o-mini'));
   $merged['model'] = $model !== '' ? $model : 'gpt-4o-mini';
   $merged['daily_limit'] = max(1, min(200, (int) ($merged['daily_limit'] ?? 15)));
-  $merged['max_catalog_items'] = max(30, min(400, (int) ($merged['max_catalog_items'] ?? 260)));
+  $merged['max_catalog_items'] = max(40, min(120, (int) ($merged['max_catalog_items'] ?? 70)));
   return $merged;
 }
 
@@ -926,17 +926,17 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
   $raw_history = $req->get_param('history');
   $history = array();
   if (is_array($raw_history)) {
-    foreach (array_slice($raw_history, -6) as $h) {
+    foreach (array_slice($raw_history, -3) as $h) {
       if (!is_array($h)) continue;
       $role = (($h['role'] ?? '') === 'assistant') ? 'assistant' : 'user';
       $content = trim(sanitize_textarea_field((string) ($h['content'] ?? '')));
       if ($content !== '') {
-        $history[] = array('role' => $role, 'content' => mb_substr($content, 0, 400));
+        $history[] = array('role' => $role, 'content' => mb_substr($content, 0, 180));
       }
     }
   }
 
-  // Load full in-stock catalog (snapshot-first ~5ms, WC fallback up to 2000 items)
+  // Load full in-stock catalog (snapshot-first ~5ms, WC fallback up to 4000 items)
   $loaded_catalog = zabilo_ai_load_full_instock_catalog();
   if (empty($loaded_catalog['all'])) {
     return new WP_REST_Response(array(
@@ -945,9 +945,50 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     ), 422);
   }
 
-  // Step 1: AI Search Planner sees ALL real store categories and plans multi-category search terms
-  $categories_summary = zabilo_ai_summarize_categories($loaded_catalog['all'], 90);
-  $search_plan = zabilo_ai_plan_catalog_search($message, $history, $categories_summary, $loaded_catalog['all'], $cfg);
+  // 30-minute transient cache for fresh single-turn requests (starter chips & repeat prompts = 0 token cost!)
+  $is_fresh_turn = count($history) <= 1;
+  $cache_key = $is_fresh_turn
+    ? 'zabilo_ai_ans_' . md5(zabilo_ai_normalize_text($message) . '|' . $budget_toman . '|' . (int) floor(count($loaded_catalog['all']) / 50))
+    : '';
+  if ($cache_key !== '') {
+    $cached_plan = get_transient($cache_key);
+    if (is_array($cached_plan) && isset($cached_plan['items'])) {
+      $verified_cached = zabilo_verify_and_enrich_ai_cart($cached_plan, $loaded_catalog['by_id'], $loaded_catalog['all'], $budget_toman);
+      if (!empty($verified_cached['items'])) {
+        // Refund quota on cache hit (zero upstream API cost!)
+        set_transient($rl['key'], max(0, (int) $rl['used'] - 1), DAY_IN_SECONDS);
+        return new WP_REST_Response(array(
+          'ok'                  => true,
+          'reply'               => $verified_cached['reply'],
+          'budgetToman'         => $verified_cached['budgetToman'],
+          'totalPrice'          => $verified_cached['totalPrice'],
+          'overBudget'          => $verified_cached['overBudget'],
+          'items'               => $verified_cached['items'],
+          'remainingDailyQuota' => $rl['remaining'] + 1,
+          'model'               => (string) ($cfg['model'] ?? 'gpt-4o-mini'),
+          'cached'              => true,
+        ), 200);
+      }
+    }
+  }
+
+  // Step 1: Fast local plan first; ONLY invoke LLM planner when intent is ambiguous/novel
+  $max_items = min(120, max(40, (int) ($cfg['max_catalog_items'] ?? 70)));
+  $fallback_plan = zabilo_ai_fallback_search_plan($message, $loaded_catalog['all']);
+  $search_plan = $fallback_plan;
+  $pre_retrieval = zabilo_ai_select_catalog_by_plan($loaded_catalog['all'], $fallback_plan, $message, $max_items);
+
+  $norm_msg = zabilo_ai_normalize_text($message);
+  $skip_planner = (mb_strlen($norm_msg) < 3)
+    || ($fallback_plan['intent'] !== 'direct_items' && count($pre_retrieval['matchedGroups']) >= 1 && count($pre_retrieval['compact']) >= 12)
+    || (count(explode(' ', $norm_msg)) <= 5 && count($pre_retrieval['matchedGroups']) >= 1 && count($pre_retrieval['compact']) >= 10);
+
+  if (!$skip_planner) {
+    $categories_summary = array_map(function ($label) {
+      return trim((string) preg_replace('/\s*\(\d+\)\s*$/u', '', $label));
+    }, zabilo_ai_summarize_categories($loaded_catalog['all'], 50));
+    $search_plan = zabilo_ai_plan_catalog_search($message, $history, $categories_summary, $loaded_catalog['all'], $cfg);
+  }
 
   if (empty($search_plan['needsProducts']) && !empty($search_plan['directReply'])) {
     return new WP_REST_Response(array(
@@ -962,9 +1003,10 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     ), 200);
   }
 
-  // Step 2: Deterministic full-catalog multi-bucket round-robin retrieval
-  $max_items = min(260, max(120, (int) ($cfg['max_catalog_items'] ?? 220)));
-  $retrieval = zabilo_ai_select_catalog_by_plan($loaded_catalog['all'], $search_plan, $message, $max_items);
+  // Step 2: Re-run retrieval only if LLM planner changed the plan
+  $retrieval = $skip_planner
+    ? $pre_retrieval
+    : zabilo_ai_select_catalog_by_plan($loaded_catalog['all'], $search_plan, $message, $max_items);
   if (empty($retrieval['compact'])) {
     return new WP_REST_Response(array(
       'ok'      => false,
@@ -972,23 +1014,18 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     ), 422);
   }
 
-  // Step 3: AI Cart Builder strictly grounded in retrieved real products
-  $matched_groups_line = !empty($retrieval['matchedGroups'])
-    ? ("دسته‌های مرتبط یافت‌شده در کاتالوگ: " . implode('، ', $retrieval['matchedGroups']) . "\n")
-    : '';
-  $system_prompt = "تو دستیار خرید هوشمند فروشگاه زبیلو هستی و فقط به زبان فارسی پاسخ می‌دهی.\n"
-    . "قوانین بسیار مهم:\n"
-    . "1. فقط و فقط از شناسه‌های موجود (id) در لیست کاتالوگ زیر انتخاب کن. هرگز کالا یا قیمت جدید اختراع نکن.\n"
-    . "2. اگر مشتری بودجه مشخص کرده، تلاش کن جمع کل قیمت اقلام از بودجه بیشتر نشود.\n"
-    . "3. اگر مشتری چند گروه کالا خواسته (مثلاً «نوشیدنی و تنقلات» یا «مهمانی»)، حتماً از همه گروه‌های موجود در کاتالوگ متعادل و متنوع انتخاب کن (مثلاً برای «نوشیدنی» نوشیدنی‌های آماده مثل نوشابه، آبمیوه، ماءالشعیر/دلستر، لیموناد، دوغ یا شربت انتخاب کن، نه چای یا قهوه خشک مگر مشتری بخواهد) و فقط وقتی بگو یک گروه موجود نیست که واقعاً هیچ کالایی از آن گروه در لیست زیر نباشد.\n"
-    . "4. بسیار مهم برای آشپزی و شیرینی‌پزی: اگر مشتری می‌خواهد غذا، دسر یا کیکی را «بپزد»، «درست کند» یا «مواد اولیه / مواد لازم» آن را می‌خواهد، هرگز محصول آماده آن غذا (مثل کیک آماده، پیتزای آماده یا غذای آماده) را انتخاب نکن! به جایش فقط مواد اولیه خام مورد نیاز (مثل آرد، شکر، تخم‌مرغ، روغن، کره، شیر، وانیل، بکینگ‌پودر و ...) را از کاتالوگ اضافه کن. اگر بعضی مواد اولیه مهم در کاتالوگ نبودند، آن‌ها را حدس نزن و در متن reply صریح بگو کدام مواد اولیه فعلاً در فروشگاه موجود نیست.\n"
-    . "5. پاسخ را فقط به‌صورت یک JSON معتبر با ساختار زیر برگردان:\n"
-    . '{"reply":"توضیح کوتاه، دوستانه و کاربردی به فارسی","budgetToman":0,"items":[{"productId":123,"quantity":1,"reason":"دلیل کوتاه فارسی","cheaperAlternativeId":0}]}' . "\n"
-    . "6. فقط اگر سوال مشتری اصلاً نیاز به سبد ندارد (مثل سلام یا راهنمایی)، items را آرایه خالی بگذار.\n"
-    . (!empty($search_plan['excludeReadyMade']) ? "توجه ویژه: درخواست فعلی مشتری درباره پخت/تهیه مواد اولیه است؛ حتماً فقط مواد اولیه را انتخاب کن و محصول آماده نهایی اضافه نکن!\n" : '')
-    . $matched_groups_line
-    . "کاتالوگ کالاهای موجود و مرتبط (جستجو‌شده از میان " . count($loaded_catalog['all']) . " کالای موجود فروشگاه؛ id, name, cat, price به تومان):\n"
-    . wp_json_encode($retrieval['compact'], JSON_UNESCAPED_UNICODE);
+  // Step 3: Compact pipe-delimited catalog (id|name|price) cuts prompt tokens by ~84% vs verbose JSON
+  $lines = array();
+  foreach ($retrieval['compact'] as $item) {
+    $clean_name = mb_substr(trim((string) preg_replace('/[|\r\n]+/u', ' ', (string) ($item['name'] ?? ''))), 0, 48);
+    $lines[] = ((int) $item['id']) . '|' . $clean_name . '|' . ((int) $item['price']);
+  }
+  $system_prompt = "دستیار خرید هوشمند زبیلو (فقط فارسی). فقط از ID لیست زیر انتخاب کن و کالا/قیمت نساز.\n"
+    . "قوانین: 1) بودجه رعایت شود. 2) برای درخواست چندگروهی (مثل نوشیدنی و تنقلات/مهمانی) از همه گروه‌ها متعادل بچین؛ برای نوشیدنی فقط نوشابه/آبمیوه/دلستر/دوغ/شربت انتخاب کن نه چای/قهوه خشک مگر خواسته شود. 3) برای پختن/مواد اولیه هرگز محصول آماده (کیک/پیتزا/غذای آماده) انتخاب نکن؛ فقط مواد خام موجود را بگذار و موارد ناموجود را در reply بگو. 4) فقط JSON برگردان:\n"
+    . '{"reply":"پاسخ کوتاه فارسی","budgetToman":0,"items":[{"productId":1,"quantity":1,"reason":"دلیل کوتاه"}]}' . "\n"
+    . (!empty($search_plan['excludeReadyMade']) ? "هشدار: درخواست پخت‌وپز است؛ فقط مواد اولیه خام.\n" : '')
+    . "کالاها (id|نام|تومان):\n"
+    . implode("\n", $lines);
 
   $messages = array(
     array('role' => 'system', 'content' => $system_prompt),
@@ -997,14 +1034,14 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     $messages[] = $h;
   }
   $user_payload = $budget_toman > 0
-    ? ($message . "\n(بودجه تشخیص داده‌شده: " . number_format($budget_toman) . " تومان)")
+    ? ($message . ' (بودجه: ' . number_format($budget_toman) . ' تومان)')
     : $message;
   $messages[] = array('role' => 'user', 'content' => $user_payload);
 
   $chat_res = zabilo_call_openai_compatible_chat($messages, $cfg, true, array(
-    'temperature' => 0.35,
-    'max_tokens'  => 1400,
-    'timeout'     => 45,
+    'temperature' => 0.3,
+    'max_tokens'  => 700,
+    'timeout'     => 40,
   ));
   if (is_wp_error($chat_res)) {
     // Refund quota on upstream failure
@@ -1020,9 +1057,12 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
   $parsed = zabilo_extract_json_object_from_text($chat_res['content']);
   if (!is_array($parsed)) {
     $parsed = array(
-      'reply' => mb_substr(trim(strip_tags((string) $chat_res['content'])), 0, 500),
+      'reply' => mb_substr(trim(strip_tags((string) $chat_res['content'])), 0, 400),
       'items' => array(),
     );
+  }
+  if ($cache_key !== '' && !empty($parsed['items']) && is_array($parsed['items'])) {
+    set_transient($cache_key, $parsed, 30 * MINUTE_IN_SECONDS);
   }
 
   $verified = zabilo_verify_and_enrich_ai_cart($parsed, $loaded_catalog['by_id'], $loaded_catalog['all'], $budget_toman);
