@@ -2447,6 +2447,35 @@ async function startServer() {
     res.status(404).json({ ok: false, message: 'سفارش در انتظار پرداخت یافت نشد.' });
   });
 
+  app.get('/api/store/orders/:id/tracking', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, active: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const orderIdParam = String(req.params.id || '').trim();
+    if (!/^\d+$/.test(orderIdParam) || !session.wpToken) {
+      res.status(404).json({ ok: false, active: false, message: 'اطلاعات رهگیری زنده برای این سفارش در دسترس نیست.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(
+        `${siteUrl}/wp-json/zabilo/v1/orders/${encodeURIComponent(orderIdParam)}/tracking`,
+        {
+          method: 'GET',
+          headers: buildWpAuthHeaders(session.wpToken, { Accept: 'application/json' }),
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.status(remote.status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, active: false, message: 'خطا در دریافت موقعیت لحظه‌ای پیک.' });
+    }
+  });
+
   app.post('/api/store/orders/:id/add-items', async (req, res) => {
     if (!verifySameOriginOrHeader(req)) {
       res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });

@@ -578,6 +578,64 @@ export function buildCourierMapUrl(lat: number, lng: number): string {
   return `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
 
+export interface CourierTrackingLocation {
+  lat: number;
+  lng: number;
+  heading?: number | null;
+  speed?: number | null;
+  accuracy?: number | null;
+  updatedAt: string;
+  ageSeconds: number;
+  stale: boolean;
+}
+
+export interface OrderTrackingSnapshot {
+  ok: boolean;
+  orderId?: number;
+  orderNumber?: string;
+  status?: string;
+  active: boolean;
+  courier?: { name: string; phone?: string | null } | null;
+  destination?: { lat: number; lng: number } | null;
+  location?: CourierTrackingLocation | null;
+  pollIntervalMs?: number;
+  message?: string;
+}
+
+export function calculateDistanceMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6_371_000;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  return Math.round(2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h))));
+}
+
+export function formatDistanceLabelFa(meters: number): string {
+  if (!Number.isFinite(meters) || meters < 0) return '';
+  if (meters < 100) return 'کمتر از ۱۰۰ متر';
+  if (meters < 1000) return `حدود ${toPersianDigits(Math.round(meters / 50) * 50)} متر`;
+  const km = (meters / 1000).toFixed(1).replace(/\.0$/, '');
+  return `حدود ${toPersianDigits(km)} کیلومتر`;
+}
+
+export function formatTrackingAgeLabelFa(ageSeconds: number): string {
+  const sec = Math.max(0, Math.round(ageSeconds || 0));
+  if (sec < 20) return 'همین الان';
+  if (sec < 60) return `${toPersianDigits(sec)} ثانیه پیش`;
+  const mins = Math.round(sec / 60);
+  if (mins < 60) return `${toPersianDigits(mins)} دقیقه پیش`;
+  const hrs = Math.round(mins / 60);
+  return `${toPersianDigits(hrs)} ساعت پیش`;
+}
+
 export interface CartSummary {
   subtotal: number;
   itemCount: number;

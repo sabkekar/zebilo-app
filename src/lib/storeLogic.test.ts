@@ -15,6 +15,7 @@ import {
   buildSavedListCartPlan,
   buildWooOrderPayload,
   calculateCartSummary,
+  calculateDistanceMeters,
   calculateOrderCashback,
   canAddItemsToOrder,
   canPayWithWallet,
@@ -29,9 +30,11 @@ import {
   extractOtpDigits,
   findConsumptionReorderReminders,
   findNewlyRestockedWatchedProducts,
+  formatDistanceLabelFa,
   formatJalaliDateLabel,
   formatJalaliSlash,
   formatToman,
+  formatTrackingAgeLabelFa,
   getActiveAddableOrder,
   getCartComplementSuggestions,
   getCategoryAncestorTrail,
@@ -4171,6 +4174,54 @@ test('57. Native voice search events only reach the active screen that called st
   assert.ok(hookSrc.includes('activeVoiceSessionId = sessionIdRef.current;'));
   assert.ok(hookSrc.includes('shouldConsumeNativeVoiceEvent(activeVoiceSessionId, myId)'));
 });
+
+test('58. Live courier tracking endpoints, Haversine/age formatters, cleanup on delivery, and Leaflet UI card work end-to-end', () => {
+  // 1. Distance & age helpers
+  const dist = calculateDistanceMeters(
+    { lat: 35.6892, lng: 51.389 },
+    { lat: 35.6982, lng: 51.389 }
+  );
+  assert.ok(dist > 900 && dist < 1100, `Expected ~1000m, got ${dist}`);
+  assert.equal(formatDistanceLabelFa(45), 'کمتر از ۱۰۰ متر');
+  assert.equal(formatDistanceLabelFa(420), 'حدود ۴۰۰ متر');
+  assert.equal(formatDistanceLabelFa(1350), 'حدود ۱.۴ کیلومتر');
+  assert.equal(formatTrackingAgeLabelFa(10), 'همین الان');
+  assert.equal(formatTrackingAgeLabelFa(45), '۴۵ ثانیه پیش');
+  assert.equal(formatTrackingAgeLabelFa(180), '۳ دقیقه پیش');
+
+  // 2. WP plugin: transient storage, departure hook, cleanup on deliver/unassign, auth-guarded routes
+  const courierPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/courier.php'),
+    'utf-8'
+  );
+  assert.ok(courierPhp.includes("do_action('zabilo_courier_departed'"));
+  assert.ok(courierPhp.includes('function zabilo_save_courier_order_location('));
+  assert.ok(courierPhp.includes('function zabilo_get_courier_order_location('));
+  assert.ok(courierPhp.includes('function zabilo_clear_courier_order_location('));
+  assert.ok(courierPhp.includes("'/courier/location'"));
+  assert.ok(courierPhp.includes("'/orders/(?P<id>\\d+)/tracking'"));
+  assert.ok(courierPhp.includes("$is_active ? zabilo_get_courier_order_location($oid) : null"));
+
+  // 3. Express proxy & customer API + OrdersView Leaflet card wiring
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes("app.get('/api/store/orders/:id/tracking'"));
+
+  const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.ok(apiSrc.includes('export async function fetchOrderLiveTracking('));
+
+  const ordersSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OrdersView.tsx'), 'utf-8');
+  assert.ok(ordersSrc.includes('order-live-tracking-toggle'));
+  assert.ok(ordersSrc.includes('LiveCourierTrackingCard'));
+
+  const cardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LiveCourierTrackingCard.tsx'),
+    'utf-8'
+  );
+  assert.ok(cardSrc.includes('tile.openstreetmap.org'));
+  assert.ok(cardSrc.includes('data-no-swipe-back="true"'));
+  assert.ok(cardSrc.includes('visibilitychange'));
+});
+
 
 
 

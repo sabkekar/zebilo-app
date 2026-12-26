@@ -39,6 +39,7 @@ import {
   type DeliverySlot,
   type FaqItem,
   type OnlineGatewayProvider,
+  type OrderTrackingSnapshot,
   type PaymentMethodId,
   type ProductReview,
   type ProductReviewSummary,
@@ -3646,3 +3647,85 @@ export async function askZebiloAiAssistant(params: {
     };
   }
 }
+
+export async function fetchOrderLiveTracking(params: {
+  wpOrderId?: number;
+  orderId?: string;
+}): Promise<OrderTrackingSnapshot> {
+  const numericId =
+    params.wpOrderId && params.wpOrderId > 0
+      ? String(params.wpOrderId)
+      : params.orderId && /^\d+$/.test(params.orderId)
+        ? params.orderId
+        : '';
+
+  if (!numericId) {
+    return {
+      ok: false,
+      active: false,
+      message: 'این سفارش هنوز با فروشگاه همگام‌سازی نشده است.',
+    };
+  }
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/orders/${encodeURIComponent(numericId)}/tracking`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as OrderTrackingSnapshot;
+      if (!res.ok) {
+        return {
+          ok: false,
+          active: false,
+          message: data.message || 'امکان دریافت موقعیت لحظه‌ای پیک وجود نداشت.',
+        };
+      }
+      return data;
+    } catch {
+      return {
+        ok: false,
+        active: false,
+        message: 'خطا در برقراری ارتباط برای دریافت موقعیت پیک.',
+      };
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
+    return {
+      ok: false,
+      active: false,
+      message: 'برای مشاهده موقعیت زنده پیک ابتدا وارد حساب کاربری شوید.',
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/orders/${encodeURIComponent(numericId)}/tracking`,
+      {
+        method: 'GET',
+        headers: buildWpCustomerHeaders(token),
+        cache: 'no-store',
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as OrderTrackingSnapshot;
+    if (!res.ok) {
+      return {
+        ok: false,
+        active: false,
+        message: data.message || 'امکان دریافت موقعیت لحظه‌ای پیک وجود نداشت.',
+      };
+    }
+    return data;
+  } catch {
+    return {
+      ok: false,
+      active: false,
+      message: 'عدم دسترسی موقت به موقعیت پیک.',
+    };
+  }
+}
+

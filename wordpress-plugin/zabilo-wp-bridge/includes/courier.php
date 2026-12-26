@@ -343,6 +343,63 @@ function zabilo_unassign_order_courier($order_id) {
       $order->save();
     }
   }
+  zabilo_clear_courier_order_location($oid);
+}
+
+function zabilo_courier_tracking_transient_key($order_id) {
+  return 'zabilo_track_' . absint($order_id);
+}
+
+function zabilo_clear_courier_order_location($order_id) {
+  $oid = absint($order_id);
+  if ($oid > 0) {
+    delete_transient(zabilo_courier_tracking_transient_key($oid));
+  }
+}
+
+function zabilo_save_courier_order_location($order_id, $courier_id, $lat, $lng, $heading = null, $speed = null, $accuracy = null) {
+  $oid = absint($order_id);
+  $cid = absint($courier_id);
+  if ($oid <= 0 || $cid <= 0) {
+    return null;
+  }
+  $now_ts = time();
+  $payload = array(
+    'orderId'   => $oid,
+    'courierId' => $cid,
+    'lat'       => round((float) $lat, 6),
+    'lng'       => round((float) $lng, 6),
+    'heading'   => ($heading !== null && is_numeric($heading) && $heading >= 0 && $heading <= 360) ? round((float) $heading, 1) : null,
+    'speed'     => ($speed !== null && is_numeric($speed) && $speed >= 0 && $speed <= 200) ? round((float) $speed, 1) : null,
+    'accuracy'  => ($accuracy !== null && is_numeric($accuracy) && $accuracy >= 0 && $accuracy <= 5000) ? round((float) $accuracy, 1) : null,
+    'updatedAt' => gmdate('c', $now_ts),
+    'updatedTs' => $now_ts,
+  );
+  // 4-hour TTL with autoload=no keeps wp_options clean and self-expiring on shared hosts
+  set_transient(zabilo_courier_tracking_transient_key($oid), $payload, 4 * HOUR_IN_SECONDS);
+  return $payload;
+}
+
+function zabilo_get_courier_order_location($order_id) {
+  $oid = absint($order_id);
+  if ($oid <= 0) {
+    return null;
+  }
+  $data = get_transient(zabilo_courier_tracking_transient_key($oid));
+  if (!is_array($data) || !isset($data['lat'], $data['lng'], $data['updatedTs'])) {
+    return null;
+  }
+  $age_sec = max(0, time() - (int) $data['updatedTs']);
+  return array(
+    'lat'        => (float) $data['lat'],
+    'lng'        => (float) $data['lng'],
+    'heading'    => isset($data['heading']) && is_numeric($data['heading']) ? (float) $data['heading'] : null,
+    'speed'      => isset($data['speed']) && is_numeric($data['speed']) ? (float) $data['speed'] : null,
+    'accuracy'   => isset($data['accuracy']) && is_numeric($data['accuracy']) ? (float) $data['accuracy'] : null,
+    'updatedAt'  => (string) ($data['updatedAt'] ?? gmdate('c', (int) $data['updatedTs'])),
+    'ageSeconds' => $age_sec,
+    'stale'      => $age_sec > 90,
+  );
 }
 
 function zabilo_format_mission_for_courier($mission, WC_Order $order) {
@@ -599,6 +656,8 @@ add_action('rest_api_init', function () {
 
       $order->update_status('out-for-delivery', 'پیک «' . $courier->display_name . '» حرکت برای تحویل سفارش را آغاز کرد.');
       $order->save();
+      // Extension hook for targeted push/SMS integrations (order status transition above also triggers status-change push plugins)
+      do_action('zabilo_courier_departed', $oid, (int) $courier->ID, (string) $courier->display_name, $order);
 
       $updated_mission = zabilo_get_mission_by_order($oid);
       return rest_ensure_response(array(
@@ -724,6 +783,7 @@ add_action('rest_api_init', function () {
       }
       $order->update_status('completed', $note_msg);
       $order->save();
+      zabilo_clear_courier_order_location($oid);
 
       if (function_exists('zabilo_maybe_reward_referral_on_first_order')) {
         zabilo_maybe_reward_referral_on_first_order($order);
@@ -735,6 +795,152 @@ add_action('rest_api_init', function () {
         'message' => 'سفارش با موفقیت تحویل داده شد و تکمیل گردید.',
         'order'   => zabilo_format_mission_for_courier($updated_mission ?: $mission, $order),
       ));
+    },
+  ));
+
+  // 5) Courier Live Location Push (supports single orderId or broadcasts to all active on_the_way orders of this courier)
+  register_rest_route('zabilo/v1', '/courier/location', array(
+    'methods'             => 'POST',
+    'permission_callback' => 'zabilo_rest_require_courier_token',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $courier = zabilo_verify_courier_token_from_request($req);
+      if (!($courier instanceof WP_User)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'احراز هویت پیک نامعتبر است.'), 401);
+      }
+
+      $raw_lat = $req->get_param('lat');
+      $raw_lng = $req->get_param('lng');
+      if (!is_numeric($raw_lat) || !is_numeric($raw_lng)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'مختصات جغرافیایی نامعتبر است.'), 400);
+      }
+      $lat = (float) $raw_lat;
+      $lng = (float) $raw_lng;
+      if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180 || ($lat == 0.0 && $lng == 0.0)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'مختصات جغرافیایی خارج از بازه مجاز است.'), 400);
+      }
+
+      // Light 2-second per-courier throttle so accidental bursts don't hammer wp_options
+      $throttle_key = 'zabilo_c_loc_ts_' . (int) $courier->ID;
+      $last_push = (int) get_transient($throttle_key);
+      if ($last_push > 0 && (time() - $last_push) < 2) {
+        return rest_ensure_response(array('ok' => true, 'throttled' => true, 'updatedOrderIds' => array()));
+      }
+      set_transient($throttle_key, time(), 30);
+
+      $heading = $req->get_param('heading');
+      $speed = $req->get_param('speed');
+      $accuracy = $req->get_param('accuracy');
+      $req_oid = absint($req->get_param('orderId') ?: $req->get_param('order_id'));
+
+      global $wpdb;
+      zabilo_ensure_courier_table();
+      $table = zabilo_courier_missions_table();
+      if ($req_oid > 0) {
+        $rows = $wpdb->get_results(
+          $wpdb->prepare(
+            "SELECT order_id FROM {$table} WHERE courier_user_id = %d AND order_id = %d AND status = 'on_the_way' LIMIT 1",
+            (int) $courier->ID,
+            $req_oid
+          ),
+          ARRAY_A
+        );
+      } else {
+        $rows = $wpdb->get_results(
+          $wpdb->prepare(
+            "SELECT order_id FROM {$table} WHERE courier_user_id = %d AND status = 'on_the_way' LIMIT 20",
+            (int) $courier->ID
+          ),
+          ARRAY_A
+        );
+      }
+
+      $updated_ids = array();
+      if (is_array($rows)) {
+        foreach ($rows as $row) {
+          $oid = absint($row['order_id'] ?? 0);
+          if ($oid <= 0) {
+            continue;
+          }
+          $order = wc_get_order($oid);
+          if (!($order instanceof WC_Order) || (string) $order->get_status() !== 'out-for-delivery') {
+            zabilo_clear_courier_order_location($oid);
+            continue;
+          }
+          zabilo_save_courier_order_location($oid, (int) $courier->ID, $lat, $lng, $heading, $speed, $accuracy);
+          $updated_ids[] = $oid;
+        }
+      }
+
+      return rest_ensure_response(array(
+        'ok'              => true,
+        'updatedOrderIds' => $updated_ids,
+        'serverTime'      => gmdate('c'),
+      ));
+    },
+  ));
+
+  // 6) Customer Live Order Tracking Endpoint (strictly owner-verified & active-only)
+  register_rest_route('zabilo/v1', '/orders/(?P<id>\d+)/tracking', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      if (!function_exists('wc_get_order')) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'ووکامرس فعال نیست.'), 404);
+      }
+      $verified_phone = zabilo_verify_customer_token_from_request($req);
+      $oid = absint($req->get_param('id'));
+      $order = $oid > 0 ? wc_get_order($oid) : null;
+      if (!($order instanceof WC_Order)) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'سفارش یافت نشد.'), 404);
+      }
+
+      $wp_user = function_exists('zabilo_find_user_by_phone') ? zabilo_find_user_by_phone($verified_phone) : null;
+      $ord_phone = function_exists('zabilo_normalize_iran_phone')
+        ? zabilo_normalize_iran_phone((string) $order->get_billing_phone())
+        : '';
+      $owns = ($wp_user instanceof WP_User && (int) $order->get_customer_id() === (int) $wp_user->ID)
+        || ($ord_phone !== '' && $ord_phone === $verified_phone);
+      if (!$owns) {
+        return new WP_REST_Response(array('ok' => false, 'message' => 'دسترسی به این سفارش مجاز نیست.'), 403);
+      }
+
+      $wc_status = (string) $order->get_status();
+      $is_active = ($wc_status === 'out-for-delivery');
+
+      $dest_lat = trim((string) $order->get_meta('_zabilo_delivery_lat'));
+      $dest_lng = trim((string) $order->get_meta('_zabilo_delivery_lng'));
+      $has_dest = ($dest_lat !== '' && $dest_lng !== '' && is_numeric($dest_lat) && is_numeric($dest_lng));
+      $destination = $has_dest ? array('lat' => (float) $dest_lat, 'lng' => (float) $dest_lng) : null;
+
+      $location = $is_active ? zabilo_get_courier_order_location($oid) : null;
+      $courier_info = null;
+      if ($is_active) {
+        $courier_name = sanitize_text_field((string) $order->get_meta('_zabilo_assigned_courier_name'));
+        $courier_phone = sanitize_text_field((string) $order->get_meta('_zabilo_assigned_courier_phone'));
+        if ($courier_name !== '' || $courier_phone !== '') {
+          $courier_info = array(
+            'name'  => $courier_name !== '' ? $courier_name : 'پیک زبیلو',
+            'phone' => $courier_phone !== '' ? $courier_phone : null,
+          );
+        }
+      }
+
+      $resp = new WP_REST_Response(array(
+        'ok'             => true,
+        'orderId'        => $oid,
+        'orderNumber'    => (string) $order->get_order_number(),
+        'status'         => $wc_status,
+        'active'         => $is_active,
+        'courier'        => $courier_info,
+        'destination'    => $destination,
+        'location'       => $location,
+        'pollIntervalMs' => 6000,
+      ), 200);
+      $resp->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      return $resp;
     },
   ));
 });

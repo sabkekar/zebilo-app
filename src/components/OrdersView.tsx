@@ -29,6 +29,7 @@ import {
   type OrderStatus,
 } from '../lib/storeLogic';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
+import { LiveCourierTrackingCard } from './LiveCourierTrackingCard';
 
 interface OrdersViewProps {
   orders: AppOrder[];
@@ -118,6 +119,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [selectedOrder, setSelectedOrder] = useState<AppOrder | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [busyPaymentId, setBusyPaymentId] = useState<string | null>(null);
+  const [expandedTrackingId, setExpandedTrackingId] = useState<string | null>(null);
   const [orderActionFeedback, setOrderActionFeedback] = useState<Record<string, string>>({});
 
   const supportTelNumber = useMemo(() => {
@@ -470,6 +472,37 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             <PhoneCall className="w-3 h-3" />
                             <span>تماس با پیک</span>
                           </a>
+                        )}
+                      </div>
+                    )}
+
+                    {order.status === 'shipping' && (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          data-testid="order-live-tracking-toggle"
+                          onClick={() =>
+                            setExpandedTrackingId((prev) => (prev === order.id ? null : order.id))
+                          }
+                          className={`w-full h-9 rounded-xl border text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                            expandedTrackingId === order.id
+                              ? 'bg-[#1D63B8] border-[#1D63B8] text-white'
+                              : 'bg-[#EBF4FF] border-[#C6DCF9] text-[#1D63B8] hover:bg-[#DCEBFF]'
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>
+                            {expandedTrackingId === order.id
+                              ? 'بستن نقشه رهگیری زنده'
+                              : 'رهگیری زنده پیک روی نقشه'}
+                          </span>
+                        </button>
+                        {expandedTrackingId === order.id && (
+                          <LiveCourierTrackingCard
+                            orderId={order.id}
+                            wpOrderId={order.wpOrderId}
+                            fallbackCourierName={order.courierName}
+                          />
                         )}
                       </div>
                     )}
