@@ -4161,5 +4161,17 @@ test('56. Zebilo AI supports Google AI Studio (/v1beta/openai + @google/genai In
   assert.ok(adminPhp.includes('https://generativelanguage.googleapis.com/v1beta/openai'));
 });
 
+test('57. Native voice search events only reach the active screen that called startListening()', async () => {
+  const { shouldConsumeNativeVoiceEvent } = await import('../hooks/useVoiceSearch');
+  assert.equal(shouldConsumeNativeVoiceEvent(null, 1), false);
+  assert.equal(shouldConsumeNativeVoiceEvent(2, 1), false, 'Mounted HomeView must ignore AiAssistantView voice events');
+  assert.equal(shouldConsumeNativeVoiceEvent(2, 2), true, 'Active AiAssistantView must consume its own voice transcript');
+
+  const hookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useVoiceSearch.ts'), 'utf-8');
+  assert.ok(hookSrc.includes('activeVoiceSessionId = sessionIdRef.current;'));
+  assert.ok(hookSrc.includes('shouldConsumeNativeVoiceEvent(activeVoiceSessionId, myId)'));
+});
+
+
 
 

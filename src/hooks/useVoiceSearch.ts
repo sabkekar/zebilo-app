@@ -26,18 +26,39 @@ interface SpeechRecognitionInstance {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 
+let nextVoiceSessionId = 1;
+let activeVoiceSessionId: number | null = null;
+
+export function shouldConsumeNativeVoiceEvent(
+  activeOwnerId: number | null,
+  listenerId: number
+): boolean {
+  return activeOwnerId !== null && activeOwnerId === listenerId;
+}
+
 export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const callbackRef = useRef(onTranscript);
+  const sessionIdRef = useRef<number>(0);
+  if (sessionIdRef.current === 0) {
+    sessionIdRef.current = nextVoiceSessionId;
+    nextVoiceSessionId += 1;
+  }
 
   useEffect(() => {
     callbackRef.current = onTranscript;
   }, [onTranscript]);
 
   useEffect(() => {
+    const myId = sessionIdRef.current;
     const handleNativeVoice = (ev: Event) => {
+      // Ignore native voice events triggered by another mounted screen (e.g. HomeView while inside AiAssistantView)
+      if (!shouldConsumeNativeVoiceEvent(activeVoiceSessionId, myId)) {
+        return;
+      }
+      activeVoiceSessionId = null;
       const detail = (ev as CustomEvent<{ text?: string; error?: string }>).detail;
       setIsListening(false);
       if (detail?.text && detail.text.trim()) {
@@ -55,6 +76,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
     window.addEventListener('zabilo-voice-search', handleNativeVoice);
     return () => {
       window.removeEventListener('zabilo-voice-search', handleNativeVoice);
+      if (activeVoiceSessionId === myId) {
+        activeVoiceSessionId = null;
+      }
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -64,6 +88,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
   }, []);
 
   const stopListening = useCallback(() => {
+    if (activeVoiceSessionId === sessionIdRef.current) {
+      activeVoiceSessionId = null;
+    }
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -74,6 +101,7 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
 
   const startListening = useCallback(() => {
     setVoiceError('');
+    activeVoiceSessionId = sessionIdRef.current;
 
     const nativeBridge = (
       window as unknown as {
@@ -87,6 +115,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
         nativeBridge.startVoiceSearch();
         return;
       } catch {
+        if (activeVoiceSessionId === sessionIdRef.current) {
+          activeVoiceSessionId = null;
+        }
         setIsListening(false);
       }
     }
@@ -98,6 +129,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
     if (!SpeechRec) {
+      if (activeVoiceSessionId === sessionIdRef.current) {
+        activeVoiceSessionId = null;
+      }
       setVoiceError(
         'جستجوی صوتی در این مرورگر پشتیبانی نمی‌شود. لطفاً نام محصول را تایپ کنید یا با اپ اندروید استفاده کنید.'
       );
@@ -111,6 +145,7 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
     }
 
     try {
+      const myId = sessionIdRef.current;
       const rec = new SpeechRec();
       rec.lang = 'fa-IR';
       rec.interimResults = false;
@@ -118,6 +153,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
       rec.continuous = false;
 
       rec.onresult = (ev) => {
+        if (activeVoiceSessionId === myId) {
+          activeVoiceSessionId = null;
+        }
         const transcript = ev.results?.[0]?.[0]?.transcript?.trim() || '';
         setIsListening(false);
         if (transcript) {
@@ -129,6 +167,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
       };
 
       rec.onerror = (ev) => {
+        if (activeVoiceSessionId === myId) {
+          activeVoiceSessionId = null;
+        }
         setIsListening(false);
         if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
           setVoiceError('دسترسی میکروفن مسدود است. لطفاً مجوز میکروفن را فعال کنید.');
@@ -138,6 +179,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
       };
 
       rec.onend = () => {
+        if (activeVoiceSessionId === myId) {
+          activeVoiceSessionId = null;
+        }
         setIsListening(false);
       };
 
@@ -145,6 +189,9 @@ export function useVoiceSearch(onTranscript: (spokenText: string) => void) {
       setIsListening(true);
       rec.start();
     } catch {
+      if (activeVoiceSessionId === sessionIdRef.current) {
+        activeVoiceSessionId = null;
+      }
       setIsListening(false);
       setVoiceError('جستجوی صوتی روی این دستگاه فعال نشد.');
     }
