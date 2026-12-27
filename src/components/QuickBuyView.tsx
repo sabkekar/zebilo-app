@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat2,
   RotateCcw,
   Settings,
   ShoppingBasket,
@@ -478,7 +479,7 @@ export const QuickBuyView: React.FC<QuickBuyViewProps> = ({
               : 'bg-white border-slate-200/75 text-slate-700 shadow-xs hover:bg-[#F4FAF6]'
           }`}
         >
-          <Star className="w-6 h-6 text-[#0F7B33] fill-[#0F7B33] shrink-0" />
+          <Repeat2 className="w-6 h-6 text-[#0F7B33] shrink-0" />
           <span className="text-[11px] font-extrabold leading-[15px] text-center">
             محصولات پرتکرار
           </span>
