@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { LocateFixed, MapPin, Navigation, RefreshCw } from 'lucide-react';
+import { Clock, LocateFixed, MapPin, Navigation, RefreshCw } from 'lucide-react';
 import {
   calculateDistanceMeters,
+  estimateCourierEtaMinutes,
+  formatCourierEtaLabelFa,
   formatDistanceLabelFa,
   formatTrackingAgeLabelFa,
   isValidCoordinatePair,
@@ -130,10 +132,21 @@ export const LiveCourierTrackingCard: React.FC<LiveCourierTrackingCardProps> = (
       isValidCoordinatePair(snapshot.location.lat, snapshot.location.lng)
   );
 
-  const distanceLabel = useMemo(() => {
-    if (!hasDest || !hasCourierLoc || !snapshot?.destination || !snapshot?.location) return '';
-    return formatDistanceLabelFa(calculateDistanceMeters(snapshot.location, snapshot.destination));
+  const distanceMeters = useMemo(() => {
+    if (!hasDest || !hasCourierLoc || !snapshot?.destination || !snapshot?.location) return null;
+    return calculateDistanceMeters(snapshot.location, snapshot.destination);
   }, [hasDest, hasCourierLoc, snapshot?.destination, snapshot?.location]);
+
+  const distanceLabel = useMemo(
+    () => (distanceMeters !== null ? formatDistanceLabelFa(distanceMeters) : ''),
+    [distanceMeters]
+  );
+
+  const etaLabel = useMemo(() => {
+    if (distanceMeters === null || !snapshot?.active) return '';
+    const mins = estimateCourierEtaMinutes(distanceMeters, snapshot.location?.speed ?? null);
+    return formatCourierEtaLabelFa(mins, distanceMeters);
+  }, [distanceMeters, snapshot?.active, snapshot?.location?.speed]);
 
   const fitMarkers = useCallback(() => {
     const map = mapRef.current;
@@ -291,6 +304,48 @@ export const LiveCourierTrackingCard: React.FC<LiveCourierTrackingCardProps> = (
         </div>
       </div>
 
+      {snapshot?.active && (etaLabel || distanceLabel) && (
+        <div
+          data-testid="live-courier-eta-strip"
+          className="grid grid-cols-2 gap-1.5"
+        >
+          {etaLabel && (
+            <div
+              className={`rounded-xl border px-2.5 py-2 flex items-center gap-2 min-w-0 ${
+                loc?.stale
+                  ? 'bg-amber-50/90 border-amber-200 text-amber-900'
+                  : 'bg-white border-[#D4E4FC] text-[#143D6B]'
+              }`}
+            >
+              <Clock
+                className={`w-4 h-4 shrink-0 ${loc?.stale ? 'text-amber-600' : 'text-[#0F7B33]'}`}
+              />
+              <div className="min-w-0 leading-tight">
+                <p className="text-[10px] font-medium text-slate-500 truncate">
+                  {loc?.stale ? 'آخرین برآورد رسیدن' : 'زمان تقریبی رسیدن'}
+                </p>
+                <p className="text-[12px] font-extrabold tabular-nums truncate mt-0.5">
+                  {etaLabel}
+                </p>
+              </div>
+            </div>
+          )}
+          {distanceLabel && (
+            <div className="rounded-xl border border-[#D4E4FC] bg-white px-2.5 py-2 flex items-center gap-2 min-w-0 text-[#143D6B]">
+              <Navigation className="w-4 h-4 shrink-0 text-[#1D63B8]" />
+              <div className="min-w-0 leading-tight">
+                <p className="text-[10px] font-medium text-slate-500 truncate">
+                  {loc?.stale ? 'آخرین فاصله' : 'فاصله تا شما'}
+                </p>
+                <p className="text-[12px] font-extrabold tabular-nums truncate mt-0.5">
+                  {distanceLabel}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {hasDest || hasCourierLoc ? (
         <div className="relative h-48 rounded-xl overflow-hidden border border-[#D4E4FC] bg-slate-100">
           <div ref={containerRef} className="w-full h-full z-0" />
@@ -306,11 +361,6 @@ export const LiveCourierTrackingCard: React.FC<LiveCourierTrackingCardProps> = (
               </span>
             )}
           </div>
-          {distanceLabel && (
-            <div className="pointer-events-none absolute top-2 right-2 z-10 rounded-lg bg-white/95 border border-[#C6DCF9] px-2.5 py-0.5 text-[11px] font-extrabold text-[#1D4E89] shadow-2xs tabular-nums">
-              {distanceLabel} تا شما
-            </div>
-          )}
         </div>
       ) : (
         !isLoading && (
@@ -320,9 +370,10 @@ export const LiveCourierTrackingCard: React.FC<LiveCourierTrackingCardProps> = (
         )
       )}
 
-      <p className="text-[10px] text-slate-500 text-left px-0.5" dir="ltr">
-        © OpenStreetMap
-      </p>
+      <div className="flex items-center justify-between gap-2 px-0.5 text-[10px] text-slate-500">
+        <span>{etaLabel ? 'برآورد تقریبی بدون احتساب ترافیک' : ''}</span>
+        <span dir="ltr">© OpenStreetMap</span>
+      </div>
     </div>
   );
 };

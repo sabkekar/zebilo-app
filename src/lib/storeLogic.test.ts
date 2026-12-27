@@ -26,10 +26,12 @@ import {
   deleteSavedShoppingList,
   deleteSubscription,
   deriveFrequentProductIdsFromOrders,
+  estimateCourierEtaMinutes,
   evaluateCartBundleDiscount,
   extractOtpDigits,
   findConsumptionReorderReminders,
   findNewlyRestockedWatchedProducts,
+  formatCourierEtaLabelFa,
   formatDistanceLabelFa,
   formatJalaliDateLabel,
   formatJalaliSlash,
@@ -924,9 +926,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.7');
-  assert.equal(compareSemVer('2.9.7', '2.9.7'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.7'), 1);
+  assert.equal(APP_VERSION, '2.9.8');
+  assert.equal(compareSemVer('2.9.8', '2.9.8'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.8'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1372,8 +1374,8 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.7');
-  assert.ok(swSrc.includes('zabilo-pwa-v21'));
+  assert.equal(pkgJson.version, '2.9.8');
+  assert.ok(swSrc.includes('zabilo-pwa-v22'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
   assert.equal(checkoutSrc.includes('پرداخت درب منزل'), false);
@@ -2904,8 +2906,8 @@ test('Myket store compliance: strips REQUEST_INSTALL_PACKAGES, redirects Android
   });
 
   // Same version as Myket build must NOT trigger startup update modal
-  const currentOk = evaluateAppUpdate('2.9.7', {
-    latestVersion: '2.9.7',
+  const currentOk = evaluateAppUpdate('2.9.8', {
+    latestVersion: '2.9.8',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     storeUrl: 'https://myket.ir/app/ir.zabilo.shop',
@@ -4220,6 +4222,73 @@ test('58. Live courier tracking endpoints, Haversine/age formatters, cleanup on 
   assert.ok(cardSrc.includes('tile.openstreetmap.org'));
   assert.ok(cardSrc.includes('data-no-swipe-back="true"'));
   assert.ok(cardSrc.includes('visibilitychange'));
+});
+
+test('59. Courier ETA estimator handles distance, live speed blending, nearby arrival, Persian formatting, and LiveCourierTrackingCard display', () => {
+  // Invalid inputs
+  assert.equal(estimateCourierEtaMinutes(Number.NaN), null);
+  assert.equal(estimateCourierEtaMinutes(-50), null);
+  assert.equal(formatCourierEtaLabelFa(null), '');
+
+  // Very close courier
+  assert.equal(estimateCourierEtaMinutes(80), 1);
+  assert.equal(formatCourierEtaLabelFa(1, 80), 'نزدیک شما (کمتر از ۱ دقیقه)');
+
+  // 5.5 km straight-line distance (matches Ramsar/Chaboksar live tracking example)
+  const defaultEta = estimateCourierEtaMinutes(5500);
+  assert.ok(defaultEta !== null && defaultEta >= 14 && defaultEta <= 20, `Expected ~17m, got ${defaultEta}`);
+  assert.equal(formatCourierEtaLabelFa(defaultEta, 5500), 'حدود ۱۷ دقیقه');
+
+  // Red light (speed = 0) or crazy GPS spike (speed = 60 m/s) keeps conservative fallback
+  assert.equal(estimateCourierEtaMinutes(5500, 0), defaultEta);
+  assert.equal(estimateCourierEtaMinutes(5500, 60), defaultEta);
+
+  // Valid live speed blends smoothly
+  const fastEta = estimateCourierEtaMinutes(5500, 14);
+  const slowEta = estimateCourierEtaMinutes(5500, 4);
+  assert.ok(fastEta !== null && defaultEta !== null && fastEta < defaultEta, `Expected fastEta (${fastEta}) < defaultEta (${defaultEta})`);
+  assert.ok(slowEta !== null && defaultEta !== null && slowEta > defaultEta, `Expected slowEta (${slowEta}) > defaultEta (${defaultEta})`);
+
+  // Hour+ formatting
+  assert.equal(formatCourierEtaLabelFa(60, 25000), 'حدود ۱ ساعت');
+  assert.equal(formatCourierEtaLabelFa(75, 25000), 'حدود ۱ ساعت و ۱۵ دقیقه');
+  assert.equal(formatCourierEtaLabelFa(1, 300), 'حدود ۱ دقیقه');
+
+  // UI wiring in LiveCourierTrackingCard
+  const cardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LiveCourierTrackingCard.tsx'),
+    'utf-8'
+  );
+  assert.ok(cardSrc.includes('estimateCourierEtaMinutes'));
+  assert.ok(cardSrc.includes('formatCourierEtaLabelFa'));
+  assert.ok(cardSrc.includes('live-courier-eta-strip'));
+  assert.ok(cardSrc.includes('زمان تقریبی رسیدن'));
+  assert.ok(cardSrc.includes('آخرین برآورد رسیدن'));
+  assert.ok(cardSrc.includes('برآورد تقریبی بدون احتساب ترافیک'));
+});
+
+test('60. Profile favoritesCount reflects only existing catalog products and redesigned QuickBuyView wires 4-step layout cleanly', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(
+    appSrc.includes('favoritesCount={favoriteProducts.length}'),
+    'ProfileView favoritesCount must match resolved favoriteProducts.length so deleted products are excluded'
+  );
+  assert.equal(appSrc.includes('favoritesCount={favoriteIds.size}'), false);
+
+  const quickBuySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/QuickBuyView.tsx'),
+    'utf-8'
+  );
+  assert.ok(quickBuySrc.includes('quickbuy-tab-smart'));
+  assert.ok(quickBuySrc.includes('quickbuy-tab-recent'));
+  assert.ok(quickBuySrc.includes('quickbuy-tab-frequent'));
+  assert.ok(quickBuySrc.includes('quickbuy-recent-toggle'));
+  assert.ok(quickBuySrc.includes('quickbuy-frequent-toggle'));
+  assert.ok(quickBuySrc.includes('quickbuy-custom-input'));
+  assert.ok(quickBuySrc.includes('quickbuy-view-cart-btn'));
+  assert.ok(quickBuySrc.includes('/assets/quickbuy-checklist.jpg'));
+  assert.ok(quickBuySrc.includes('/assets/quickbuy-search-box.jpg'));
+  assert.ok(quickBuySrc.includes('مشاهده سبد خرید'));
 });
 
 

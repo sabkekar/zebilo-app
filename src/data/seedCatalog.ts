@@ -590,11 +590,11 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   },
   bundles: [],
   appUpdate: {
-    latestVersion: '2.9.7',
+    latestVersion: '2.9.8',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',
-    releaseNotes: 'بروزرسانی امن از طریق مایکت، حذف دسترسی‌های اضافی، پشتیبانی از درگاه زرین‌پال و بهبود سرعت صفحه اصلی و تسویه حساب',
+    releaseNotes: 'رهگیری زنده پیک روی نقشه همراه با زمان تقریبی رسیدن، بازطراحی صفحه خرید سریع در ۴ قدم، رفع مشکل جستجوی صوتی دستیار خرید هوشمند و اصلاح شمارش علاقه‌مندی‌ها',
     storeUrl: 'https://myket.ir/app/ir.zabilo.shop',
     apkUrl: '',
   },

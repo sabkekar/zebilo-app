@@ -2387,7 +2387,7 @@ export default function App() {
             userAvatar={userAvatar}
             walletBalance={walletBalance}
             orders={orders}
-            favoritesCount={favoriteIds.size}
+            favoritesCount={favoriteProducts.length}
             favoriteProducts={favoriteProducts}
             cartQuantities={cartQuantities}
             addresses={addresses}

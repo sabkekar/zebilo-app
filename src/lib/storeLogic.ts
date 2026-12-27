@@ -636,6 +636,61 @@ export function formatTrackingAgeLabelFa(ageSeconds: number): string {
   return `${toPersianDigits(hrs)} ساعت پیش`;
 }
 
+/**
+ * Estimates courier ETA in minutes from straight-line distance (meters)
+ * and optional live GPS speed (m/s) without relying on paid routing APIs.
+ */
+export function estimateCourierEtaMinutes(
+  distanceMeters: number,
+  speedMetersPerSec?: number | null
+): number | null {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) return null;
+  if (distanceMeters < 120) return 1;
+
+  const ROAD_WINDING_FACTOR = 1.3;
+  const roadMeters = distanceMeters * ROAD_WINDING_FACTOR;
+
+  // Conservative urban courier average (~27 km/h = 7.5 m/s)
+  const BASE_SPEED_MPS = 7.5;
+  let effectiveSpeedMps = BASE_SPEED_MPS;
+
+  // Blend smoothly with plausible live GPS speed (m/s) so red lights or GPS spikes don't distort ETA
+  if (
+    typeof speedMetersPerSec === 'number' &&
+    Number.isFinite(speedMetersPerSec) &&
+    speedMetersPerSec >= 2 &&
+    speedMetersPerSec <= 25
+  ) {
+    const clampedLive = Math.min(14, Math.max(4, speedMetersPerSec));
+    effectiveSpeedMps = BASE_SPEED_MPS * 0.55 + clampedLive * 0.45;
+  }
+
+  const minutes = Math.round(roadMeters / effectiveSpeedMps / 60) + 1;
+  return Math.max(1, minutes);
+}
+
+export function formatCourierEtaLabelFa(
+  minutes: number | null | undefined,
+  distanceMeters?: number | null
+): string {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) return '';
+  if (
+    typeof distanceMeters === 'number' &&
+    Number.isFinite(distanceMeters) &&
+    distanceMeters >= 0 &&
+    distanceMeters < 120
+  ) {
+    return 'نزدیک شما (کمتر از ۱ دقیقه)';
+  }
+  const rounded = Math.max(1, Math.round(minutes));
+  if (rounded === 1) return 'حدود ۱ دقیقه';
+  if (rounded < 60) return `حدود ${toPersianDigits(rounded)} دقیقه`;
+  const hours = Math.floor(rounded / 60);
+  const remMins = rounded % 60;
+  if (remMins === 0) return `حدود ${toPersianDigits(hours)} ساعت`;
+  return `حدود ${toPersianDigits(hours)} ساعت و ${toPersianDigits(remMins)} دقیقه`;
+}
+
 export interface CartSummary {
   subtotal: number;
   itemCount: number;
@@ -2409,8 +2464,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.7';
-export const APP_VERSION_CODE = 20907;
+export const APP_VERSION = '2.9.8';
+export const APP_VERSION_CODE = 20908;
 export const DEFAULT_MYKET_PACKAGE_NAME = 'ir.zabilo.shop';
 export const DEFAULT_MYKET_WEB_URL = `https://myket.ir/app/${DEFAULT_MYKET_PACKAGE_NAME}`;
 export const DEFAULT_MYKET_INTENT_URI = `myket://details?id=${DEFAULT_MYKET_PACKAGE_NAME}`;
