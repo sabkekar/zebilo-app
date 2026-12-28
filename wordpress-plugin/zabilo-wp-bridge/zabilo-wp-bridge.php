@@ -28,6 +28,9 @@ define('ZABILO_AI_SETTINGS_OPTION', 'zabilo_ai_assistant_settings_v1');
 define('ZABILO_LOYALTY_SETTINGS_OPTION', 'zabilo_loyalty_settings_v1');
 define('ZABILO_LOYALTY_DB_VERSION', '2');
 define('ZABILO_LOYALTY_DB_VERSION_OPTION', 'zabilo_loyalty_db_version');
+define('ZABILO_CRM_SETTINGS_OPTION', 'zabilo_crm_settings_v1');
+define('ZABILO_CRM_DB_VERSION', '1');
+define('ZABILO_CRM_DB_VERSION_OPTION', 'zabilo_crm_db_version');
 
 // Load modular domain files from includes/
 require_once __DIR__ . '/includes/core-catalog.php';
@@ -40,6 +43,7 @@ require_once __DIR__ . '/includes/orders-cron.php';
 require_once __DIR__ . '/includes/payments.php';
 require_once __DIR__ . '/includes/ai-assistant.php';
 require_once __DIR__ . '/includes/loyalty.php';
+require_once __DIR__ . '/includes/crm.php';
 require_once __DIR__ . '/includes/rest-api.php';
 
 // Load WordPress Admin UI & AJAX handlers only in admin/AJAX requests
@@ -73,12 +77,21 @@ function zabilo_schedule_pending_cleanup_cron() {
   if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_loyalty_tiers')) {
     wp_schedule_event(time() + 600, 'daily', 'zabilo_cron_loyalty_tiers');
   }
+  if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_crm_sync')) {
+    wp_schedule_event(time() + 420, 'hourly', 'zabilo_cron_crm_sync');
+  }
+  if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_crm_automations')) {
+    wp_schedule_event(time() + 240, 'zabilo_five_minutes', 'zabilo_cron_crm_automations');
+  }
 }
 
 function zabilo_activate_bridge_plugin() {
   zabilo_ensure_wallet_tables(true);
   if (function_exists('zabilo_ensure_loyalty_tables')) {
     zabilo_ensure_loyalty_tables(true);
+  }
+  if (function_exists('zabilo_ensure_crm_tables')) {
+    zabilo_ensure_crm_tables(true);
   }
   if (function_exists('zabilo_register_courier_role')) {
     zabilo_register_courier_role();
@@ -95,6 +108,8 @@ function zabilo_deactivate_bridge_plugin() {
     wp_clear_scheduled_hook('zabilo_cron_abandoned_carts');
     wp_clear_scheduled_hook('zabilo_cron_loyalty_expiry');
     wp_clear_scheduled_hook('zabilo_cron_loyalty_tiers');
+    wp_clear_scheduled_hook('zabilo_cron_crm_sync');
+    wp_clear_scheduled_hook('zabilo_cron_crm_automations');
   }
 }
 
@@ -104,6 +119,9 @@ add_action('init', 'zabilo_schedule_pending_cleanup_cron', 20);
 add_action('plugins_loaded', 'zabilo_ensure_wallet_tables', 5);
 if (function_exists('zabilo_ensure_loyalty_tables')) {
   add_action('plugins_loaded', 'zabilo_ensure_loyalty_tables', 7);
+}
+if (function_exists('zabilo_ensure_crm_tables')) {
+  add_action('plugins_loaded', 'zabilo_ensure_crm_tables', 8);
 }
 if (function_exists('zabilo_ensure_courier_table')) {
   add_action('plugins_loaded', 'zabilo_ensure_courier_table', 6);

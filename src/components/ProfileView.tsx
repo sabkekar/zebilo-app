@@ -43,6 +43,7 @@ import {
 } from '../lib/storeLogic';
 import { AddressMapPicker } from './AddressMapPicker';
 import { FavoritesModal } from './FavoritesModal';
+import { NotificationPreferencesCard } from './NotificationPreferencesCard';
 import { InviteWalletModal } from './InviteWalletModal';
 import { SupportFaqModal } from './SupportFaqModal';
 import { UserAvatarGraphic, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
@@ -742,6 +743,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <ChevronLeft className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Phase 3 — Notification Opt-In Preferences */}
+      <NotificationPreferencesCard />
 
       {/* Invite Banner */}
       <div className="rounded-3xl bg-[#EBF7EE] border border-[#D4EAD9] p-4 flex items-center justify-between gap-3">

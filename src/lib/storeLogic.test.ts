@@ -4593,6 +4593,238 @@ test('Phase 2 Loyalty Club: audit fixes, tiers, missions, rewards, campaigns, 9 
   assert.ok(!rewardsTabSrc.includes('dangerouslySetInnerHTML'));
 });
 
+test('Phase 3 Smart CRM & Marketing Automation: RFM, Churn, AND/OR Segments, Opt-In, DB Schema, API, Proxy & Sandbox', async () => {
+  const {
+    scoreRfmRecency,
+    scoreRfmDescending,
+    classifyRfmSegment,
+    evaluateChurnRisk,
+    matchesSegment,
+    filterNotificationsByOptIn,
+  } = await import('./crmLogic');
+
+  // 1. RFM scoring & 9-segment classification
+  assert.equal(scoreRfmRecency(5), 5);
+  assert.equal(scoreRfmRecency(25), 4);
+  assert.equal(scoreRfmRecency(45), 3);
+  assert.equal(scoreRfmRecency(90), 2);
+  assert.equal(scoreRfmRecency(180), 1);
+  assert.equal(scoreRfmDescending(12, [10, 6, 3, 2]), 5);
+  assert.equal(scoreRfmDescending(1, [10, 6, 3, 2]), 1);
+
+  assert.equal(classifyRfmSegment(5, 5, 5, 12), 'champions');
+  assert.equal(classifyRfmSegment(3, 4, 3, 6), 'loyal_customers');
+  assert.equal(classifyRfmSegment(4, 2, 2, 2), 'potential_loyalists');
+  assert.equal(classifyRfmSegment(5, 1, 1, 1), 'new_customers');
+  assert.equal(classifyRfmSegment(3, 1, 1, 1), 'promising');
+  assert.equal(classifyRfmSegment(1, 5, 5, 10), 'cant_lose_them');
+  assert.equal(classifyRfmSegment(2, 3, 2, 4), 'at_risk');
+  assert.equal(classifyRfmSegment(2, 2, 1, 2), 'hibernating');
+  assert.equal(classifyRfmSegment(1, 1, 1, 1), 'lost_customers');
+
+  // 2. Transparent rule-based Churn Detection (no fake AI)
+  const freshUser = evaluateChurnRisk({ successful_orders: 0, days_since_last_order: 0 });
+  assert.equal(freshUser.activityStatus, 'new');
+  assert.equal(freshUser.riskLevel, 'low');
+
+  const healthyUser = evaluateChurnRisk({
+    successful_orders: 5,
+    days_since_last_order: 10,
+    avg_order_interval_days: 12,
+    missed_campaigns_count: 0,
+  });
+  assert.equal(healthyUser.activityStatus, 'active');
+  assert.equal(healthyUser.riskLevel, 'low');
+
+  const criticalUser = evaluateChurnRisk({
+    successful_orders: 6,
+    days_since_last_order: 130,
+    avg_order_interval_days: 15,
+    missed_campaigns_count: 3,
+  });
+  assert.equal(criticalUser.activityStatus, 'churn_risk');
+  assert.equal(criticalUser.riskLevel, 'critical');
+  assert.ok(criticalUser.riskScore >= 70);
+  assert.ok(criticalUser.reason.includes('130'));
+  assert.ok(criticalUser.recommendedAction.includes('Win-Back'));
+
+  // 3. AND / OR customer segmentation rules
+  const vipProfile = {
+    successful_orders: 2,
+    total_spent: 15_000_000,
+    days_since_last_order: 12,
+    tier_slug: 'bronze',
+    favorite_category_ids: [15, 22],
+  };
+  assert.equal(
+    matchesSegment(vipProfile, 'OR', [
+      { field: 'total_spent', op: 'gte', value: 10_000_000 },
+      { field: 'tier_slug', op: 'in', value: ['gold', 'platinum'] },
+    ]),
+    true
+  );
+  assert.equal(
+    matchesSegment(vipProfile, 'AND', [
+      { field: 'total_spent', op: 'gte', value: 10_000_000 },
+      { field: 'tier_slug', op: 'in', value: ['gold', 'platinum'] },
+    ]),
+    false
+  );
+  assert.equal(
+    matchesSegment(vipProfile, 'AND', [
+      { field: 'favorite_category_id', op: 'eq', value: 22 },
+      { field: 'days_since_last_order', op: 'lte', value: 30 },
+    ]),
+    true
+  );
+
+  // 4. Notification opt-in protects essential order/security alerts
+  const mixedNotifs = [
+    { id: 1, type: 'offer' as const, isEssential: false },
+    { id: 2, type: 'winback' as const, isEssential: false },
+    { id: 3, type: 'order' as const, isEssential: true },
+    { id: 4, type: 'security' as const, isEssential: false },
+  ];
+  assert.equal(filterNotificationsByOptIn(mixedNotifs, true).length, 4);
+  const optedOut = filterNotificationsByOptIn(mixedNotifs, false);
+  assert.deepEqual(
+    optedOut.map((n) => n.id),
+    [3, 4]
+  );
+
+  // 5. WordPress plugin file integrity, 9 DB tables, version lock & zero-new-plugin constraint
+  const mainPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+  assert.ok(mainPhp.includes("includes/crm.php"));
+  assert.ok(mainPhp.includes('zabilo_cron_crm_sync'));
+  assert.ok(mainPhp.includes('zabilo_cron_crm_automations'));
+
+  const crmDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/crm');
+  for (const fname of [
+    'schema.php',
+    'intelligence.php',
+    'segments.php',
+    'notifications.php',
+    'automation.php',
+    'winback.php',
+    'recommendations.php',
+    'sandbox.php',
+    'hooks.php',
+    'api.php',
+    'admin-tabs.php',
+    'admin.php',
+  ]) {
+    const content = fs.readFileSync(path.join(crmDir, fname), 'utf-8');
+    assert.ok(content.includes("defined('ABSPATH')"), `Missing ABSPATH guard in crm/${fname}`);
+  }
+
+  const schemaPhp = fs.readFileSync(path.join(crmDir, 'schema.php'), 'utf-8');
+  for (const tbl of [
+    'zabilo_crm_profiles',
+    'zabilo_crm_segments',
+    'zabilo_crm_segment_members',
+    'zabilo_crm_automations',
+    'zabilo_crm_automation_logs',
+    'zabilo_crm_winback_campaigns',
+    'zabilo_crm_winback_enrollments',
+    'zabilo_crm_notifications',
+    'zabilo_crm_notification_reads',
+  ]) {
+    assert.ok(schemaPhp.includes(tbl), `Missing CRM DB table ${tbl}`);
+  }
+  assert.ok(schemaPhp.includes("'enabled'                  => false"), 'CRM must default disabled');
+
+  const sandboxPhp = fs.readFileSync(path.join(crmDir, 'sandbox.php'), 'utf-8');
+  assert.ok(sandboxPhp.includes('90000000'), 'Sandbox must use reserved high user ID range');
+  assert.ok(sandboxPhp.includes('WHERE is_test = 1'), 'Sandbox purge must strictly scope to is_test = 1');
+
+  const adminPhp = fs.readFileSync(path.join(crmDir, 'admin.php'), 'utf-8');
+  assert.ok(adminPhp.includes("'zabilo-smart-crm'"));
+  assert.ok(adminPhp.includes('بازاریابی هوشمند'));
+  for (const tab of [
+    "'dashboard'",
+    "'customers'",
+    "'segments'",
+    "'rfm'",
+    "'churn'",
+    "'automations'",
+    "'winback'",
+    "'recommendations'",
+    "'reports'",
+  ]) {
+    assert.ok(adminPhp.includes(tab), `Missing CRM WP Admin tab ${tab}`);
+  }
+  for (const nonce of [
+    'zabilo_crm_settings_nonce',
+    'zabilo_crm_rfm_nonce',
+    'zabilo_crm_churn_nonce',
+    'zabilo_crm_sandbox_nonce',
+    'zabilo_crm_privacy_nonce',
+  ]) {
+    assert.ok(adminPhp.includes(nonce), `Missing CRM nonce ${nonce}`);
+  }
+
+  const apiPhp = fs.readFileSync(path.join(crmDir, 'api.php'), 'utf-8');
+  for (const route of [
+    '/crm/recommendations',
+    '/crm/notifications',
+    '/crm/notifications/(?P<id>\\d+)/read',
+    '/crm/notification-preferences',
+    '/crm/my-offers',
+    '/crm/admin/dashboard',
+    '/crm/admin/sync',
+    '/crm/admin/privacy/(?P<user_id>\\d+)',
+  ]) {
+    assert.ok(apiPhp.includes(route), `Missing CRM REST route ${route}`);
+  }
+
+  const restApiPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/rest-api.php'),
+    'utf-8'
+  );
+  assert.ok(restApiPhp.includes('zabilo_build_crm_public_config'));
+
+  // 6. Express proxy routes & React UI components
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  for (const route of [
+    '/api/store/crm/recommendations',
+    '/api/store/crm/notifications',
+    '/api/store/crm/notifications/:id/read',
+    '/api/store/crm/notification-preferences',
+    '/api/store/crm/my-offers',
+  ]) {
+    assert.ok(serverSrc.includes(route), `Missing Express CRM route ${route}`);
+  }
+
+  const recShelfSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SmartRecommendationsShelf.tsx'),
+    'utf-8'
+  );
+  const prefsCardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/NotificationPreferencesCard.tsx'),
+    'utf-8'
+  );
+  const loyaltyViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LoyaltyClubView.tsx'),
+    'utf-8'
+  );
+  const profileViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProfileView.tsx'),
+    'utf-8'
+  );
+
+  assert.ok(recShelfSrc.includes('crm-rec-shelf-'));
+  assert.ok(!recShelfSrc.includes('dangerouslySetInnerHTML'));
+  assert.ok(prefsCardSrc.includes('crm-notification-preferences-card'));
+  assert.ok(!prefsCardSrc.includes('dangerouslySetInnerHTML'));
+  assert.ok(loyaltyViewSrc.includes('SmartRecommendationsShelf'));
+  assert.ok(profileViewSrc.includes('NotificationPreferencesCard'));
+});
+
+
 
 
 

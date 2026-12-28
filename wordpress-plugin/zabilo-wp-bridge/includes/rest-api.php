@@ -125,6 +125,7 @@ add_action('rest_api_init', function () {
         ),
         'cashback'              => zabilo_build_cashback_config(),
         'loyalty'               => function_exists('zabilo_build_loyalty_public_config') ? zabilo_build_loyalty_public_config() : array('enabled' => false),
+        'crm'                   => function_exists('zabilo_build_crm_public_config') ? zabilo_build_crm_public_config() : array('enabled' => false),
         'aiAssistant'           => array(
           'enabled' => function_exists('zabilo_is_ai_assistant_ready') && zabilo_is_ai_assistant_ready(),
         ),

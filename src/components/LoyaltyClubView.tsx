@@ -43,6 +43,7 @@ import {
 } from '../lib/zabiloApi';
 import { LoyaltyMissionsTab } from './loyalty/LoyaltyMissionsTab';
 import { LoyaltyRewardsTab } from './loyalty/LoyaltyRewardsTab';
+import { SmartRecommendationsShelf } from './SmartRecommendationsShelf';
 import { LoyaltyTiersTab } from './loyalty/LoyaltyTiersTab';
 
 interface LoyaltyClubViewProps {
@@ -515,6 +516,9 @@ export const LoyaltyClubView: React.FC<LoyaltyClubViewProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* Smart CRM Recommendations (auto-hidden when disabled or empty) */}
+            <SmartRecommendationsShelf placement="loyalty" title="پیشنهادهای ویژه برای اعضای باشگاه" />
 
             {/* FAQ */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2">

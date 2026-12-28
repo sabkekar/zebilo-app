@@ -4076,3 +4076,188 @@ export async function getLoyaltyBenefits(): Promise<LoyaltyBenefitsSummary> {
     }
   );
 }
+
+// =========================================================================
+// Phase 3 — Smart CRM & Marketing Automation Client API Helpers
+// =========================================================================
+
+export async function getCrmRecommendations(
+  placement: 'home' | 'product' | 'cart' | 'loyalty' | 'notifications' = 'home',
+  productId?: number,
+  limit = 8
+): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  placement: string;
+  items: Array<{
+    id: number;
+    name: string;
+    price: number;
+    regularPrice: number;
+    image: string;
+    inStock: boolean;
+    categoryIds: number[];
+    reason: string;
+  }>;
+}> {
+  const qs = new URLSearchParams({
+    placement,
+    limit: String(Math.max(1, Math.min(16, limit))),
+    ...(productId && productId > 0 ? { product_id: String(Math.floor(productId)) } : {}),
+  });
+  const fallback = { ok: false, enabled: false, placement, items: [] };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/crm/recommendations?${qs.toString()}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) return fallback;
+      const data = await res.json().catch(() => null);
+      return data && typeof data === 'object' ? { ...fallback, ...data } : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  try {
+    const res = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/crm/recommendations?${qs.toString()}`,
+      {
+        headers: token ? buildWpCustomerHeaders(token) : undefined,
+      }
+    );
+    if (!res.ok) return fallback;
+    const data = await res.json().catch(() => null);
+    return data && typeof data === 'object' ? { ...fallback, ...data } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getCrmNotifications(limit = 40): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  marketingOptIn: boolean;
+  items: Array<{
+    id: number;
+    type: string;
+    title: string;
+    body: string;
+    imageUrl?: string;
+    targetUrl?: string;
+    priority: number;
+    isEssential: boolean;
+    isRead: boolean;
+    expiresAt?: string | null;
+    createdAt: string;
+  }>;
+}> {
+  return fetchLoyaltyGet(
+    `/api/store/crm/notifications?limit=${Math.max(1, Math.min(80, limit))}`,
+    `/wp-json/zabilo/v1/crm/notifications?limit=${Math.max(1, Math.min(80, limit))}`,
+    { ok: false, enabled: false, marketingOptIn: true, items: [] }
+  );
+}
+
+export async function markCrmNotificationRead(notificationId: number): Promise<boolean> {
+  const id = Math.max(0, Math.floor(Number(notificationId) || 0));
+  if (id <= 0) return false;
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/crm/notifications/${id}/read`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return false;
+  try {
+    const res = await fetch(
+      `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/crm/notifications/${id}/read`,
+      {
+        method: 'POST',
+        headers: buildWpCustomerHeaders(token),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getCrmNotificationPreferences(): Promise<{
+  ok: boolean;
+  marketingOptIn: boolean;
+  essentialLockedOn: boolean;
+  essentialTypes: string[];
+}> {
+  return fetchLoyaltyGet(
+    '/api/store/crm/notification-preferences',
+    '/wp-json/zabilo/v1/crm/notification-preferences',
+    { ok: false, marketingOptIn: true, essentialLockedOn: true, essentialTypes: ['order', 'security'] }
+  );
+}
+
+export async function updateCrmNotificationPreferences(
+  marketingOptIn: boolean
+): Promise<{ ok: boolean; marketingOptIn: boolean; essentialLockedOn: boolean }> {
+  const fallback = { ok: false, marketingOptIn, essentialLockedOn: true };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/crm/notification-preferences', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ marketingOptIn }),
+      });
+      if (!res.ok) return fallback;
+      const data = await res.json().catch(() => null);
+      return data && typeof data === 'object' ? { ...fallback, ...data, ok: Boolean(data.ok) } : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallback;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/crm/notification-preferences`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ marketingOptIn }),
+    });
+    if (!res.ok) return fallback;
+    const data = await res.json().catch(() => null);
+    return data && typeof data === 'object' ? { ...fallback, ...data, ok: Boolean(data.ok) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getCrmMyOffers(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  offers: Array<{
+    campaignId: number;
+    campaignName: string;
+    rewardType: string;
+    rewardValue: number;
+    couponCode: string | null;
+    pointsAwarded: number;
+    expiresAt: string | null;
+  }>;
+}> {
+  return fetchLoyaltyGet('/api/store/crm/my-offers', '/wp-json/zabilo/v1/crm/my-offers', {
+    ok: false,
+    enabled: false,
+    offers: [],
+  });
+}
+

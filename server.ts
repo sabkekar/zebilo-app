@@ -3378,6 +3378,171 @@ async function startServer() {
     }
   });
 
+  // Phase 3 — Smart CRM & Marketing Automation proxy routes
+  app.get('/api/store/crm/recommendations', async (req, res) => {
+    const session = readVerifiedSession(req);
+    const placement = String(req.query.placement || 'home').replace(/[^a-z_]/gi, '') || 'home';
+    const productId = Math.max(0, Math.floor(Number(req.query.product_id) || 0));
+    const limit = Math.max(1, Math.min(16, Math.floor(Number(req.query.limit) || 8)));
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const qs = new URLSearchParams({
+      placement,
+      limit: String(limit),
+      ...(productId > 0 ? { product_id: String(productId) } : {}),
+    });
+    try {
+      const headers = session?.wpToken ? buildWpAuthHeaders(session.wpToken) : {};
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/recommendations?${qs.toString()}`, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      });
+      if (remote.ok) {
+        res.json(await remote.json());
+        return;
+      }
+      res.json({ ok: true, enabled: false, placement, items: [] });
+    } catch {
+      res.json({ ok: true, enabled: false, placement, items: [] });
+    }
+  });
+
+  app.get('/api/store/crm/notifications', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.json({ ok: true, enabled: false, marketingOptIn: true, items: [] });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const limit = Math.max(1, Math.min(80, Math.floor(Number(req.query.limit) || 40)));
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/notifications?limit=${limit}`, {
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(7000),
+      });
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.status(remote.ok ? 200 : remote.status).json(
+        remote.status === 404 ? { ok: true, enabled: false, marketingOptIn: true, items: [] } : data
+      );
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به سرویس اعلان‌ها.' });
+    }
+  });
+
+  app.post('/api/store/crm/notifications/:id/read', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const nid = Math.max(0, Math.floor(Number(req.params.id) || 0));
+    if (nid <= 0 || !session.wpToken) {
+      res.json({ ok: true, id: nid });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/notifications/${nid}/read`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(6000),
+      });
+      res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: remote.ok })));
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در ثبت وضعیت مطالعه اعلان.' });
+    }
+  });
+
+  app.get('/api/store/crm/notification-preferences', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.json({ ok: true, marketingOptIn: true, essentialLockedOn: true, essentialTypes: ['order', 'security'] });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/notification-preferences`, {
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.status(remote.ok || remote.status === 404 ? 200 : remote.status).json(
+        remote.status === 404
+          ? { ok: true, marketingOptIn: true, essentialLockedOn: true, essentialTypes: ['order', 'security'] }
+          : data
+      );
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به تنظیمات اعلان.' });
+    }
+  });
+
+  app.post('/api/store/crm/notification-preferences', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const body = (req.body || {}) as { marketingOptIn?: boolean };
+    const marketingOptIn = Boolean(body.marketingOptIn);
+    if (!session.wpToken) {
+      res.json({ ok: true, marketingOptIn, essentialLockedOn: true });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/notification-preferences`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ marketingOptIn }),
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.status(remote.ok ? 200 : remote.status).json(data);
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در ذخیره تنظیمات اعلان.' });
+    }
+  });
+
+  app.get('/api/store/crm/my-offers', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.json({ ok: true, enabled: false, offers: [] });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/crm/my-offers`, {
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.status(remote.ok || remote.status === 404 ? 200 : remote.status).json(
+        remote.status === 404 ? { ok: true, enabled: false, offers: [] } : data
+      );
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به پیشنهادهای اختصاصی.' });
+    }
+  });
+
   app.get('/api/store/referrals', async (req, res) => {
     const session = readVerifiedSession(req);
     if (!session) {
