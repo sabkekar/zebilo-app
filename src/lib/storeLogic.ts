@@ -356,9 +356,26 @@ export interface LoyaltyConfig {
   maxRedeemPointsPerOrder: number;
   maxRedeemPercentOfOrder: number;
   maxRedeemTomanPerOrder: number;
+  tiersEnabled?: boolean;
+  tierEvaluationMetric?: 'qualifying_spent' | 'lifetime_earned' | 'qualifying_orders';
+  tierValidityDays?: number;
+  campaignsEnabled?: boolean;
+  campaignStackingMode?: 'best_only' | 'stack_all' | 'stack_marked';
+  missionsEnabled?: boolean;
+  rewardsEnabled?: boolean;
 }
 
-export type LoyaltyTxType = 'earn' | 'redeem' | 'revoke' | 'restore' | 'expire' | 'adjust';
+export type LoyaltyTxType =
+  | 'earn'
+  | 'redeem'
+  | 'revoke'
+  | 'restore'
+  | 'expire'
+  | 'adjust'
+  | 'mission'
+  | 'campaign'
+  | 'reward'
+  | 'tier_bonus';
 
 export interface LoyaltyTransaction {
   id: string;
@@ -371,8 +388,148 @@ export interface LoyaltyTransaction {
   source: string;
   orderId?: number | null;
   refundId?: number | null;
+  referenceType?: string | null;
+  referenceId?: number | null;
   expiresAt?: string | null;
   createdAt: string;
+}
+
+export interface LoyaltyTier {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  icon: string;
+  colorHex: string;
+  rankOrder: number;
+  minPoints: number;
+  minSpent: number;
+  minOrders: number;
+  earnBonusPercent: number;
+  exclusiveDiscountPercent: number;
+  minOrderForBenefits: number;
+  occasionBonusPoints: number;
+  renewalBonusPoints: number;
+  hasExclusiveCampaigns: boolean;
+  specialOffersNote: string;
+  validityDays: number;
+  isActive: boolean;
+}
+
+export interface LoyaltyTierInfo {
+  ok?: boolean;
+  enabled: boolean;
+  evaluationMetric: 'qualifying_spent' | 'lifetime_earned' | 'qualifying_orders';
+  currentValue: number;
+  currentTier: LoyaltyTier | null;
+  nextTier: LoyaltyTier | null;
+  nextThreshold: number;
+  remainingToNext: number;
+  progressPercent: number;
+  assignedAt: string | null;
+  expiresAt: string | null;
+  tiers: LoyaltyTier[];
+  message?: string;
+}
+
+export interface LoyaltyMission {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  icon: string;
+  imageUrl: string;
+  category: 'once' | 'daily' | 'weekly' | 'monthly' | 'seasonal' | 'exclusive';
+  missionType: string;
+  targetValue: number;
+  rewardPoints: number;
+  maxCompletions: number;
+  eligibleTiers: string[];
+  startsAt: string | null;
+  endsAt: string | null;
+  isActive: boolean;
+  periodKey: string;
+  progressValue: number;
+  progressPercent: number;
+  completionsCount: number;
+  isCompleted: boolean;
+  rewardPaid: boolean;
+  completedAt: string | null;
+}
+
+export interface LoyaltyReward {
+  id: number;
+  title: string;
+  description: string;
+  imageUrl: string;
+  rewardType: 'coupon_fixed' | 'coupon_percent' | 'free_shipping' | 'gift_product' | 'bonus_points' | 'vip_offer';
+  pointsCost: number;
+  valueAmount: number;
+  valuePercent: number;
+  giftProductId: number | null;
+  stockTotal: number;
+  stockRemaining: number;
+  isUnlimitedStock: boolean;
+  inStock: boolean;
+  perUserLimit: number;
+  minTierRank: number;
+  minOrderAmount: number;
+  couponExpiryDays: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  isActive: boolean;
+  canAfford?: boolean;
+  tierEligible?: boolean;
+}
+
+export interface LoyaltyRewardRedemption {
+  id: number;
+  redemptionUid: string;
+  rewardId: number;
+  pointsSpent: number;
+  rewardType: string;
+  rewardTitle: string;
+  couponCode: string | null;
+  status: string;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface LoyaltyCampaign {
+  id: number;
+  name: string;
+  description: string;
+  campaignType: string;
+  bonusMultiplier: number;
+  bonusFixedPoints: number;
+  productIds: number[];
+  categoryIds: number[];
+  eligibleTiers: string[];
+  minOrderAmount: number;
+  maxBonusPoints: number;
+  inactivityDays: number;
+  usageLimit: number;
+  usageCount: number;
+  priority: number;
+  isStackable: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  isActive: boolean;
+}
+
+export interface LoyaltyBenefitsSummary {
+  ok: boolean;
+  tiersEnabled: boolean;
+  tierSlug: string;
+  tierName: string;
+  earnBonusPercent: number;
+  exclusiveDiscountPercent: number;
+  minOrderForBenefits: number;
+  hasExclusiveCampaigns: boolean;
+  specialOffersNote: string;
+  expiresAt: string | null;
+  activeCampaignsCount: number;
+  message?: string;
 }
 
 export interface LoyaltyAccountSummary {
@@ -382,7 +539,11 @@ export interface LoyaltyAccountSummary {
   lifetimeSpent: number;
   qualifyingSpent: number;
   qualifyingOrders: number;
+  tierId?: number | null;
   tierSlug: string;
+  tierAssignedAt?: string | null;
+  tierExpiresAt?: string | null;
+  lastOrderAt?: string | null;
   updatedAt: string;
 }
 
@@ -393,6 +554,14 @@ export interface LoyaltySummaryResponse {
   walletBalanceSeparate: number;
   transactions: LoyaltyTransaction[];
   config: LoyaltyConfig;
+  tier?: LoyaltyTierInfo | null;
+  activeCampaigns?: LoyaltyCampaign[];
+  missionsSummary?: {
+    enabled: boolean;
+    total: number;
+    completed: number;
+  };
+  rewardsPreview?: LoyaltyReward[];
   message?: string;
 }
 
@@ -5962,6 +6131,13 @@ export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
   maxRedeemPointsPerOrder: 0,
   maxRedeemPercentOfOrder: 30,
   maxRedeemTomanPerOrder: 0,
+  tiersEnabled: false,
+  tierEvaluationMetric: 'qualifying_spent',
+  tierValidityDays: 365,
+  campaignsEnabled: false,
+  campaignStackingMode: 'best_only',
+  missionsEnabled: false,
+  rewardsEnabled: false,
 };
 
 export function isLoyaltyProductEligible(
@@ -6159,6 +6335,30 @@ export function getLoyaltyTxTypeMeta(type: LoyaltyTxType): {
       return {
         label: 'انقضای اعتبار',
         badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        signClass: 'text-amber-700',
+      };
+    case 'mission':
+      return {
+        label: 'پاداش مأموریت',
+        badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+        signClass: 'text-violet-700',
+      };
+    case 'campaign':
+      return {
+        label: 'پاداش کمپین',
+        badgeClass: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
+        signClass: 'text-fuchsia-700',
+      };
+    case 'reward':
+      return {
+        label: 'فروشگاه جوایز',
+        badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+        signClass: 'text-orange-700',
+      };
+    case 'tier_bonus':
+      return {
+        label: 'پاداش سطح عضویت',
+        badgeClass: 'bg-amber-50 text-amber-800 border-amber-300',
         signClass: 'text-amber-700',
       };
     default:

@@ -3173,6 +3173,13 @@ async function startServer() {
         maxRedeemPointsPerOrder: 0,
         maxRedeemPercentOfOrder: 30,
         maxRedeemTomanPerOrder: 0,
+        tiersEnabled: false,
+        tierEvaluationMetric: 'qualifying_spent',
+        tierValidityDays: 365,
+        campaignsEnabled: false,
+        campaignStackingMode: 'best_only',
+        missionsEnabled: false,
+        rewardsEnabled: false,
       },
     });
   });
@@ -3230,6 +3237,145 @@ async function startServer() {
       maxDiscountToman: 0,
       message: 'باشگاه مشتریان در حال حاضر روی سرور فعال نیست.',
     });
+  });
+
+  // Helper for Phase 2 Loyalty GET proxy routes
+  const proxyLoyaltyGet = (
+    expressPath: string,
+    wpPath: string,
+    offlineFallback: Record<string, unknown>
+  ) => {
+    app.get(expressPath, async (req, res) => {
+      const session = readVerifiedSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+        return;
+      }
+      if (!session.wpToken) {
+        res.json(offlineFallback);
+        return;
+      }
+      const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+      const resolvedWpPath = wpPath.replace(':id', String(Math.max(0, Math.floor(Number(req.params.id) || 0))));
+      try {
+        const remote = await fetch(`${siteUrl}${resolvedWpPath}`, {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(7000),
+        });
+        const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+        if (remote.ok) {
+          res.json(data);
+          return;
+        }
+        if (remote.status === 404 && !expressPath.includes(':id')) {
+          res.json(offlineFallback);
+          return;
+        }
+        res.status(remote.status).json(data);
+      } catch {
+        res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به سرور باشگاه مشتریان.' });
+      }
+    });
+  };
+
+  proxyLoyaltyGet('/api/store/loyalty/tiers', '/wp-json/zabilo/v1/loyalty/tiers', {
+    ok: true,
+    enabled: false,
+    evaluationMetric: 'qualifying_spent',
+    currentValue: 0,
+    currentTier: null,
+    nextTier: null,
+    nextThreshold: 0,
+    remainingToNext: 0,
+    progressPercent: 0,
+    assignedAt: null,
+    expiresAt: null,
+    tiers: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/missions', '/wp-json/zabilo/v1/loyalty/missions', {
+    ok: true,
+    enabled: false,
+    missions: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/rewards', '/wp-json/zabilo/v1/loyalty/rewards', {
+    ok: true,
+    enabled: false,
+    pointsBalance: 0,
+    userTierRank: 1,
+    rewards: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/rewards/:id', '/wp-json/zabilo/v1/loyalty/rewards/:id', {
+    ok: false,
+    message: 'جایزه موردنظر یافت نشد.',
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/my-rewards', '/wp-json/zabilo/v1/loyalty/my-rewards', {
+    ok: true,
+    redemptions: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/campaigns', '/wp-json/zabilo/v1/loyalty/campaigns', {
+    ok: true,
+    enabled: false,
+    stackingMode: 'best_only',
+    campaigns: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/benefits', '/wp-json/zabilo/v1/loyalty/benefits', {
+    ok: true,
+    tiersEnabled: false,
+    tierSlug: 'bronze',
+    tierName: 'برنزی',
+    earnBonusPercent: 0,
+    exclusiveDiscountPercent: 0,
+    minOrderForBenefits: 0,
+    hasExclusiveCampaigns: false,
+    specialOffersNote: '',
+    expiresAt: null,
+    activeCampaignsCount: 0,
+  });
+
+  app.post('/api/store/loyalty/rewards/:id/redeem', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.status(503).json({ ok: false, message: 'فروشگاه جوایز در حال حاضر روی سرور فعال نیست.' });
+      return;
+    }
+    const rewardId = Math.max(0, Math.floor(Number(req.params.id) || 0));
+    if (rewardId <= 0) {
+      res.status(400).json({ ok: false, message: 'شناسه جایزه نامعتبر است.' });
+      return;
+    }
+    const body = (req.body || {}) as { idempotencyKey?: unknown };
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim().slice(0, 96)
+        : '';
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/rewards/${rewardId}/redeem`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(idempotencyKey ? { idempotencyKey } : {}),
+        signal: AbortSignal.timeout(9000),
+      });
+      const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+      res.status(remote.ok ? 200 : remote.status).json(data);
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به سرور جوایز باشگاه مشتریان.' });
+    }
   });
 
   app.get('/api/store/referrals', async (req, res) => {

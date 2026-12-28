@@ -28,6 +28,14 @@ function zabilo_loyalty_default_settings() {
     'max_redeem_toman_per_order'  => 0,
     'club_title'                => 'باشگاه مشتریان زبیلو',
     'club_description'          => 'با هر خرید تکمیل‌شده امتیاز بگیرید و در سفارش‌های بعدی به تخفیف نقدی تبدیل کنید.',
+    // Phase 2 settings (independent, configurable, safe defaults)
+    'tiers_enabled'             => false,
+    'tier_evaluation_metric'    => 'qualifying_spent', // qualifying_spent | lifetime_earned | qualifying_orders
+    'tier_validity_days'        => 365,
+    'campaigns_enabled'         => false,
+    'campaign_stacking_mode'    => 'best_only', // best_only | stack_all | stack_marked
+    'missions_enabled'          => false,
+    'rewards_enabled'           => false,
   );
 }
 
@@ -70,6 +78,13 @@ function zabilo_loyalty_sanitize_settings($raw) {
     'max_redeem_toman_per_order'  => max(0, min(500000000, (int) ($src['max_redeem_toman_per_order'] ?? $defaults['max_redeem_toman_per_order']))),
     'club_title'                  => sanitize_text_field((string) ($src['club_title'] ?? $defaults['club_title'])) ?: $defaults['club_title'],
     'club_description'            => sanitize_textarea_field((string) ($src['club_description'] ?? $defaults['club_description'])) ?: $defaults['club_description'],
+    'tiers_enabled'               => !empty($src['tiers_enabled']),
+    'tier_evaluation_metric'      => in_array(($src['tier_evaluation_metric'] ?? ''), array('qualifying_spent', 'lifetime_earned', 'qualifying_orders'), true) ? (string) $src['tier_evaluation_metric'] : 'qualifying_spent',
+    'tier_validity_days'          => max(0, min(3650, (int) ($src['tier_validity_days'] ?? $defaults['tier_validity_days']))),
+    'campaigns_enabled'           => !empty($src['campaigns_enabled']),
+    'campaign_stacking_mode'      => in_array(($src['campaign_stacking_mode'] ?? ''), array('best_only', 'stack_all', 'stack_marked'), true) ? (string) $src['campaign_stacking_mode'] : 'best_only',
+    'missions_enabled'            => !empty($src['missions_enabled']),
+    'rewards_enabled'             => !empty($src['rewards_enabled']),
   );
 }
 
@@ -107,6 +122,13 @@ function zabilo_build_loyalty_public_config($settings = null) {
     'maxRedeemPointsPerOrder'  => (int) $s['max_redeem_points_per_order'],
     'maxRedeemPercentOfOrder'  => (int) $s['max_redeem_percent_of_order'],
     'maxRedeemTomanPerOrder'   => (int) $s['max_redeem_toman_per_order'],
+    'tiersEnabled'             => !empty($s['tiers_enabled']),
+    'tierEvaluationMetric'     => (string) $s['tier_evaluation_metric'],
+    'tierValidityDays'         => (int) $s['tier_validity_days'],
+    'campaignsEnabled'         => !empty($s['campaigns_enabled']),
+    'campaignStackingMode'     => (string) $s['campaign_stacking_mode'],
+    'missionsEnabled'          => !empty($s['missions_enabled']),
+    'rewardsEnabled'           => !empty($s['rewards_enabled']),
   );
 }
 

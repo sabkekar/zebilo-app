@@ -4436,6 +4436,163 @@ test('61. Zebilo Loyalty Club Phase 1: configurable rules, strict wallet separat
   assert.ok(cartSrc.includes('data-testid="checkout-loyalty-earn-row"'));
 });
 
+test('Phase 2 Loyalty Club: audit fixes, tiers, missions, rewards, campaigns, 9 admin tabs, REST/proxy & UI', () => {
+  const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginDir, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+  assert.ok(mainPhp.includes("define('ZABILO_LOYALTY_DB_VERSION', '2');"));
+  assert.ok(mainPhp.includes('zabilo_cron_loyalty_tiers'));
+
+  const phase2Files = [
+    'includes/loyalty/tiers.php',
+    'includes/loyalty/campaigns.php',
+    'includes/loyalty/missions.php',
+    'includes/loyalty/rewards.php',
+    'includes/loyalty/admin-tabs.php',
+  ];
+  for (const rel of phase2Files) {
+    const src = fs.readFileSync(path.join(pluginDir, rel), 'utf-8');
+    assert.ok(src.startsWith('<?php'), `${rel} must start with <?php`);
+    assert.ok(src.includes("if (!defined('ABSPATH'))"), `${rel} must guard ABSPATH`);
+  }
+
+  const ledgerPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/ledger.php'), 'utf-8');
+  const rulesPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/rules.php'), 'utf-8');
+  const hooksPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/hooks.php'), 'utf-8');
+  const tiersPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/tiers.php'), 'utf-8');
+  const campaignsPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/campaigns.php'), 'utf-8');
+  const missionsPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/missions.php'), 'utf-8');
+  const rewardsPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/rewards.php'), 'utf-8');
+  const apiPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/api.php'), 'utf-8');
+  const adminPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/admin.php'), 'utf-8');
+  const adminTabsPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/admin-tabs.php'), 'utf-8');
+
+  for (const tbl of [
+    'zabilo_loyalty_tiers',
+    'zabilo_loyalty_missions',
+    'zabilo_loyalty_mission_progress',
+    'zabilo_loyalty_rewards',
+    'zabilo_loyalty_reward_redemptions',
+    'zabilo_loyalty_campaigns',
+  ]) {
+    assert.ok(ledgerPhp.includes(tbl), `Missing DB table ${tbl}`);
+  }
+  assert.ok(ledgerPhp.includes("'slug' => 'bronze'"));
+  assert.ok(ledgerPhp.includes("'slug' => 'silver'"));
+  assert.ok(ledgerPhp.includes("'slug' => 'gold'"));
+  assert.ok(ledgerPhp.includes("'slug' => 'platinum'"));
+  assert.ok(ledgerPhp.includes('zabilo_loyalty_acquire_named_lock'));
+
+  assert.ok(rulesPhp.includes("'tiers_enabled'             => false"));
+  assert.ok(rulesPhp.includes("'campaigns_enabled'         => false"));
+  assert.ok(rulesPhp.includes("'missions_enabled'          => false"));
+  assert.ok(rulesPhp.includes("'rewards_enabled'           => false"));
+  assert.ok(!rulesPhp.includes('cashback_enabled'));
+
+  assert.ok(hooksPhp.includes("zabilo_loyalty_acquire_named_lock('ord_' . $oid"));
+  assert.ok(hooksPhp.includes('zabilo_loyalty_get_order_refund_denominator'));
+  assert.ok(hooksPhp.includes('_zabilo_loyalty_processed_refund_ids'));
+  assert.ok(hooksPhp.includes('_zabilo_loyalty_rule_snapshot'));
+  assert.ok(hooksPhp.includes('_zabilo_loyalty_tier_bonus_points'));
+  assert.ok(hooksPhp.includes('_zabilo_loyalty_campaign_bonus_points'));
+  assert.ok(hooksPhp.includes("add_action('woocommerce_before_trash_order', 'zabilo_loyalty_handle_order_trash'"));
+  assert.ok(hooksPhp.includes("add_action('wp_trash_post'"));
+  assert.ok(hooksPhp.includes("add_action('zabilo_cron_loyalty_tiers'"));
+  assert.ok(hooksPhp.includes("add_action('zabilo_referral_rewarded'"));
+
+  assert.ok(tiersPhp.includes('zabilo_loyalty_evaluate_and_update_user_tier'));
+  assert.ok(tiersPhp.includes('zabilo_loyalty_process_expired_tiers'));
+  assert.ok(tiersPhp.includes("'tier_upgrade_'"));
+  assert.ok(tiersPhp.includes("'tier_renew_'"));
+  assert.ok(campaignsPhp.includes('best_only'));
+  assert.ok(campaignsPhp.includes('stack_all'));
+  assert.ok(campaignsPhp.includes('stack_marked'));
+  assert.ok(campaignsPhp.includes('zabilo_loyalty_increment_campaign_usage'));
+  assert.ok(missionsPhp.includes('zabilo_loyalty_get_period_key'));
+  assert.ok(missionsPhp.includes("'mission_' . $mid . '_' . $period_key"));
+  assert.ok(missionsPhp.includes('zabilo_loyalty_process_referral_mission'));
+  assert.ok(rewardsPhp.includes("zabilo_loyalty_acquire_named_lock('reward_' . $rid"));
+  assert.ok(rewardsPhp.includes('zabilo_loyalty_acquire_lock($uid'));
+  assert.ok(rewardsPhp.includes('stock_remaining - 1'));
+  assert.ok(rewardsPhp.includes('START TRANSACTION'));
+  assert.ok(rewardsPhp.includes('ROLLBACK'));
+  assert.ok(rewardsPhp.includes('WC_Coupon'));
+
+  for (const route of [
+    "'/loyalty'",
+    "'/loyalty/preview-redemption'",
+    "'/loyalty/tiers'",
+    "'/loyalty/missions'",
+    "'/loyalty/rewards'",
+    "'/loyalty/rewards/(?P<id>\\d+)'",
+    "'/loyalty/rewards/(?P<id>\\d+)/redeem'",
+    "'/loyalty/my-rewards'",
+    "'/loyalty/campaigns'",
+    "'/loyalty/benefits'",
+  ]) {
+    assert.ok(apiPhp.includes(route), `Missing REST route ${route}`);
+  }
+  assert.ok(!apiPhp.includes('/missions/complete'));
+
+  for (const tab of [
+    "'dashboard'",
+    "'settings'",
+    "'tiers'",
+    "'missions'",
+    "'rewards'",
+    "'campaigns'",
+    "'members'",
+    "'transactions'",
+    "'reports'",
+  ]) {
+    assert.ok(adminPhp.includes(tab), `Missing WP Admin tab ${tab}`);
+  }
+  for (const nonce of [
+    'zabilo_loyalty_tier_nonce',
+    'zabilo_loyalty_mission_nonce',
+    'zabilo_loyalty_reward_nonce',
+    'zabilo_loyalty_campaign_nonce',
+  ]) {
+    assert.ok(adminPhp.includes(nonce), `Missing nonce ${nonce}`);
+  }
+  assert.ok(adminTabsPhp.includes('zabilo_loyalty_render_tab_reports'));
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  for (const p of [
+    '/api/store/loyalty/tiers',
+    '/api/store/loyalty/missions',
+    '/api/store/loyalty/rewards',
+    '/api/store/loyalty/rewards/:id',
+    '/api/store/loyalty/rewards/:id/redeem',
+    '/api/store/loyalty/my-rewards',
+    '/api/store/loyalty/campaigns',
+    '/api/store/loyalty/benefits',
+  ]) {
+    assert.ok(serverSrc.includes(p), `Missing Express proxy route ${p}`);
+  }
+
+  assert.ok(getLoyaltyTxTypeMeta('mission').label.includes('مأموریت'));
+  assert.ok(getLoyaltyTxTypeMeta('campaign').label.includes('کمپین'));
+  assert.ok(getLoyaltyTxTypeMeta('reward').label.includes('جوایز'));
+  assert.ok(getLoyaltyTxTypeMeta('tier_bonus').label.includes('سطح'));
+
+  const loyaltyViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LoyaltyClubView.tsx'),
+    'utf-8'
+  );
+  const rewardsTabSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LoyaltyRewardsTab.tsx'),
+    'utf-8'
+  );
+  assert.ok(loyaltyViewSrc.includes('loyalty-tab-'));
+  assert.ok(loyaltyViewSrc.includes('LoyaltyTiersTab'));
+  assert.ok(loyaltyViewSrc.includes('LoyaltyMissionsTab'));
+  assert.ok(loyaltyViewSrc.includes('LoyaltyRewardsTab'));
+  assert.ok(!loyaltyViewSrc.includes('dangerouslySetInnerHTML'));
+  assert.ok(rewardsTabSrc.includes('reward-redeem-confirm-modal'));
+  assert.ok(!rewardsTabSrc.includes('dangerouslySetInnerHTML'));
+});
+
 
 
 

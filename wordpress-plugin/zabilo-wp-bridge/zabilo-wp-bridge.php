@@ -26,7 +26,7 @@ define('ZABILO_ABANDONED_CARTS_OPTION', 'zabilo_abandoned_carts');
 define('ZABILO_ABANDONED_CART_NOTICES_OPTION', 'zabilo_abandoned_cart_notices');
 define('ZABILO_AI_SETTINGS_OPTION', 'zabilo_ai_assistant_settings_v1');
 define('ZABILO_LOYALTY_SETTINGS_OPTION', 'zabilo_loyalty_settings_v1');
-define('ZABILO_LOYALTY_DB_VERSION', '1');
+define('ZABILO_LOYALTY_DB_VERSION', '2');
 define('ZABILO_LOYALTY_DB_VERSION_OPTION', 'zabilo_loyalty_db_version');
 
 // Load modular domain files from includes/
@@ -70,6 +70,9 @@ function zabilo_schedule_pending_cleanup_cron() {
   if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_loyalty_expiry')) {
     wp_schedule_event(time() + 300, 'daily', 'zabilo_cron_loyalty_expiry');
   }
+  if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled('zabilo_cron_loyalty_tiers')) {
+    wp_schedule_event(time() + 600, 'daily', 'zabilo_cron_loyalty_tiers');
+  }
 }
 
 function zabilo_activate_bridge_plugin() {
@@ -91,6 +94,7 @@ function zabilo_deactivate_bridge_plugin() {
     wp_clear_scheduled_hook('zabilo_cron_expire_pending_orders');
     wp_clear_scheduled_hook('zabilo_cron_abandoned_carts');
     wp_clear_scheduled_hook('zabilo_cron_loyalty_expiry');
+    wp_clear_scheduled_hook('zabilo_cron_loyalty_tiers');
   }
 }
 

@@ -504,6 +504,7 @@ function zabilo_maybe_reward_referral_on_first_order($order_or_id) {
       (int) $order->get_id()
     );
   }
+  do_action('zabilo_referral_rewarded', $referrer_uid, (int) $order->get_id(), $phone);
 }
 
 add_action('woocommerce_order_status_processing', 'zabilo_maybe_reward_referral_on_first_order', 10, 1);

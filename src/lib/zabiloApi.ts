@@ -39,8 +39,14 @@ import {
   type DeliveryAddress,
   type DeliverySlot,
   type FaqItem,
+  type LoyaltyBenefitsSummary,
+  type LoyaltyCampaign,
+  type LoyaltyMission,
   type LoyaltyRedemptionEvaluation,
+  type LoyaltyReward,
+  type LoyaltyRewardRedemption,
   type LoyaltySummaryResponse,
+  type LoyaltyTierInfo,
   type OnlineGatewayProvider,
   type OrderTrackingSnapshot,
   type PaymentMethodId,
@@ -3791,6 +3797,10 @@ export async function getLoyaltySummary(
           walletBalanceSeparate: Number(data.walletBalanceSeparate || 0),
           transactions: Array.isArray(data.transactions) ? data.transactions : [],
           config: data.config ? { ...DEFAULT_LOYALTY_CONFIG, ...data.config } : DEFAULT_LOYALTY_CONFIG,
+          tier: data.tier ?? null,
+          activeCampaigns: Array.isArray(data.activeCampaigns) ? data.activeCampaigns : [],
+          missionsSummary: data.missionsSummary,
+          rewardsPreview: Array.isArray(data.rewardsPreview) ? data.rewardsPreview : [],
         };
       }
       return { ...emptySummary, message: data.message };
@@ -3817,6 +3827,10 @@ export async function getLoyaltySummary(
         walletBalanceSeparate: Number(data.walletBalanceSeparate || 0),
         transactions: Array.isArray(data.transactions) ? data.transactions : [],
         config: data.config ? { ...DEFAULT_LOYALTY_CONFIG, ...data.config } : DEFAULT_LOYALTY_CONFIG,
+        tier: data.tier ?? null,
+        activeCampaigns: Array.isArray(data.activeCampaigns) ? data.activeCampaigns : [],
+        missionsSummary: data.missionsSummary,
+        rewardsPreview: Array.isArray(data.rewardsPreview) ? data.rewardsPreview : [],
       };
     }
     return { ...emptySummary, message: data.message };
@@ -3874,4 +3888,191 @@ export async function previewLoyaltyRedemption(
   }
 }
 
+async function fetchLoyaltyGet<T>(expressPath: string, wpPath: string, fallback: T): Promise<T> {
+  if (await hasBackendServer()) {
+    if (!(await isBackendSessionAuthenticated())) return fallback;
+    try {
+      const res = await fetch(expressPath, {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as T & { ok?: boolean };
+      if (res.ok && data && typeof data === 'object') return { ...fallback, ...data };
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallback;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}${wpPath}`, {
+      headers: buildWpCustomerHeaders(token),
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    if (res.ok && data && typeof data === 'object') return { ...fallback, ...data };
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
+export async function getLoyaltyTiers(): Promise<LoyaltyTierInfo> {
+  return fetchLoyaltyGet<LoyaltyTierInfo>('/api/store/loyalty/tiers', '/wp-json/zabilo/v1/loyalty/tiers', {
+    ok: false,
+    enabled: false,
+    evaluationMetric: 'qualifying_spent',
+    currentValue: 0,
+    currentTier: null,
+    nextTier: null,
+    nextThreshold: 0,
+    remainingToNext: 0,
+    progressPercent: 0,
+    assignedAt: null,
+    expiresAt: null,
+    tiers: [],
+  });
+}
+
+export async function getLoyaltyMissions(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  missions: LoyaltyMission[];
+}> {
+  return fetchLoyaltyGet('/api/store/loyalty/missions', '/wp-json/zabilo/v1/loyalty/missions', {
+    ok: false,
+    enabled: false,
+    missions: [],
+  });
+}
+
+export async function getLoyaltyRewards(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  pointsBalance: number;
+  userTierRank: number;
+  rewards: LoyaltyReward[];
+}> {
+  return fetchLoyaltyGet('/api/store/loyalty/rewards', '/wp-json/zabilo/v1/loyalty/rewards', {
+    ok: false,
+    enabled: false,
+    pointsBalance: 0,
+    userTierRank: 1,
+    rewards: [],
+  });
+}
+
+export async function getLoyaltyRewardDetail(
+  rewardId: number
+): Promise<{ ok: boolean; pointsBalance?: number; reward?: LoyaltyReward; message?: string }> {
+  const id = Math.max(0, Math.floor(Number(rewardId) || 0));
+  return fetchLoyaltyGet(`/api/store/loyalty/rewards/${id}`, `/wp-json/zabilo/v1/loyalty/rewards/${id}`, {
+    ok: false,
+    message: 'جایزه موردنظر یافت نشد.',
+  });
+}
+
+export async function redeemLoyaltyReward(
+  rewardId: number,
+  idempotencyKey?: string
+): Promise<{
+  ok: boolean;
+  duplicate?: boolean;
+  redemption?: LoyaltyRewardRedemption | null;
+  pointsBalance?: number;
+  message?: string;
+}> {
+  const id = Math.max(0, Math.floor(Number(rewardId) || 0));
+  const payload = idempotencyKey ? { idempotencyKey } : {};
+  const fallback = { ok: false, message: 'امکان دریافت جایزه در حال حاضر وجود ندارد.' };
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/loyalty/rewards/${id}/redeem`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        duplicate?: boolean;
+        redemption?: LoyaltyRewardRedemption | null;
+        pointsBalance?: number;
+        message?: string;
+      };
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return { ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' };
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/rewards/${id}/redeem`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      duplicate?: boolean;
+      redemption?: LoyaltyRewardRedemption | null;
+      pointsBalance?: number;
+      message?: string;
+    };
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getMyLoyaltyRewards(): Promise<{
+  ok: boolean;
+  redemptions: LoyaltyRewardRedemption[];
+}> {
+  return fetchLoyaltyGet('/api/store/loyalty/my-rewards', '/wp-json/zabilo/v1/loyalty/my-rewards', {
+    ok: false,
+    redemptions: [],
+  });
+}
+
+export async function getLoyaltyCampaigns(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  stackingMode: string;
+  campaigns: LoyaltyCampaign[];
+}> {
+  return fetchLoyaltyGet('/api/store/loyalty/campaigns', '/wp-json/zabilo/v1/loyalty/campaigns', {
+    ok: false,
+    enabled: false,
+    stackingMode: 'best_only',
+    campaigns: [],
+  });
+}
+
+export async function getLoyaltyBenefits(): Promise<LoyaltyBenefitsSummary> {
+  return fetchLoyaltyGet<LoyaltyBenefitsSummary>(
+    '/api/store/loyalty/benefits',
+    '/wp-json/zabilo/v1/loyalty/benefits',
+    {
+      ok: false,
+      tiersEnabled: false,
+      tierSlug: 'bronze',
+      tierName: 'برنزی',
+      earnBonusPercent: 0,
+      exclusiveDiscountPercent: 0,
+      minOrderForBenefits: 0,
+      hasExclusiveCampaigns: false,
+      specialOffersNote: '',
+      expiresAt: null,
+      activeCampaignsCount: 0,
+    }
+  );
+}
