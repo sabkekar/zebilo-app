@@ -124,6 +124,7 @@ add_action('rest_api_init', function () {
           'discountPercent' => min(50, max(0, (int) ($s['personal_bundle_discount_percent'] ?? 0))),
         ),
         'cashback'              => zabilo_build_cashback_config(),
+        'loyalty'               => function_exists('zabilo_build_loyalty_public_config') ? zabilo_build_loyalty_public_config() : array('enabled' => false),
         'aiAssistant'           => array(
           'enabled' => function_exists('zabilo_is_ai_assistant_ready') && zabilo_is_ai_assistant_ready(),
         ),
@@ -870,6 +871,7 @@ add_action('rest_api_init', function () {
           $requested_gateway = '';
         }
         $use_wallet = !empty($req->get_param('useWallet')) || $payment_method === 'wallet';
+        $requested_loyalty_points = max(0, (int) floor((float) $req->get_param('loyaltyPointsToRedeem')));
 
         $customer_name = sanitize_text_field((string) ($req->get_param('customerName') ?: 'کاربر زبیلو'));
         $customer_note = sanitize_textarea_field((string) ($req->get_param('customerNote') ?: ''));
@@ -892,6 +894,8 @@ add_action('rest_api_init', function () {
 
         $debited_wallet_uid = 0;
         $debited_wallet_amt = 0;
+        $debited_loyalty_uid = 0;
+        $debited_loyalty_pts = 0;
         $order = null;
 
         try {
@@ -1024,6 +1028,62 @@ add_action('rest_api_init', function () {
           }
 
           $order->calculate_totals();
+
+          // Server-side Loyalty Club point redemption (strictly independent of wallet & cashback)
+          if ($requested_loyalty_points > 0 && function_exists('zabilo_loyalty_evaluate_redemption')) {
+            if (!($wp_user instanceof WP_User)) {
+              $order->delete(true);
+              return new WP_REST_Response(array('ok' => false, 'message' => 'حساب کاربری برای استفاده از امتیاز یافت نشد.'), 400);
+            }
+            $loyalty_subtotal_basis = max(0, (int) round($subtotal - $bundle_discount));
+            $loyalty_bal = zabilo_loyalty_get_balance($wp_user->ID);
+            $loyalty_eval = zabilo_loyalty_evaluate_redemption($requested_loyalty_points, $loyalty_bal, $loyalty_subtotal_basis);
+            if (empty($loyalty_eval['ok']) || (int) ($loyalty_eval['points'] ?? 0) <= 0 || (int) ($loyalty_eval['discountToman'] ?? 0) <= 0) {
+              $order->delete(true);
+              return new WP_REST_Response(array(
+                'ok'      => false,
+                'message' => !empty($loyalty_eval['message']) ? $loyalty_eval['message'] : 'تعداد امتیاز انتخاب‌شده معتبر نیست.',
+              ), 422);
+            }
+            $loy_pts = (int) $loyalty_eval['points'];
+            $loy_discount = (int) $loyalty_eval['discountToman'];
+            $loy_oid = (int) $order->get_id();
+            $loy_idem = $idem_key !== ''
+              ? ('loy_idem_' . md5($verified_phone . '|' . $idem_key))
+              : ($loy_oid > 0 ? ('loyalty_redeem_order_' . $loy_oid) : ('loyalty_redeem_' . wp_generate_password(10, false, false)));
+
+            $loy_debit_res = zabilo_loyalty_debit_points(
+              $wp_user->ID,
+              $loy_pts,
+              'مصرف امتیاز باشگاه مشتریان در سفارش #' . $order->get_order_number(),
+              array(
+                'type'            => 'redeem',
+                'source'          => 'order',
+                'order_id'        => $loy_oid,
+                'discount_toman'  => $loy_discount,
+                'idempotency_key' => $loy_idem,
+              )
+            );
+            if (is_wp_error($loy_debit_res)) {
+              $order->delete(true);
+              $err_data = $loy_debit_res->get_error_data();
+              $err_status = (is_array($err_data) && !empty($err_data['status'])) ? (int) $err_data['status'] : 409;
+              return new WP_REST_Response(array('ok' => false, 'message' => $loy_debit_res->get_error_message()), $err_status);
+            }
+
+            $debited_loyalty_uid = (int) $wp_user->ID;
+            $debited_loyalty_pts = $loy_pts;
+
+            $loyalty_fee = new WC_Order_Item_Fee();
+            $loyalty_fee->set_name('تخفیف امتیاز باشگاه مشتریان (' . number_format($loy_pts) . ' امتیاز)');
+            $loyalty_fee->set_tax_status('none');
+            $loyalty_fee->set_amount(-$loy_discount);
+            $loyalty_fee->set_total(-$loy_discount);
+            $order->add_item($loyalty_fee);
+            $order->update_meta_data('_zabilo_loyalty_redeemed_points', (string) $loy_pts);
+            $order->update_meta_data('_zabilo_loyalty_redeemed_discount', (string) $loy_discount);
+            $order->calculate_totals();
+          }
 
           if (function_exists('zabilo_calculate_order_cashback')) {
             $cashback_eval = zabilo_calculate_order_cashback($subtotal);
@@ -1216,6 +1276,19 @@ add_action('rest_api_init', function () {
               'refund_ord_' . ($failed_oid > 0 ? $failed_oid : wp_generate_password(8, false, false))
             );
           }
+          if ($debited_loyalty_uid > 0 && $debited_loyalty_pts > 0 && function_exists('zabilo_loyalty_credit_points')) {
+            zabilo_loyalty_credit_points(
+              $debited_loyalty_uid,
+              $debited_loyalty_pts,
+              'بازگشت خودکار امتیاز به دلیل خطا در ثبت نهایی سفارش',
+              'restore',
+              array(
+                'source'          => 'refund',
+                'order_id'        => $failed_oid,
+                'idempotency_key' => 'loyalty_rollback_' . ($failed_oid > 0 ? $failed_oid : wp_generate_password(8, false, false)),
+              )
+            );
+          }
           if ($order instanceof WC_Order) {
             $order->delete(true);
           }
@@ -1241,9 +1314,10 @@ add_action('rest_api_init', function () {
         }
 
         $resp_payload = array(
-          'ok'            => true,
-          'order'         => zabilo_format_wc_order_for_app($order),
-          'walletBalance' => $wp_user instanceof WP_User ? zabilo_get_user_wallet_balance($wp_user->ID) : 0,
+          'ok'             => true,
+          'order'          => zabilo_format_wc_order_for_app($order),
+          'walletBalance'  => $wp_user instanceof WP_User ? zabilo_get_user_wallet_balance($wp_user->ID) : 0,
+          'loyaltyBalance' => ($wp_user instanceof WP_User && function_exists('zabilo_loyalty_get_balance')) ? zabilo_loyalty_get_balance($wp_user->ID) : 0,
         );
         if (is_array($payment_session)) {
           $resp_payload['payment'] = $payment_session;

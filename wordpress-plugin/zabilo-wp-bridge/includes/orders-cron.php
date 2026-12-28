@@ -95,6 +95,10 @@ function zabilo_cancel_unpaid_order_and_refund_wallet(WC_Order $order, $reason, 
     $order->update_meta_data('_zabilo_wallet_refunded', '1');
   }
 
+  if (function_exists('zabilo_loyalty_restore_redeemed_points')) {
+    zabilo_loyalty_restore_redeemed_points($order, 'لغو سفارش پرداخت‌نشده');
+  }
+
   $order->update_status('cancelled', $reason);
   $order->save();
   return true;

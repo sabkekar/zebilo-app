@@ -8,6 +8,7 @@ import {
   CATALOG_CACHE_KEY,
   computeProductReviewSummary,
   computeWalletSplit,
+  DEFAULT_LOYALTY_CONFIG,
   getPaymentMethodTitle,
   getTehranClockParts,
   isValidCoordinatePair,
@@ -38,6 +39,8 @@ import {
   type DeliveryAddress,
   type DeliverySlot,
   type FaqItem,
+  type LoyaltyRedemptionEvaluation,
+  type LoyaltySummaryResponse,
   type OnlineGatewayProvider,
   type OrderTrackingSnapshot,
   type PaymentMethodId,
@@ -91,6 +94,7 @@ export interface CreateOrderPayload {
   paymentMethod: PaymentMethodId;
   paymentGateway?: OnlineGatewayProvider;
   useWallet?: boolean;
+  loyaltyPointsToRedeem?: number;
   customerNote?: string;
   isOtherRecipient?: boolean;
   recipientName?: string;
@@ -530,6 +534,13 @@ function normalizeRemoteConfigPayload(raw: Partial<ZabiloRemoteConfig>): ZabiloR
             ...raw.cashback,
           }
         : SEED_REMOTE_CONFIG.cashback,
+    loyalty:
+      raw.loyalty && typeof raw.loyalty === 'object'
+        ? {
+            ...DEFAULT_LOYALTY_CONFIG,
+            ...raw.loyalty,
+          }
+        : DEFAULT_LOYALTY_CONFIG,
     aiAssistant:
       raw.aiAssistant && typeof raw.aiAssistant === 'object'
         ? { enabled: Boolean(raw.aiAssistant.enabled) }
@@ -1702,6 +1713,7 @@ export async function createStoreOrder(
   ok: boolean;
   order?: AppOrder;
   walletBalance?: number;
+  loyaltyBalance?: number;
   payment?: PaymentSessionInfo;
   message?: string;
 }> {
@@ -1725,6 +1737,7 @@ export async function createStoreOrder(
       ok: boolean;
       order?: AppOrder;
       walletBalance?: number;
+      loyaltyBalance?: number;
       payment?: PaymentSessionInfo;
       message?: string;
     };
@@ -1888,6 +1901,9 @@ export async function createStoreOrder(
             ? { paymentGateway: payload.paymentGateway }
             : {}),
           useWallet: Boolean(payload.useWallet),
+          ...(typeof payload.loyaltyPointsToRedeem === 'number' && payload.loyaltyPointsToRedeem > 0
+            ? { loyaltyPointsToRedeem: Math.floor(payload.loyaltyPointsToRedeem) }
+            : {}),
           customerNote: payload.customerNote,
           ...(payload.isOtherRecipient && payload.recipientName && payload.recipientPhone
             ? {
@@ -1910,6 +1926,7 @@ export async function createStoreOrder(
         ok?: boolean;
         order?: WooOrderRaw;
         walletBalance?: number;
+        loyaltyBalance?: number;
         payment?: PaymentSessionInfo;
         message?: string;
       };
@@ -1926,6 +1943,9 @@ export async function createStoreOrder(
           order: mapped,
           ...(typeof data.walletBalance === 'number'
             ? { walletBalance: data.walletBalance }
+            : {}),
+          ...(typeof data.loyaltyBalance === 'number'
+            ? { loyaltyBalance: data.loyaltyBalance }
             : {}),
           ...(data.payment ? { payment: data.payment } : {}),
           message: data.payment?.required
@@ -3728,4 +3748,130 @@ export async function fetchOrderLiveTracking(params: {
     };
   }
 }
+
+export async function getLoyaltySummary(
+  typeFilter: '' | 'earned' | 'spent' | 'revoked' = ''
+): Promise<LoyaltySummaryResponse> {
+  const emptySummary: LoyaltySummaryResponse = {
+    ok: false,
+    account: {
+      userId: 0,
+      pointsBalance: 0,
+      lifetimeEarned: 0,
+      lifetimeSpent: 0,
+      qualifyingSpent: 0,
+      qualifyingOrders: 0,
+      tierSlug: 'member',
+      updatedAt: new Date().toISOString(),
+    },
+    estimatedDiscountToman: 0,
+    walletBalanceSeparate: inMemoryCustomer?.walletBalance ?? 0,
+    transactions: [],
+    config: DEFAULT_LOYALTY_CONFIG,
+  };
+
+  const qs = typeFilter ? `?type=${encodeURIComponent(typeFilter)}&limit=100` : '?limit=100';
+
+  if (await hasBackendServer()) {
+    if (!(await isBackendSessionAuthenticated())) {
+      return emptySummary;
+    }
+    try {
+      const res = await fetch(`/api/store/loyalty${qs}`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<LoyaltySummaryResponse>;
+      if (res.ok && data.ok && data.account) {
+        return {
+          ok: true,
+          account: data.account,
+          estimatedDiscountToman: Number(data.estimatedDiscountToman || 0),
+          walletBalanceSeparate: Number(data.walletBalanceSeparate || 0),
+          transactions: Array.isArray(data.transactions) ? data.transactions : [],
+          config: data.config ? { ...DEFAULT_LOYALTY_CONFIG, ...data.config } : DEFAULT_LOYALTY_CONFIG,
+        };
+      }
+      return { ...emptySummary, message: data.message };
+    } catch {
+      return { ...emptySummary, message: 'عدم دسترسی موقت به سرور باشگاه مشتریان.' };
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) {
+    return emptySummary;
+  }
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty${qs}`, {
+      headers: buildWpCustomerHeaders(token),
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<LoyaltySummaryResponse>;
+    if (res.ok && data.ok && data.account) {
+      return {
+        ok: true,
+        account: data.account,
+        estimatedDiscountToman: Number(data.estimatedDiscountToman || 0),
+        walletBalanceSeparate: Number(data.walletBalanceSeparate || 0),
+        transactions: Array.isArray(data.transactions) ? data.transactions : [],
+        config: data.config ? { ...DEFAULT_LOYALTY_CONFIG, ...data.config } : DEFAULT_LOYALTY_CONFIG,
+      };
+    }
+    return { ...emptySummary, message: data.message };
+  } catch {
+    return { ...emptySummary, message: 'عدم دسترسی موقت به سرور باشگاه مشتریان.' };
+  }
+}
+
+export async function previewLoyaltyRedemption(
+  points: number,
+  subtotal: number
+): Promise<LoyaltyRedemptionEvaluation> {
+  const cleanPoints = Math.max(0, Math.floor(Number(points) || 0));
+  const cleanSubtotal = Math.max(0, Math.round(Number(subtotal) || 0));
+  const fallbackErr: LoyaltyRedemptionEvaluation = {
+    ok: false,
+    points: 0,
+    discountToman: 0,
+    minPoints: 0,
+    maxPointsAllowed: 0,
+    maxDiscountToman: 0,
+    message: 'امکان استعلام اعتبار امتیاز در حال حاضر وجود ندارد.',
+  };
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/loyalty/preview-redemption', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ points: cleanPoints, subtotal: cleanSubtotal }),
+      });
+      const data = (await res.json().catch(() => ({}))) as LoyaltyRedemptionEvaluation;
+      return { ...fallbackErr, ...data };
+    } catch {
+      return fallbackErr;
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallbackErr;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/preview-redemption`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ points: cleanPoints, subtotal: cleanSubtotal }),
+    });
+    const data = (await res.json().catch(() => ({}))) as LoyaltyRedemptionEvaluation;
+    return { ...fallbackErr, ...data };
+  } catch {
+    return fallbackErr;
+  }
+}
+
 

@@ -16,11 +16,17 @@ import {
   buildWooOrderPayload,
   calculateCartSummary,
   calculateDistanceMeters,
+  calculateEstimatedEarnPoints,
   calculateOrderCashback,
   canAddItemsToOrder,
   canPayWithWallet,
   computeAvailableDeliverySlots,
   computeWalletSplit,
+  DEFAULT_LOYALTY_CONFIG,
+  evaluateLoyaltyRedemptionPreview,
+  getLoyaltyTxTypeMeta,
+  isLoyaltyProductEligible,
+  loyaltyPointsToToman,
   createSavedShoppingList,
   createSubscriptionFromCart,
   deleteSavedShoppingList,
@@ -4289,6 +4295,145 @@ test('60. Profile favoritesCount reflects only existing catalog products and red
   assert.ok(quickBuySrc.includes('/assets/quickbuy-checklist.jpg'));
   assert.ok(quickBuySrc.includes('/assets/quickbuy-search-box.jpg'));
   assert.ok(quickBuySrc.includes('مشاهده سبد خرید'));
+});
+
+test('61. Zebilo Loyalty Club Phase 1: configurable rules, strict wallet separation, modular PHP backend, and UI wiring', () => {
+  // Pure earning calculations (zero hardcoded rates)
+  const cfg = {
+    ...DEFAULT_LOYALTY_CONFIG,
+    enabled: true,
+    canEarn: true,
+    canRedeem: true,
+    earnAmountStepToman: 100_000,
+    earnPointsPerStep: 10,
+    minOrderAmountToman: 200_000,
+    maxPointsPerOrder: 80,
+    includedCategoryIds: [10],
+    excludedCategoryIds: [20],
+    includedProductIds: [500],
+    excludedProductIds: [501],
+    redeemPointsStep: 100,
+    redeemTomanPerStep: 10_000,
+    minRedeemPoints: 100,
+    maxRedeemPointsPerOrder: 500,
+    maxRedeemPercentOfOrder: 30,
+    maxRedeemTomanPerOrder: 40_000,
+  };
+
+  assert.equal(calculateEstimatedEarnPoints(1_000_000, { ...cfg, enabled: false }), 0);
+  assert.equal(calculateEstimatedEarnPoints(150_000, cfg), 0, 'Below minimum order must earn 0');
+  assert.equal(calculateEstimatedEarnPoints(500_000, cfg), 50, '500k at 10 pts per 100k = 50');
+  assert.equal(calculateEstimatedEarnPoints(1_200_000, cfg), 80, 'Must respect maxPointsPerOrder cap');
+
+  // Include/exclude product & category precedence (exclusion wins)
+  assert.equal(isLoyaltyProductEligible(500, [99], cfg), true, 'Included product qualifies');
+  assert.equal(isLoyaltyProductEligible(500, [20], cfg), false, 'Excluded category overrides inclusion');
+  assert.equal(isLoyaltyProductEligible(501, [10], cfg), false, 'Excluded product overrides inclusion');
+  assert.equal(isLoyaltyProductEligible(777, [10], cfg), true, 'Included category qualifies');
+  assert.equal(isLoyaltyProductEligible(777, [99], cfg), false, 'Unlisted category excluded when include list set');
+
+  // Pure redemption rules
+  assert.equal(loyaltyPointsToToman(250, cfg), 25_000);
+  const redDisabled = evaluateLoyaltyRedemptionPreview(100, 300, 200_000, { ...cfg, enabled: false });
+  assert.equal(redDisabled.ok, false);
+  const redMinFail = evaluateLoyaltyRedemptionPreview(50, 300, 200_000, cfg);
+  assert.equal(redMinFail.ok, false);
+  const redBalFail = evaluateLoyaltyRedemptionPreview(200, 150, 500_000, cfg);
+  assert.equal(redBalFail.ok, false);
+  // On 100,000 order with 30% cap => max discount 30,000 => max 300 pts
+  const redPctCap = evaluateLoyaltyRedemptionPreview(350, 600, 100_000, cfg);
+  assert.equal(redPctCap.ok, false);
+  assert.equal(redPctCap.maxPointsAllowed, 300);
+  // On 500,000 order with 30%=150k, maxRedeemTomanPerOrder=40k => max 400 pts
+  const redTomanCap = evaluateLoyaltyRedemptionPreview(400, 1000, 500_000, cfg);
+  assert.equal(redTomanCap.ok, true);
+  assert.equal(redTomanCap.discountToman, 40_000);
+  const redTomanOver = evaluateLoyaltyRedemptionPreview(450, 1000, 500_000, cfg);
+  assert.equal(redTomanOver.ok, false);
+  assert.equal(getLoyaltyTxTypeMeta('revoke').label.includes('ابطال'), true);
+
+  // Modular PHP plugin files & security invariants
+  const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginDir, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('ZABILO_LOYALTY_SETTINGS_OPTION'));
+  assert.ok(mainPhp.includes("require_once __DIR__ . '/includes/loyalty.php';"));
+  assert.ok(mainPhp.includes('zabilo_cron_loyalty_expiry'));
+
+  const loyaltyFiles = [
+    'includes/loyalty.php',
+    'includes/loyalty/rules.php',
+    'includes/loyalty/ledger.php',
+    'includes/loyalty/hooks.php',
+    'includes/loyalty/api.php',
+    'includes/loyalty/admin.php',
+  ];
+  for (const rel of loyaltyFiles) {
+    const src = fs.readFileSync(path.join(pluginDir, rel), 'utf-8');
+    assert.ok(src.startsWith('<?php'), `${rel} must start with <?php`);
+    assert.ok(src.includes("if (!defined('ABSPATH'))"), `${rel} must guard ABSPATH`);
+  }
+
+  const rulesPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/rules.php'), 'utf-8');
+  const ledgerPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/ledger.php'), 'utf-8');
+  const hooksPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/hooks.php'), 'utf-8');
+  const apiPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/api.php'), 'utf-8');
+  const adminPhp = fs.readFileSync(path.join(pluginDir, 'includes/loyalty/admin.php'), 'utf-8');
+  const restPhp = fs.readFileSync(path.join(pluginDir, 'includes/rest-api.php'), 'utf-8');
+  const ordersCronPhp = fs.readFileSync(path.join(pluginDir, 'includes/orders-cron.php'), 'utf-8');
+
+  assert.ok(rulesPhp.includes("'enabled'                   => false"), 'Loyalty must default disabled');
+  assert.ok(!rulesPhp.includes('cashback_enabled'), 'Loyalty rules must never auto-enable cashback');
+  assert.ok(ledgerPhp.includes('zabilo_loyalty_accounts'));
+  assert.ok(ledgerPhp.includes('zabilo_loyalty_transactions'));
+  assert.ok(ledgerPhp.includes('GET_LOCK'));
+  assert.ok(ledgerPhp.includes('START TRANSACTION'));
+  assert.ok(ledgerPhp.includes('idempotency_key'));
+  assert.ok(ledgerPhp.includes('$wpdb->prepare('));
+  assert.ok(hooksPhp.includes("add_action('woocommerce_order_status_completed', 'zabilo_loyalty_award_on_completed'"));
+  assert.ok(hooksPhp.includes("add_action('woocommerce_order_status_cancelled', 'zabilo_loyalty_handle_order_cancelled'"));
+  assert.ok(hooksPhp.includes("add_action('woocommerce_order_status_refunded', 'zabilo_loyalty_handle_full_refund'"));
+  assert.ok(hooksPhp.includes("add_action('woocommerce_order_refunded', 'zabilo_loyalty_handle_partial_refund'"));
+  assert.ok(hooksPhp.includes("'earn_order_' . $oid"));
+  assert.ok(hooksPhp.includes("'revoke_partial_' . $rid"));
+  assert.ok(apiPhp.includes("'permission_callback' => 'zabilo_rest_require_customer_token'"));
+  assert.ok(adminPhp.includes("current_user_can('manage_options')"));
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loyalty_settings_nonce')"));
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loyalty_adjust_nonce')"));
+  assert.ok(restPhp.includes('zabilo_build_loyalty_public_config()'));
+  assert.ok(restPhp.includes('loyaltyPointsToRedeem'));
+  assert.ok(restPhp.includes('zabilo_loyalty_debit_points('));
+  assert.ok(ordersCronPhp.includes('zabilo_loyalty_restore_redeemed_points'));
+
+  // Express proxy & client separation invariants
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverSrc.includes("app.get('/api/store/loyalty'"));
+  assert.ok(serverSrc.includes("app.post('/api/store/loyalty/preview-redemption'"));
+  assert.ok(serverSrc.includes('loyaltyPointsToRedeem'));
+
+  const seedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/data/seedCatalog.ts'), 'utf-8');
+  assert.match(seedSrc, /loyalty:\s*\{\s*enabled:\s*false,/);
+
+  const loyaltyViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LoyaltyClubView.tsx'),
+    'utf-8'
+  );
+  assert.ok(loyaltyViewSrc.includes('data-testid="loyalty-club-view"'));
+  assert.ok(loyaltyViewSrc.includes('walletBalanceSeparate'));
+  assert.ok(!loyaltyViewSrc.includes('dangerouslySetInnerHTML'));
+
+  const profileSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProfileView.tsx'),
+    'utf-8'
+  );
+  assert.ok(profileSrc.includes('باشگاه مشتریان زبیلو'));
+
+  const cartSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CartCheckoutView.tsx'),
+    'utf-8'
+  );
+  assert.ok(cartSrc.includes('data-testid="checkout-loyalty-card"'));
+  assert.ok(cartSrc.includes('data-testid="checkout-loyalty-toggle"'));
+  assert.ok(cartSrc.includes('data-testid="checkout-loyalty-earn-row"'));
 });
 
 

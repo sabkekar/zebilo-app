@@ -3,6 +3,7 @@ import {
   BookmarkPlus,
   AlertCircle,
   ArrowRight,
+  Award,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -34,15 +35,18 @@ import {
 import {
   appendQuickOrderNote,
   calculateCartSummary,
+  calculateEstimatedEarnPoints,
   calculateOrderCashback,
   canAddItemsToOrder,
   computeWalletSplit,
   computeAvailableDeliverySlots,
+  evaluateLoyaltyRedemptionPreview,
   formatNumericFa,
   formatToman,
   getCartComplementSuggestions,
   getOnlineGatewayTitle,
   getSubstitutionPolicyLabel,
+  isLoyaltyProductEligible,
   isValidCoordinatePair,
   ORDER_NOTE_PRESETS,
   parseCheckoutPreferences,
@@ -69,6 +73,7 @@ import {
   createStoreOrder,
   getAqayepardakhtPaymentStatus,
   isNativeCapacitorRuntime,
+  previewLoyaltyRedemption,
   retryAqayepardakhtPayment,
   validateCoupon,
   type PaymentSessionInfo,
@@ -88,6 +93,7 @@ interface CartCheckoutViewProps {
   customerName: string;
   customerPhone: string;
   walletBalance: number;
+  loyaltyPointsBalance?: number;
   initialStep?: 'cart' | 'checkout';
   reorderBannerMessage?: string | null;
   onDismissReorderBanner?: () => void;
@@ -109,7 +115,11 @@ interface CartCheckoutViewProps {
     title: string,
     cadenceDays: SubscriptionCadenceDays
   ) => { ok: boolean; message?: string };
-  onOrderCreated: (order: AppOrder, newWalletBalance?: number) => void;
+  onOrderCreated: (
+    order: AppOrder,
+    newWalletBalance?: number,
+    newLoyaltyBalance?: number
+  ) => void;
   onOrderUpdated?: (order: AppOrder, newWalletBalance?: number) => void;
   onAddMoreProducts: () => void;
   onGoToOrders: () => void;
@@ -206,6 +216,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   customerName,
   customerPhone,
   walletBalance,
+  loyaltyPointsBalance = 0,
   initialStep = 'cart',
   reorderBannerMessage = null,
   onDismissReorderBanner,
@@ -314,6 +325,13 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
   const [useWallet, setUseWallet] = useState<boolean>(() =>
     Boolean(savedCheckoutPrefs.useWallet && walletBalance > 0)
   );
+  const [useLoyaltyPoints, setUseLoyaltyPoints] = useState<boolean>(false);
+  const [loyaltyPointsInput, setLoyaltyPointsInput] = useState<number>(0);
+  const [serverLoyaltyPreview, setServerLoyaltyPreview] = useState<{
+    points: number;
+    discountToman: number;
+    message?: string;
+  } | null>(null);
   const [substitutionPolicy, setSubstitutionPolicy] = useState<SubstitutionPolicy>(
     () => savedCheckoutPrefs.substitutionPolicy || 'call_first'
   );
@@ -366,8 +384,45 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
     }
   );
   const cashbackEval = calculateOrderCashback(summary.subtotal, remoteConfig.cashback);
+  const loyaltyConfig = remoteConfig.loyalty;
+  const loyaltyEligibleSubtotal = useMemo(() => {
+    if (!loyaltyConfig?.enabled) return 0;
+    return items.reduce((sum, entry) => {
+      const pid = entry.product.wpProductId || entry.product.id;
+      const catIds = (entry.product.categoryIds || [])
+        .map((c) => Number(c))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (isLoyaltyProductEligible(pid, catIds, loyaltyConfig)) {
+        return sum + entry.product.price * entry.quantity;
+      }
+      return sum;
+    }, 0);
+  }, [items, loyaltyConfig]);
+  const estimatedLoyaltyEarn = calculateEstimatedEarnPoints(
+    loyaltyEligibleSubtotal,
+    loyaltyConfig
+  );
+  const loyaltySubtotalBasis = Math.max(
+    0,
+    summary.subtotal - (summary.bundleDiscountAmount || 0)
+  );
+  const localLoyaltyEval = evaluateLoyaltyRedemptionPreview(
+    useLoyaltyPoints ? loyaltyPointsInput : 0,
+    loyaltyPointsBalance,
+    loyaltySubtotalBasis,
+    loyaltyConfig
+  );
+  const appliedLoyaltyPoints =
+    useLoyaltyPoints && localLoyaltyEval.ok ? localLoyaltyEval.points : 0;
+  const appliedLoyaltyDiscount =
+    useLoyaltyPoints && localLoyaltyEval.ok
+      ? serverLoyaltyPreview?.points === appliedLoyaltyPoints
+        ? serverLoyaltyPreview.discountToman
+        : localLoyaltyEval.discountToman
+      : 0;
+  const payableAfterLoyalty = Math.max(0, summary.totalPayable - appliedLoyaltyDiscount);
 
-  const walletSplit = computeWalletSplit(walletBalance, summary.totalPayable, useWallet);
+  const walletSplit = computeWalletSplit(walletBalance, payableAfterLoyalty, useWallet);
 
   const complementSuggestions = useMemo(() => {
     if (products.length === 0) return [];
@@ -399,6 +454,35 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       setUseWallet(false);
     }
   }, [walletBalance, useWallet]);
+
+  useEffect(() => {
+    if (!useLoyaltyPoints || !loyaltyConfig?.enabled || loyaltyPointsInput <= 0) {
+      setServerLoyaltyPreview(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void previewLoyaltyRedemption(loyaltyPointsInput, loyaltySubtotalBasis).then((res) => {
+        if (!active) return;
+        if (res.ok && res.points > 0) {
+          setServerLoyaltyPreview({
+            points: res.points,
+            discountToman: res.discountToman,
+          });
+        } else {
+          setServerLoyaltyPreview({
+            points: 0,
+            discountToman: 0,
+            message: res.message,
+          });
+        }
+      });
+    }, 220);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [useLoyaltyPoints, loyaltyConfig?.enabled, loyaltyPointsInput, loyaltySubtotalBasis]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -716,6 +800,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
         paymentMethod: submittedMethod,
         paymentGateway: submittedMethod === 'online' ? activeGatewayOption?.id || selectedGateway : undefined,
         useWallet,
+        ...(appliedLoyaltyPoints > 0 ? { loyaltyPointsToRedeem: appliedLoyaltyPoints } : {}),
         customerNote: orderNote.trim() || undefined,
         ...(isOtherRecipient && recipientCheck.cleanName && recipientCheck.normalizedPhone
           ? {
@@ -735,7 +820,7 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
       }
 
       setCreatedOrder(data.order);
-      onOrderCreated(data.order, data.walletBalance);
+      onOrderCreated(data.order, data.walletBalance, data.loyaltyBalance);
       onClearCart();
       if (data.payment?.required) {
         if (!data.payment.paymentUrl) {
@@ -2619,6 +2704,22 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                     </span>
                   </div>
                 )}
+                {estimatedLoyaltyEarn > 0 && (
+                  <div className="flex justify-between text-emerald-700" data-testid="checkout-loyalty-earn-row">
+                    <span>امتیاز باشگاه مشتریان (پس از تکمیل)</span>
+                    <span className="font-bold tabular-nums">
+                      + {formatNumericFa(estimatedLoyaltyEarn)} امتیاز
+                    </span>
+                  </div>
+                )}
+                {appliedLoyaltyDiscount > 0 && (
+                  <div className="flex justify-between text-sky-700">
+                    <span>تخفیف امتیاز باشگاه ({formatNumericFa(appliedLoyaltyPoints)} امتیاز)</span>
+                    <span className="font-bold tabular-nums">
+                      - {formatToman(appliedLoyaltyDiscount)}
+                    </span>
+                  </div>
+                )}
                 {walletSplit.walletUsed > 0 && (
                   <div className="flex justify-between text-[#0F7B33]">
                     <span>کسر از کیف پول زبیلو</span>
@@ -2637,6 +2738,98 @@ export const CartCheckoutView: React.FC<CartCheckoutViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Loyalty Club Points Redemption (strictly independent of wallet) */}
+            {loyaltyConfig?.enabled && loyaltyPointsBalance > 0 && (
+              <div
+                className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3"
+                data-testid="checkout-loyalty-card"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                      <Award className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-extrabold text-slate-900">
+                        استفاده از امتیاز باشگاه مشتریان
+                      </p>
+                      <p className="text-[11px] text-slate-600 tabular-nums">
+                        موجودی امتیاز شما:{' '}
+                        <strong className="text-sky-700">
+                          {formatNumericFa(loyaltyPointsBalance)} امتیاز
+                        </strong>{' '}
+                        (جدا از کیف پول تومانی)
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useLoyaltyPoints}
+                    data-testid="checkout-loyalty-toggle"
+                    disabled={localLoyaltyEval.maxPointsAllowed < (loyaltyConfig.minRedeemPoints || 1)}
+                    onClick={() => {
+                      const next = !useLoyaltyPoints;
+                      setUseLoyaltyPoints(next);
+                      if (next && loyaltyPointsInput <= 0) {
+                        setLoyaltyPointsInput(localLoyaltyEval.maxPointsAllowed);
+                      }
+                    }}
+                    className={`w-11 h-6 rounded-full p-0.5 flex items-center transition shrink-0 disabled:opacity-40 ${
+                      useLoyaltyPoints ? 'bg-sky-600 justify-start' : 'bg-slate-300 justify-end'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                  </button>
+                </div>
+
+                {localLoyaltyEval.maxPointsAllowed < (loyaltyConfig.minRedeemPoints || 1) ? (
+                  <p className="text-[11px] text-slate-500">
+                    حداقل امتیاز قابل استفاده در هر سفارش{' '}
+                    {formatNumericFa(loyaltyConfig.minRedeemPoints)} امتیاز است.
+                  </p>
+                ) : useLoyaltyPoints ? (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={loyaltyConfig.minRedeemPoints}
+                        max={localLoyaltyEval.maxPointsAllowed}
+                        value={loyaltyPointsInput || ''}
+                        onChange={(e) => {
+                          const v = Math.floor(Number(e.target.value) || 0);
+                          setLoyaltyPointsInput(Math.max(0, Math.min(localLoyaltyEval.maxPointsAllowed, v)));
+                        }}
+                        className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:border-sky-500"
+                        placeholder="تعداد امتیاز"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setLoyaltyPointsInput(localLoyaltyEval.maxPointsAllowed)}
+                        className="px-3 py-2 rounded-xl bg-sky-50 text-sky-700 text-[11px] font-bold border border-sky-200 whitespace-nowrap"
+                      >
+                        حداکثر ({formatNumericFa(localLoyaltyEval.maxPointsAllowed)})
+                      </button>
+                    </div>
+                    {localLoyaltyEval.ok && appliedLoyaltyDiscount > 0 ? (
+                      <p className="text-[11px] font-bold text-sky-700 tabular-nums">
+                        تخفیف اعمال‌شده: {formatToman(appliedLoyaltyDiscount)} (تأیید نهایی در سرور انجام می‌شود)
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-rose-600">
+                        {serverLoyaltyPreview?.message || localLoyaltyEval.message}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    امکان تبدیل تا {formatNumericFa(localLoyaltyEval.maxPointsAllowed)} امتیاز (معادل{' '}
+                    {formatToman(localLoyaltyEval.maxDiscountToman)}) در این سفارش
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Wallet Deduction + Remainder Payment Method */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">

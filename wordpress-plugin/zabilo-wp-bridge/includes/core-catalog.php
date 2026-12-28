@@ -772,6 +772,9 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   $recipient_phone = (string) $order->get_meta('_zabilo_recipient_phone');
   $bundle_discount = (int) $order->get_meta('_zabilo_bundle_discount');
   $cashback_amount = (int) $order->get_meta('_zabilo_cashback_amount');
+  $loyalty_earned_points = (int) $order->get_meta('_zabilo_loyalty_earned_points');
+  $loyalty_redeemed_points = (int) $order->get_meta('_zabilo_loyalty_redeemed_points');
+  $loyalty_redeemed_discount = (int) $order->get_meta('_zabilo_loyalty_redeemed_discount');
   $ship_method = $order->get_meta('_zabilo_shipping_method');
   $pay_channel = $order->get_meta('_zabilo_payment_channel');
   $wallet_used = (int) $order->get_meta('_zabilo_wallet_used');
@@ -828,6 +831,15 @@ function zabilo_format_wc_order_for_app(WC_Order $order) {
   }
   if ($cashback_amount > 0) {
     $meta_data[] = array('key' => '_zabilo_cashback_amount', 'value' => (string) $cashback_amount);
+  }
+  if ($loyalty_earned_points > 0) {
+    $meta_data[] = array('key' => '_zabilo_loyalty_earned_points', 'value' => (string) $loyalty_earned_points);
+  }
+  if ($loyalty_redeemed_points > 0) {
+    $meta_data[] = array('key' => '_zabilo_loyalty_redeemed_points', 'value' => (string) $loyalty_redeemed_points);
+  }
+  if ($loyalty_redeemed_discount > 0) {
+    $meta_data[] = array('key' => '_zabilo_loyalty_redeemed_discount', 'value' => (string) $loyalty_redeemed_discount);
   }
   if ($ship_method) {
     $meta_data[] = array('key' => '_zabilo_shipping_method', 'value' => (string) $ship_method);

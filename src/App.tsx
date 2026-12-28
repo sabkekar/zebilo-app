@@ -17,6 +17,7 @@ import { AppUpdateModal } from './components/AppUpdateModal';
 import { CartCheckoutView } from './components/CartCheckoutView';
 import { CategoriesView } from './components/CategoriesView';
 import { HomeView } from './components/HomeView';
+import { LoyaltyClubView } from './components/LoyaltyClubView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { OnboardingAuthScreen } from './components/OnboardingAuthScreen';
 import { OrdersView } from './components/OrdersView';
@@ -88,6 +89,7 @@ import {
   type CartItem,
   type CouponInfo,
   type DeliveryAddress,
+  type LoyaltySummaryResponse,
   type OrderStatus,
   type PushNotificationData,
   type PushNotificationItem,
@@ -107,6 +109,7 @@ import {
   getAqayepardakhtPaymentStatus,
   getCachedPushNotifications,
   getCustomerAddresses,
+  getLoyaltySummary,
   getPushConsent,
   getRemoteConfig,
   getSessionStatus,
@@ -210,6 +213,9 @@ export default function App() {
     }
     return 0;
   });
+
+  const [loyaltySummary, setLoyaltySummary] = useState<LoyaltySummaryResponse | null>(null);
+  const [loyaltyPointsBalance, setLoyaltyPointsBalance] = useState<number>(0);
 
   const [routeStack, setRouteStack] = useState<ActiveRoute[]>(['home']);
   const route = routeStack[routeStack.length - 1] || 'home';
@@ -927,11 +933,12 @@ export default function App() {
 
       setIsCheckingSession(false);
 
-      const [prof, remoteAddresses, remoteOrders, remoteWallet] = await Promise.all([
+      const [prof, remoteAddresses, remoteOrders, remoteWallet, remoteLoyalty] = await Promise.all([
         getUserProfile().catch(() => ({ ok: false as const })),
         getCustomerAddresses().catch(() => null),
         getStoreOrders().catch(() => null),
         getWalletSummary().catch(() => null),
+        getLoyaltySummary('').catch(() => null),
       ]);
       if (!active) return;
 
@@ -964,6 +971,11 @@ export default function App() {
       if (remoteWallet && typeof remoteWallet.balance === 'number') {
         setWalletBalance(remoteWallet.balance);
         window.localStorage.setItem('zabilo_user_wallet', String(remoteWallet.balance));
+      }
+
+      if (remoteLoyalty && remoteLoyalty.ok) {
+        setLoyaltySummary(remoteLoyalty);
+        setLoyaltyPointsBalance(remoteLoyalty.account?.pointsBalance ?? 0);
       }
 
       if (Array.isArray(remoteAddresses) && (remoteAddresses.length > 0 || prof.ok)) {
@@ -2293,6 +2305,7 @@ export default function App() {
             customerName={userName}
             customerPhone={userPhone}
             walletBalance={walletBalance}
+            loyaltyPointsBalance={loyaltyPointsBalance}
             initialStep={route === 'checkout' ? 'checkout' : 'cart'}
             reorderBannerMessage={reorderBannerMessage}
             onDismissReorderBanner={() => setReorderBannerMessage(null)}
@@ -2327,7 +2340,7 @@ export default function App() {
             activeAddableOrder={activeAddableOrder}
             onAddCartToActiveOrder={handleAddCartToActiveOrder}
             onCreateSubscriptionFromCart={handleCreateSubscriptionFromCart}
-            onOrderCreated={(order, newWalletBalance) => {
+            onOrderCreated={(order, newWalletBalance, newLoyaltyBalance) => {
               setOrders((prev) => [order, ...prev]);
               setReorderBannerMessage(null);
               if (isAuthenticated && userPhone) {
@@ -2337,6 +2350,16 @@ export default function App() {
                 handleWalletBalanceSync(newWalletBalance);
               } else {
                 void getWalletSummary().then((w) => handleWalletBalanceSync(w.balance));
+              }
+              if (typeof newLoyaltyBalance === 'number') {
+                setLoyaltyPointsBalance(newLoyaltyBalance);
+              } else {
+                void getLoyaltySummary('').then((l) => {
+                  if (l.ok) {
+                    setLoyaltySummary(l);
+                    setLoyaltyPointsBalance(l.account?.pointsBalance ?? 0);
+                  }
+                });
               }
             }}
             onOrderUpdated={(updatedOrder, newWalletBalance) => {
@@ -2386,6 +2409,8 @@ export default function App() {
             userEmail={userEmail}
             userAvatar={userAvatar}
             walletBalance={walletBalance}
+            loyaltyPointsBalance={loyaltyPointsBalance}
+            loyaltyEnabled={Boolean(remoteConfig.loyalty?.enabled || loyaltySummary?.config?.enabled)}
             orders={orders}
             favoritesCount={favoriteProducts.length}
             favoriteProducts={favoriteProducts}
@@ -2403,6 +2428,7 @@ export default function App() {
             updateCheckFeedback={updateCheckFeedback}
             onCheckForUpdate={() => void handleManualUpdateCheck()}
             onOpenCart={() => navigateTo('cart')}
+            onOpenLoyaltyClub={() => navigateTo('loyalty')}
             onOpenOrdersWithFilter={(status) => {
               setOrdersFilter(status);
               navigateTo('orders');
@@ -2471,16 +2497,36 @@ export default function App() {
               setUserEmail('');
               setUserAvatar('');
               setWalletBalance(0);
+              setLoyaltySummary(null);
+              setLoyaltyPointsBalance(0);
               setAddresses([]);
               setOrders([]);
               setIsAuthenticated(false);
             }}
           />
         )}
+
+        {route === 'loyalty' && (
+          <LoyaltyClubView
+            userName={userName}
+            walletBalance={walletBalance}
+            remoteLoyaltyConfig={remoteConfig.loyalty}
+            initialSummary={loyaltySummary}
+            onSummaryUpdated={(nextSummary) => {
+              setLoyaltySummary(nextSummary);
+              setLoyaltyPointsBalance(nextSummary.account?.pointsBalance ?? 0);
+            }}
+            onBack={() => handleBackStep('ui')}
+            onOpenWallet={() => {
+              navigateTo('profile');
+              setWalletOpenSignal((prev) => prev + 1);
+            }}
+          />
+        )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs; hidden inside AI chat composer screen) */}
-      {route !== 'ai-assistant' && (
+      {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs; hidden inside AI chat composer & Loyalty Club) */}
+      {route !== 'ai-assistant' && route !== 'loyalty' && (
         <nav
           aria-label="ناوبری پایین موبایل"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(var(--zabilo-safe-bottom)+6px)] grid grid-cols-5 items-center"

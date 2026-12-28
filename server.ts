@@ -1684,6 +1684,7 @@ async function startServer() {
       paymentMethod?: PaymentMethodId | string;
       paymentGateway?: 'aqayepardakht' | 'zarinpal' | 'behpardakht' | string;
       useWallet?: boolean;
+      loyaltyPointsToRedeem?: number;
       customerNote?: string;
       isOtherRecipient?: boolean;
       recipientName?: string;
@@ -1756,6 +1757,9 @@ async function startServer() {
                 ? { paymentGateway: body.paymentGateway }
                 : {}),
               useWallet: Boolean(body.useWallet),
+              ...(typeof body.loyaltyPointsToRedeem === 'number' && body.loyaltyPointsToRedeem > 0
+                ? { loyaltyPointsToRedeem: Math.floor(body.loyaltyPointsToRedeem) }
+                : {}),
               customerNote: body.customerNote,
               ...(body.isOtherRecipient && body.recipientName && body.recipientPhone
                 ? {
@@ -1787,6 +1791,7 @@ async function startServer() {
               ok?: boolean;
               order?: WooOrderRaw;
               walletBalance?: number;
+              loyaltyBalance?: number;
               payment?: Record<string, unknown>;
             };
             if (data.ok && data.order) {
@@ -1813,6 +1818,9 @@ async function startServer() {
                 order: mapped,
                 ...(typeof data.walletBalance === 'number'
                   ? { walletBalance: data.walletBalance }
+                  : {}),
+                ...(typeof data.loyaltyBalance === 'number'
+                  ? { loyaltyBalance: data.loyaltyBalance }
                   : {}),
                 ...(data.payment ? { payment: data.payment } : {}),
               });
@@ -3089,6 +3097,138 @@ async function startServer() {
       transactions: localWallet.transactions,
       referralConfig: SEED_REFERRAL_CONFIG,
       referrals: getLocalReferralsForPhone(session.phone),
+    });
+  });
+
+  // Loyalty Club authenticated proxy routes (strictly independent of wallet balance)
+  app.get('/api/store/loyalty', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    const filterType = typeof req.query.type === 'string' ? encodeURIComponent(req.query.type.trim()) : '';
+    const limit = typeof req.query.limit === 'string' ? Math.max(1, Math.min(200, Math.floor(Number(req.query.limit) || 100))) : 100;
+    const offset = typeof req.query.offset === 'string' ? Math.max(0, Math.floor(Number(req.query.offset) || 0)) : 0;
+
+    if (session.wpToken) {
+      try {
+        const qs = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+          ...(filterType ? { type: decodeURIComponent(filterType) } : {}),
+        }).toString();
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty?${qs}`, {
+          headers: buildWpAuthHeaders(session.wpToken),
+          signal: AbortSignal.timeout(7000),
+        });
+        const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+        if (remote.ok && data.ok) {
+          res.json(data);
+          return;
+        }
+        if (remote.status >= 400 && remote.status < 500 && remote.status !== 404) {
+          res.status(remote.status).json(data);
+          return;
+        }
+      } catch {
+        // Fallback below when offline or plugin endpoint unavailable
+      }
+    }
+
+    res.json({
+      ok: true,
+      account: {
+        userId: 0,
+        pointsBalance: 0,
+        lifetimeEarned: 0,
+        lifetimeSpent: 0,
+        qualifyingSpent: 0,
+        qualifyingOrders: 0,
+        tierSlug: 'member',
+        updatedAt: new Date().toISOString(),
+      },
+      estimatedDiscountToman: 0,
+      walletBalanceSeparate: getLocalWalletForPhone(session.phone).balance,
+      transactions: [],
+      config: {
+        enabled: false,
+        canEarn: false,
+        canRedeem: false,
+        clubTitle: 'باشگاه مشتریان زبیلو',
+        clubDescription: 'با هر خرید تکمیل‌شده امتیاز بگیرید و در سفارش‌های بعدی به تخفیف تبدیل کنید.',
+        earnAmountStepToman: 100000,
+        earnPointsPerStep: 10,
+        minOrderAmountToman: 0,
+        maxPointsPerOrder: 0,
+        includedCategoryIds: [],
+        excludedCategoryIds: [],
+        includedProductIds: [],
+        excludedProductIds: [],
+        pointsExpiryDays: 180,
+        redeemPointsStep: 100,
+        redeemTomanPerStep: 10000,
+        minRedeemPoints: 100,
+        maxRedeemPointsPerOrder: 0,
+        maxRedeemPercentOfOrder: 30,
+        maxRedeemTomanPerOrder: 0,
+      },
+    });
+  });
+
+  app.post('/api/store/loyalty/preview-redemption', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    const body = (req.body || {}) as { points?: unknown; subtotal?: unknown };
+    const points = Math.max(0, Math.floor(Number(body.points) || 0));
+    const subtotal = Math.max(0, Math.round(Number(body.subtotal) || 0));
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+
+    if (session.wpToken) {
+      try {
+        const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/preview-redemption`, {
+          method: 'POST',
+          headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ points, subtotal }),
+          signal: AbortSignal.timeout(7000),
+        });
+        const data = (await remote.json().catch(() => ({}))) as Record<string, unknown>;
+        if (remote.ok) {
+          res.json(data);
+          return;
+        }
+        res.status(remote.status).json(data);
+        return;
+      } catch {
+        res.status(503).json({
+          ok: false,
+          points: 0,
+          discountToman: 0,
+          minPoints: 0,
+          maxPointsAllowed: 0,
+          maxDiscountToman: 0,
+          message: 'عدم دسترسی موقت به سرور باشگاه مشتریان.',
+        });
+        return;
+      }
+    }
+
+    res.status(503).json({
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints: 0,
+      maxPointsAllowed: 0,
+      maxDiscountToman: 0,
+      message: 'باشگاه مشتریان در حال حاضر روی سرور فعال نیست.',
     });
   });
 

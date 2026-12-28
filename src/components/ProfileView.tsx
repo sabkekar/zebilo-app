@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowDownCircle,
+  Award,
   Bell,
   Box,
   Camera,
@@ -52,6 +53,8 @@ interface ProfileViewProps {
   userEmail?: string;
   userAvatar?: string;
   walletBalance?: number;
+  loyaltyPointsBalance?: number;
+  loyaltyEnabled?: boolean;
   orders: AppOrder[];
   favoritesCount: number;
   favoriteProducts: AppProduct[];
@@ -67,6 +70,7 @@ interface ProfileViewProps {
   updateCheckFeedback?: string;
   onCheckForUpdate?: () => void;
   onOpenCart: () => void;
+  onOpenLoyaltyClub?: () => void;
   onOpenOrdersWithFilter: (status: OrderStatus | 'all') => void;
   onOpenNotifications: () => void;
   onOpenProduct: (product: AppProduct) => void;
@@ -130,6 +134,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   userEmail = '',
   userAvatar = '',
   walletBalance = 0,
+  loyaltyPointsBalance = 0,
+  loyaltyEnabled = false,
   orders,
   favoritesCount,
   favoriteProducts,
@@ -145,6 +151,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   updateCheckFeedback,
   onCheckForUpdate,
   onOpenCart,
+  onOpenLoyaltyClub,
   onOpenOrdersWithFilter,
   onOpenNotifications,
   onOpenProduct,
@@ -603,6 +610,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             badge: formatToman(walletBalance),
             action: () => setInviteWalletModal({ open: true, tab: 'wallet' }),
           },
+          ...(onOpenLoyaltyClub
+            ? [
+                {
+                  label: 'باشگاه مشتریان زبیلو',
+                  Icon: Award,
+                  badge: loyaltyEnabled
+                    ? `${toPersianDigits(loyaltyPointsBalance.toLocaleString('en-US'))} امتیاز`
+                    : 'مشاهده',
+                  action: onOpenLoyaltyClub,
+                },
+              ]
+            : []),
           {
             label: 'آدرس‌های من',
             Icon: MapPin,

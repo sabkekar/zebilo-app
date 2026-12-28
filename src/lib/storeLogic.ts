@@ -330,8 +330,81 @@ export interface ZabiloRemoteConfig {
   personalBundle?: PersonalBundleConfig;
   staticCatalogUrl?: string;
   cashback?: CashbackConfig;
+  loyalty?: LoyaltyConfig;
   aiAssistant?: AiAssistantConfig;
   updatedAt?: string;
+}
+
+export interface LoyaltyConfig {
+  enabled: boolean;
+  canEarn: boolean;
+  canRedeem: boolean;
+  clubTitle: string;
+  clubDescription: string;
+  earnAmountStepToman: number;
+  earnPointsPerStep: number;
+  minOrderAmountToman: number;
+  maxPointsPerOrder: number;
+  includedCategoryIds: number[];
+  excludedCategoryIds: number[];
+  includedProductIds: number[];
+  excludedProductIds: number[];
+  pointsExpiryDays: number;
+  redeemPointsStep: number;
+  redeemTomanPerStep: number;
+  minRedeemPoints: number;
+  maxRedeemPointsPerOrder: number;
+  maxRedeemPercentOfOrder: number;
+  maxRedeemTomanPerOrder: number;
+}
+
+export type LoyaltyTxType = 'earn' | 'redeem' | 'revoke' | 'restore' | 'expire' | 'adjust';
+
+export interface LoyaltyTransaction {
+  id: string;
+  userId?: number;
+  type: LoyaltyTxType;
+  points: number;
+  balanceAfter: number;
+  discountToman?: number;
+  reason: string;
+  source: string;
+  orderId?: number | null;
+  refundId?: number | null;
+  expiresAt?: string | null;
+  createdAt: string;
+}
+
+export interface LoyaltyAccountSummary {
+  userId: number;
+  pointsBalance: number;
+  lifetimeEarned: number;
+  lifetimeSpent: number;
+  qualifyingSpent: number;
+  qualifyingOrders: number;
+  tierSlug: string;
+  updatedAt: string;
+}
+
+export interface LoyaltySummaryResponse {
+  ok: boolean;
+  account: LoyaltyAccountSummary;
+  estimatedDiscountToman: number;
+  walletBalanceSeparate: number;
+  transactions: LoyaltyTransaction[];
+  config: LoyaltyConfig;
+  message?: string;
+}
+
+export interface LoyaltyRedemptionEvaluation {
+  ok: boolean;
+  points: number;
+  discountToman: number;
+  minPoints: number;
+  maxPointsAllowed: number;
+  maxDiscountToman: number;
+  pointsBalance?: number;
+  message?: string;
 }
 
 export interface AiAssistantConfig {
@@ -434,6 +507,9 @@ export interface AppOrder {
   bundleDiscountAmount?: number;
   walletUsed?: number;
   cashbackEarned?: number;
+  loyaltyEarnedPoints?: number;
+  loyaltyRedeemedPoints?: number;
+  loyaltyRedeemedDiscount?: number;
   courierName?: string;
   courierPhone?: string;
   totalAmount: number;
@@ -2216,6 +2292,27 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
   );
   const cashbackEarned =
     Number.isFinite(cashbackRaw) && cashbackRaw > 0 ? Math.round(cashbackRaw) : undefined;
+  const loyaltyEarnedRaw = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_loyalty_earned_points')?.value || 0
+  );
+  const loyaltyEarnedPoints =
+    Number.isFinite(loyaltyEarnedRaw) && loyaltyEarnedRaw > 0
+      ? Math.round(loyaltyEarnedRaw)
+      : undefined;
+  const loyaltyRedeemedRaw = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_loyalty_redeemed_points')?.value || 0
+  );
+  const loyaltyRedeemedPoints =
+    Number.isFinite(loyaltyRedeemedRaw) && loyaltyRedeemedRaw > 0
+      ? Math.round(loyaltyRedeemedRaw)
+      : undefined;
+  const loyaltyRedeemedDiscountRaw = Number(
+    wc.meta_data?.find((m) => m.key === '_zabilo_loyalty_redeemed_discount')?.value || 0
+  );
+  const loyaltyRedeemedDiscount =
+    Number.isFinite(loyaltyRedeemedDiscountRaw) && loyaltyRedeemedDiscountRaw > 0
+      ? Math.round(loyaltyRedeemedDiscountRaw)
+      : undefined;
   const bundleDiscountRaw = Number(
     wc.meta_data?.find((m) => m.key === '_zabilo_bundle_discount')?.value || 0
   );
@@ -2296,6 +2393,9 @@ export function mapWooOrderToAppOrder(wc: WooOrderRaw): AppOrder {
     ...(bundleDiscountAmount ? { bundleDiscountAmount } : {}),
     ...(walletUsed > 0 ? { walletUsed } : {}),
     ...(cashbackEarned ? { cashbackEarned } : {}),
+    ...(loyaltyEarnedPoints ? { loyaltyEarnedPoints } : {}),
+    ...(loyaltyRedeemedPoints ? { loyaltyRedeemedPoints } : {}),
+    ...(loyaltyRedeemedDiscount ? { loyaltyRedeemedDiscount } : {}),
     ...(courierNameRaw ? { courierName: courierNameRaw } : {}),
     ...(courierPhone ? { courierPhone } : {}),
     totalAmount,
@@ -2645,6 +2745,7 @@ export type ActiveAppRoute =
   | 'checkout'
   | 'orders'
   | 'profile'
+  | 'loyalty'
   | 'product-detail'
   | 'ai-assistant';
 
@@ -5837,3 +5938,235 @@ export function verifyAndBuildAiSuggestedCart(
     items,
   };
 }
+
+// ---------- Zebilo Loyalty Club Pure Helpers ----------
+
+export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
+  enabled: false,
+  canEarn: false,
+  canRedeem: false,
+  clubTitle: 'باشگاه مشتریان زبیلو',
+  clubDescription: 'با هر خرید تکمیل‌شده امتیاز بگیرید و در سفارش‌های بعدی به تخفیف نقدی تبدیل کنید.',
+  earnAmountStepToman: 100_000,
+  earnPointsPerStep: 10,
+  minOrderAmountToman: 0,
+  maxPointsPerOrder: 0,
+  includedCategoryIds: [],
+  excludedCategoryIds: [],
+  includedProductIds: [],
+  excludedProductIds: [],
+  pointsExpiryDays: 180,
+  redeemPointsStep: 100,
+  redeemTomanPerStep: 10_000,
+  minRedeemPoints: 100,
+  maxRedeemPointsPerOrder: 0,
+  maxRedeemPercentOfOrder: 30,
+  maxRedeemTomanPerOrder: 0,
+};
+
+export function isLoyaltyProductEligible(
+  productId: number,
+  categoryIds: number[],
+  config?: LoyaltyConfig | null
+): boolean {
+  if (!config) return true;
+  const pid = Math.max(0, Math.floor(Number(productId) || 0));
+  const cats = (categoryIds || []).map((c) => Math.floor(Number(c) || 0)).filter((c) => c > 0);
+  const excProds = config.excludedProductIds || [];
+  const excCats = config.excludedCategoryIds || [];
+  const incProds = config.includedProductIds || [];
+  const incCats = config.includedCategoryIds || [];
+
+  if (pid > 0 && excProds.includes(pid)) return false;
+  if (excCats.length > 0 && cats.some((c) => excCats.includes(c))) return false;
+
+  const hasInclude = incProds.length > 0 || incCats.length > 0;
+  if (!hasInclude) return true;
+  if (pid > 0 && incProds.includes(pid)) return true;
+  if (incCats.length > 0 && cats.some((c) => incCats.includes(c))) return true;
+  return false;
+}
+
+export function calculateEstimatedEarnPoints(
+  eligibleSubtotalToman: number,
+  config?: LoyaltyConfig | null
+): number {
+  if (!config?.enabled) return 0;
+  const amount = Math.max(0, Math.round(Number(eligibleSubtotalToman) || 0));
+  const step = Math.max(0, Math.floor(Number(config.earnAmountStepToman) || 0));
+  const ptsPerStep = Math.max(0, Math.floor(Number(config.earnPointsPerStep) || 0));
+  const minOrder = Math.max(0, Math.floor(Number(config.minOrderAmountToman) || 0));
+  const maxPts = Math.max(0, Math.floor(Number(config.maxPointsPerOrder) || 0));
+
+  if (amount <= 0 || step <= 0 || ptsPerStep <= 0) return 0;
+  if (minOrder > 0 && amount < minOrder) return 0;
+  const raw = Math.floor((amount / step) * ptsPerStep);
+  return maxPts > 0 ? Math.min(raw, maxPts) : raw;
+}
+
+export function loyaltyPointsToToman(points: number, config?: LoyaltyConfig | null): number {
+  if (!config) return 0;
+  const pts = Math.max(0, Math.floor(Number(points) || 0));
+  const step = Math.max(0, Math.floor(Number(config.redeemPointsStep) || 0));
+  const tomanPerStep = Math.max(0, Math.floor(Number(config.redeemTomanPerStep) || 0));
+  if (pts <= 0 || step <= 0 || tomanPerStep <= 0) return 0;
+  return Math.max(0, Math.floor((pts * tomanPerStep) / step));
+}
+
+export function evaluateLoyaltyRedemptionPreview(
+  requestedPoints: number,
+  userBalance: number,
+  orderSubtotalToman: number,
+  config?: LoyaltyConfig | null
+): LoyaltyRedemptionEvaluation {
+  const reqPts = Math.max(0, Math.floor(Number(requestedPoints) || 0));
+  const balance = Math.max(0, Math.floor(Number(userBalance) || 0));
+  const subtotal = Math.max(0, Math.round(Number(orderSubtotalToman) || 0));
+
+  const minPoints = Math.max(1, Math.floor(Number(config?.minRedeemPoints) || 1));
+  if (!config?.enabled || config.redeemPointsStep <= 0 || config.redeemTomanPerStep <= 0) {
+    return {
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed: 0,
+      maxDiscountToman: 0,
+      message: 'استفاده از امتیاز باشگاه مشتریان در حال حاضر غیرفعال است.',
+    };
+  }
+  if (subtotal <= 0) {
+    return {
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed: 0,
+      maxDiscountToman: 0,
+      message: 'مبلغ سفارش برای مصرف امتیاز نامعتبر است.',
+    };
+  }
+
+  let maxDiscount = subtotal;
+  const maxPct = Math.max(0, Math.min(100, Math.floor(Number(config.maxRedeemPercentOfOrder) || 0)));
+  if (maxPct === 0) {
+    maxDiscount = 0;
+  } else if (maxPct < 100) {
+    maxDiscount = Math.min(maxDiscount, Math.floor((subtotal * maxPct) / 100));
+  }
+  const maxToman = Math.max(0, Math.floor(Number(config.maxRedeemTomanPerOrder) || 0));
+  if (maxToman > 0) {
+    maxDiscount = Math.min(maxDiscount, maxToman);
+  }
+
+  const maxPtsByDiscount =
+    maxDiscount > 0 ? Math.floor((maxDiscount * config.redeemPointsStep) / config.redeemTomanPerStep) : 0;
+  let maxPointsAllowed = Math.min(balance, maxPtsByDiscount);
+  const maxPtsCfg = Math.max(0, Math.floor(Number(config.maxRedeemPointsPerOrder) || 0));
+  if (maxPtsCfg > 0) {
+    maxPointsAllowed = Math.min(maxPointsAllowed, maxPtsCfg);
+  }
+  maxPointsAllowed = Math.max(0, maxPointsAllowed);
+  const maxDiscountToman = loyaltyPointsToToman(maxPointsAllowed, config);
+
+  if (reqPts <= 0) {
+    return {
+      ok: true,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed,
+      maxDiscountToman,
+    };
+  }
+  if (balance < minPoints || reqPts < minPoints) {
+    return {
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed,
+      maxDiscountToman,
+      message: `حداقل امتیاز قابل استفاده ${minPoints.toLocaleString('fa-IR')} امتیاز است.`,
+    };
+  }
+  if (reqPts > balance) {
+    return {
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed,
+      maxDiscountToman,
+      message: 'موجودی امتیاز شما کافی نیست.',
+    };
+  }
+  if (reqPts > maxPointsAllowed) {
+    return {
+      ok: false,
+      points: 0,
+      discountToman: 0,
+      minPoints,
+      maxPointsAllowed,
+      maxDiscountToman,
+      message: `حداکثر امتیاز قابل مصرف در این سفارش ${maxPointsAllowed.toLocaleString('fa-IR')} امتیاز است.`,
+    };
+  }
+
+  const discountToman = Math.min(maxDiscount, loyaltyPointsToToman(reqPts, config));
+  return {
+    ok: discountToman > 0,
+    points: discountToman > 0 ? reqPts : 0,
+    discountToman,
+    minPoints,
+    maxPointsAllowed,
+    maxDiscountToman,
+    message: discountToman > 0 ? undefined : 'تعداد امتیاز برای ایجاد تخفیف کافی نیست.',
+  };
+}
+
+export function getLoyaltyTxTypeMeta(type: LoyaltyTxType): {
+  label: string;
+  badgeClass: string;
+  signClass: string;
+} {
+  switch (type) {
+    case 'earn':
+      return {
+        label: 'امتیاز خرید',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        signClass: 'text-emerald-700',
+      };
+    case 'redeem':
+      return {
+        label: 'مصرف در سفارش',
+        badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+        signClass: 'text-sky-700',
+      };
+    case 'restore':
+      return {
+        label: 'بازگشت امتیاز',
+        badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
+        signClass: 'text-teal-700',
+      };
+    case 'revoke':
+      return {
+        label: 'ابطال / مرجوعی',
+        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+        signClass: 'text-rose-700',
+      };
+    case 'expire':
+      return {
+        label: 'انقضای اعتبار',
+        badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        signClass: 'text-amber-700',
+      };
+    default:
+      return {
+        label: 'تعدیل دستی',
+        badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+        signClass: 'text-slate-700',
+      };
+  }
+}
+
