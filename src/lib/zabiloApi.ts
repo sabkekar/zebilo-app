@@ -4276,6 +4276,9 @@ export async function getLoyaltyPhase3Hub(): Promise<{
     advReferralEnabled: boolean;
     personalizedEnabled: boolean;
     vipEnabled: boolean;
+    achievementsEnabled: boolean;
+    badgesEnabled: boolean;
+    calendarEnabled: boolean;
   };
   pointsBalance: number;
   wheels: Array<import('./loyaltyPhase3Logic').WheelViewModel>;
@@ -4315,6 +4318,9 @@ export async function getLoyaltyPhase3Hub(): Promise<{
         advReferralEnabled: false,
         personalizedEnabled: false,
         vipEnabled: false,
+        achievementsEnabled: false,
+        badgesEnabled: false,
+        calendarEnabled: false,
       },
       pointsBalance: 0,
       wheels: [],
@@ -4469,6 +4475,77 @@ export async function claimLoyaltyChallenge(challengeId: number): Promise<{ ok: 
     });
     const data = await res.json().catch(() => ({}));
     return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function getLoyaltyAchievements(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  items: Array<import('./loyaltyPhase3Logic').AchievementItem>;
+}> {
+  return fetchLoyaltyGet(
+    '/api/store/loyalty/phase3/achievements',
+    '/wp-json/zabilo/v1/loyalty/phase3/achievements',
+    { ok: false, enabled: false, items: [] }
+  );
+}
+
+export async function getLoyaltyBadges(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  items: Array<import('./loyaltyPhase3Logic').HonoraryBadgeItem>;
+}> {
+  return fetchLoyaltyGet(
+    '/api/store/loyalty/phase3/badges',
+    '/wp-json/zabilo/v1/loyalty/phase3/badges',
+    { ok: false, enabled: false, items: [] }
+  );
+}
+
+export async function getLoyaltyCalendar(): Promise<{
+  ok: boolean;
+  enabled: boolean;
+  events: Array<import('./loyaltyPhase3Logic').CalendarEventItem>;
+}> {
+  return fetchLoyaltyGet(
+    '/api/store/loyalty/phase3/calendar',
+    '/wp-json/zabilo/v1/loyalty/phase3/calendar',
+    { ok: false, enabled: false, events: [] }
+  );
+}
+
+export async function getLoyaltyUnifiedHistory(
+  category = 'all',
+  limit = 50
+): Promise<{
+  ok: boolean;
+  category: string;
+  items: Array<import('./loyaltyPhase3Logic').UnifiedHistoryItem>;
+}> {
+  const safeCat = encodeURIComponent(category || 'all');
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  return fetchLoyaltyGet(
+    `/api/store/loyalty/phase3/history?category=${safeCat}&limit=${safeLimit}`,
+    `/wp-json/zabilo/v1/loyalty/phase3/history?category=${safeCat}&limit=${safeLimit}`,
+    { ok: false, category: category || 'all', items: [] }
+  );
+}
+
+export async function getLoyaltyRulesCenter(): Promise<{
+  ok: boolean;
+  rules: Array<import('./loyaltyPhase3Logic').LoyaltyRuleItem>;
+}> {
+  const fallback = { ok: false, rules: [] as Array<import('./loyaltyPhase3Logic').LoyaltyRuleItem> };
+  try {
+    const url = (await hasBackendServer())
+      ? '/api/store/loyalty/phase3/rules'
+      : `${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/phase3/rules`;
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok) return fallback;
+    const data = await res.json().catch(() => null);
+    return data && Array.isArray(data.rules) ? { ok: true, rules: data.rules } : fallback;
   } catch {
     return fallback;
   }

@@ -3390,6 +3390,9 @@ async function startServer() {
       advReferralEnabled: false,
       personalizedEnabled: false,
       vipEnabled: false,
+      achievementsEnabled: false,
+      badgesEnabled: false,
+      calendarEnabled: false,
     },
     pointsBalance: 0,
     wheels: [],
@@ -3515,6 +3518,67 @@ async function startServer() {
       res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: false })));
     } catch {
       res.status(503).json({ ok: false, message: 'خطا در دریافت پاداش چالش گروهی.' });
+    }
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/phase3/achievements', '/wp-json/zabilo/v1/loyalty/phase3/achievements', {
+    ok: true,
+    enabled: false,
+    items: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/phase3/badges', '/wp-json/zabilo/v1/loyalty/phase3/badges', {
+    ok: true,
+    enabled: false,
+    items: [],
+  });
+
+  proxyLoyaltyGet('/api/store/loyalty/phase3/calendar', '/wp-json/zabilo/v1/loyalty/phase3/calendar', {
+    ok: true,
+    enabled: false,
+    events: [],
+  });
+
+  app.get('/api/store/loyalty/phase3/history', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session || !session.wpToken) {
+      res.status(session ? 200 : 401).json({ ok: !session ? false : true, category: 'all', items: [] });
+      return;
+    }
+    const cat = String(req.query.category || 'all').replace(/[^a-z_]/gi, '').slice(0, 32) || 'all';
+    const limit = Math.max(1, Math.min(100, Math.floor(Number(req.query.limit) || 50)));
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(
+        `${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/history?category=${encodeURIComponent(cat)}&limit=${limit}`,
+        { headers: buildWpAuthHeaders(session.wpToken), signal: AbortSignal.timeout(7000) }
+      );
+      if (remote.ok) {
+        res.json(await remote.json());
+        return;
+      }
+      res.status(remote.status).json({ ok: false, category: cat, items: [] });
+    } catch {
+      res.json({ ok: false, category: cat, items: [] });
+    }
+  });
+
+  app.get('/api/store/loyalty/phase3/rules', async (req, res) => {
+    const session = readVerifiedSession(req);
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const headers = session?.wpToken ? buildWpAuthHeaders(session.wpToken) : {};
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/rules`, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      });
+      if (remote.ok) {
+        res.json(await remote.json());
+        return;
+      }
+      res.json({ ok: false, rules: [] });
+    } catch {
+      res.json({ ok: false, rules: [] });
     }
   });
 

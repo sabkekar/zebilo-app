@@ -28,6 +28,10 @@ function zabilo_loyalty_p3_tables() {
     'referral_events'     => $wpdb->prefix . 'zabilo_loyalty_referral_events',
     'personalized_grants' => $wpdb->prefix . 'zabilo_loyalty_personalized_grants',
     'vip_benefits'        => $wpdb->prefix . 'zabilo_loyalty_vip_benefits',
+    'achievements'        => $wpdb->prefix . 'zabilo_loyalty_achievements',
+    'user_achievements'   => $wpdb->prefix . 'zabilo_loyalty_user_achievements',
+    'badges'              => $wpdb->prefix . 'zabilo_loyalty_badges',
+    'user_badges'         => $wpdb->prefix . 'zabilo_loyalty_user_badges',
   );
 }
 
@@ -42,6 +46,9 @@ function zabilo_loyalty_p3_default_settings() {
     'adv_referral_enabled'       => false,
     'personalized_enabled'       => false,
     'vip_enabled'                => false,
+    'achievements_enabled'       => false,
+    'badges_enabled'             => false,
+    'calendar_enabled'           => false,
     // Birthday defaults
     'birthday_bonus_points'      => 100,
     'birthday_reward_type'       => 'points', // points|coupon_percent|coupon_fixed|free_shipping|free_spin|tier_special
@@ -90,6 +97,9 @@ function zabilo_loyalty_p3_sanitize_settings($raw) {
     'adv_referral_enabled'       => !empty($s['adv_referral_enabled']),
     'personalized_enabled'       => !empty($s['personalized_enabled']),
     'vip_enabled'                => !empty($s['vip_enabled']),
+    'achievements_enabled'       => !empty($s['achievements_enabled']),
+    'badges_enabled'             => !empty($s['badges_enabled']),
+    'calendar_enabled'           => !empty($s['calendar_enabled']),
     'birthday_bonus_points'      => max(0, min(100000, (int) ($s['birthday_bonus_points'] ?? $d['birthday_bonus_points']))),
     'birthday_reward_type'       => in_array(($s['birthday_reward_type'] ?? ''), array('points', 'coupon_percent', 'coupon_fixed', 'free_shipping', 'free_spin', 'tier_special'), true) ? (string) $s['birthday_reward_type'] : 'points',
     'birthday_coupon_value'      => max(0, min(5000000, (int) ($s['birthday_coupon_value'] ?? $d['birthday_coupon_value']))),
@@ -128,6 +138,9 @@ function zabilo_build_loyalty_p3_public_config($settings = null) {
     'advReferralEnabled'   => !empty($s['adv_referral_enabled']),
     'personalizedEnabled'  => !empty($s['personalized_enabled']),
     'vipEnabled'           => !empty($s['vip_enabled']),
+    'achievementsEnabled'  => !empty($s['achievements_enabled']),
+    'badgesEnabled'        => !empty($s['badges_enabled']),
+    'calendarEnabled'      => !empty($s['calendar_enabled']),
   );
 }
 
@@ -481,6 +494,69 @@ function zabilo_ensure_loyalty_phase3_tables($force = false) {
       free_monthly_wheel_spins TINYINT(3) UNSIGNED NOT NULL DEFAULT 0,
       updated_at DATETIME NOT NULL,
       PRIMARY KEY  (tier_slug)
+    ) {$charset};",
+
+    "CREATE TABLE {$t['achievements']} (
+      id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+      slug VARCHAR(64) NOT NULL,
+      title VARCHAR(140) NOT NULL,
+      description TEXT NULL,
+      icon_key VARCHAR(32) NOT NULL DEFAULT 'trophy',
+      image_url VARCHAR(255) NOT NULL DEFAULT '',
+      condition_type VARCHAR(40) NOT NULL DEFAULT 'orders_count',
+      target_value BIGINT(20) UNSIGNED NOT NULL DEFAULT 1,
+      reward_type VARCHAR(32) NOT NULL DEFAULT 'points',
+      reward_value BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+      is_active TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      is_test TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      PRIMARY KEY  (id),
+      UNIQUE KEY idx_loy3_ach_slug (slug),
+      KEY idx_loy3_ach_active (is_active)
+    ) {$charset};",
+
+    "CREATE TABLE {$t['user_achievements']} (
+      id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+      achievement_id BIGINT(20) UNSIGNED NOT NULL,
+      user_id BIGINT(20) UNSIGNED NOT NULL,
+      points_awarded INT(10) UNSIGNED NOT NULL DEFAULT 0,
+      coupon_code VARCHAR(64) NULL,
+      is_test TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      unlocked_at DATETIME NOT NULL,
+      PRIMARY KEY  (id),
+      UNIQUE KEY idx_loy3_uach_unique (achievement_id, user_id),
+      KEY idx_loy3_uach_user (user_id, unlocked_at)
+    ) {$charset};",
+
+    "CREATE TABLE {$t['badges']} (
+      id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+      slug VARCHAR(64) NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      description TEXT NULL,
+      icon_key VARCHAR(32) NOT NULL DEFAULT 'award',
+      color_hex VARCHAR(16) NOT NULL DEFAULT '#0F7B33',
+      condition_type VARCHAR(40) NOT NULL DEFAULT 'orders_count',
+      target_value BIGINT(20) UNSIGNED NOT NULL DEFAULT 1,
+      is_active TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      is_test TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL,
+      PRIMARY KEY  (id),
+      UNIQUE KEY idx_loy3_badge_slug (slug),
+      KEY idx_loy3_badge_active (is_active)
+    ) {$charset};",
+
+    "CREATE TABLE {$t['user_badges']} (
+      id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+      badge_id BIGINT(20) UNSIGNED NOT NULL,
+      user_id BIGINT(20) UNSIGNED NOT NULL,
+      source VARCHAR(24) NOT NULL DEFAULT 'auto',
+      is_test TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+      earned_at DATETIME NOT NULL,
+      PRIMARY KEY  (id),
+      UNIQUE KEY idx_loy3_ubadge_unique (badge_id, user_id),
+      KEY idx_loy3_ubadge_user (user_id, earned_at)
     ) {$charset};",
   );
 

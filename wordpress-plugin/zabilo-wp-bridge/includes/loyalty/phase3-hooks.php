@@ -46,6 +46,12 @@ add_action('woocommerce_order_status_completed', function ($order_id) {
   if (!empty($settings['personalized_enabled'])) {
     zabilo_loyalty_check_auto_milestones($uid, $orders_count, $total);
   }
+  if (!empty($settings['achievements_enabled']) && function_exists('zabilo_loyalty_evaluate_achievements')) {
+    zabilo_loyalty_evaluate_achievements($uid, 0);
+  }
+  if (!empty($settings['badges_enabled']) && function_exists('zabilo_loyalty_evaluate_badges')) {
+    zabilo_loyalty_evaluate_badges($uid, 0);
+  }
 }, 40);
 
 add_action('woocommerce_order_status_refunded', function ($order_id) {
@@ -136,6 +142,34 @@ function zabilo_loyalty_p3_generate_sandbox() {
     'is_test'      => 1,
   ));
 
+  if (function_exists('zabilo_loyalty_save_achievement')) {
+    zabilo_loyalty_save_achievement(array(
+      'slug'           => 'sandbox_first_order',
+      'title'          => 'اولین خرید آزمایشی',
+      'description'    => 'تکمیل حداقل یک سفارش موفق',
+      'icon_key'       => 'trophy',
+      'condition_type' => 'orders_count',
+      'target_value'   => 1,
+      'reward_type'    => 'points',
+      'reward_value'   => 50,
+      'is_active'      => 1,
+      'is_test'        => 1,
+    ));
+  }
+  if (function_exists('zabilo_loyalty_save_badge')) {
+    zabilo_loyalty_save_badge(array(
+      'slug'           => 'sandbox_loyal_member',
+      'title'          => 'عضو همراه آزمایشی',
+      'description'    => 'نشان افتخار ماندگار برای اعضای فعال',
+      'icon_key'       => 'award',
+      'color_hex'      => '#0F7B33',
+      'condition_type' => 'orders_count',
+      'target_value'   => 1,
+      'is_active'      => 1,
+      'is_test'        => 1,
+    ));
+  }
+
   return array('ok' => true, 'wheelId' => is_numeric($wid) ? (int) $wid : 0, 'createdAt' => $now);
 }
 
@@ -144,7 +178,7 @@ function zabilo_loyalty_p3_purge_sandbox() {
   zabilo_ensure_loyalty_phase3_tables();
   $t = zabilo_loyalty_p3_tables();
   $removed = 0;
-  foreach (array('wheel_spins', 'wheel_tickets', 'wheel_prizes', 'wheels', 'birthday_grants', 'occasion_grants', 'occasions', 'chain_progress', 'chain_missions', 'challenge_members', 'challenges', 'referral_events', 'personalized_grants') as $k) {
+  foreach (array('wheel_spins', 'wheel_tickets', 'wheel_prizes', 'wheels', 'birthday_grants', 'occasion_grants', 'occasions', 'chain_progress', 'chain_missions', 'challenge_members', 'challenges', 'referral_events', 'personalized_grants', 'user_achievements', 'achievements', 'user_badges', 'badges') as $k) {
     $res = $wpdb->query("DELETE FROM {$t[$k]} WHERE is_test = 1");
     if ($res !== false) $removed += (int) $res;
   }

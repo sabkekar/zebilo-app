@@ -9,6 +9,12 @@ if (!defined('ABSPATH')) {
   exit;
 }
 
+function zabilo_is_jalali_leap_year($jy) {
+  $y = (int) $jy;
+  $rem = (($y % 33) + 33) % 33;
+  return in_array($rem, array(1, 5, 9, 13, 17, 22, 26, 30), true);
+}
+
 function zabilo_loyalty_save_user_birthday($user_id, $year, $month, $day, $calendar_type = 'gregorian') {
   global $wpdb;
   $uid = absint($user_id);
@@ -20,8 +26,11 @@ function zabilo_loyalty_save_user_birthday($user_id, $year, $month, $day, $calen
     return new WP_Error('invalid_user', 'کاربر نامعتبر است.', array('status' => 400));
   }
   if ($cal === 'jalali') {
-    if ($y < 1300 || $y > 1404 || $m < 1 || $m > 12 || $d < 1 || $d > ($m <= 6 ? 31 : 30)) {
-      return new WP_Error('invalid_dob', 'تاریخ تولد شمسی نامعتبر است.', array('status' => 400));
+    $cur_j = zabilo_gregorian_to_jalali((int) gmdate('Y'), (int) gmdate('n'), (int) gmdate('j'));
+    $cur_jy = (int) ($cur_j['year'] ?? 1405);
+    $max_day = $m <= 6 ? 31 : ($m <= 11 ? 30 : (zabilo_is_jalali_leap_year($y) ? 30 : 29));
+    if ($y < 1300 || $y > ($cur_jy - 5) || $m < 1 || $m > 12 || $d < 1 || $d > $max_day) {
+      return new WP_Error('invalid_dob', 'تاریخ تولد شمسی نامعتبر است (اسفند کبیسه بررسی می‌شود).', array('status' => 400));
     }
   } else {
     if ($y < 1920 || $y > (int) gmdate('Y') - 5 || !checkdate($m, $d, $y)) {
@@ -144,13 +153,35 @@ function zabilo_loyalty_run_birthday_cron() {
   $m = (int) gmdate('n');
   $d = (int) gmdate('j');
   $y = (int) gmdate('Y');
-  $uids = $wpdb->get_col($wpdb->prepare(
+  $j_today = zabilo_gregorian_to_jalali($y, $m, $d);
+  $jy = (int) ($j_today['year'] ?? 1405);
+  $jm = (int) ($j_today['month'] ?? 1);
+  $jd = (int) ($j_today['day'] ?? 1);
+
+  $greg_uids = $wpdb->get_col($wpdb->prepare(
     "SELECT user_id FROM {$t['birthdays']} WHERE calendar_type = 'gregorian' AND birth_month = %d AND birth_day = %d LIMIT 200",
     $m, $d
   ));
+  if ($jm === 12 && $jd === 29 && !zabilo_is_jalali_leap_year($jy)) {
+    $jal_uids = $wpdb->get_col(
+      "SELECT user_id FROM {$t['birthdays']} WHERE calendar_type = 'jalali' AND birth_month = 12 AND birth_day IN (29, 30) LIMIT 200"
+    );
+  } else {
+    $jal_uids = $wpdb->get_col($wpdb->prepare(
+      "SELECT user_id FROM {$t['birthdays']} WHERE calendar_type = 'jalali' AND birth_month = %d AND birth_day = %d LIMIT 200",
+      $jm, $jd
+    ));
+  }
+
+  $merged = array();
+  foreach (array_merge((array) $greg_uids, (array) $jal_uids) as $uid_raw) {
+    $id_clean = absint($uid_raw);
+    if ($id_clean > 0) $merged[$id_clean] = $id_clean;
+  }
+
   $granted = 0;
-  foreach ((array) $uids as $uid_raw) {
-    $res = zabilo_loyalty_grant_birthday_reward(absint($uid_raw), $y, 0);
+  foreach ($merged as $uid_clean) {
+    $res = zabilo_loyalty_grant_birthday_reward($uid_clean, $y, 0);
     if (is_array($res) && !empty($res['ok']) && empty($res['duplicate'])) {
       $granted++;
     }

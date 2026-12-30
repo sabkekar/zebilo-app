@@ -97,6 +97,89 @@ add_action('rest_api_init', function () {
     },
   ));
 
+  register_rest_route('zabilo/v1', '/loyalty/phase3/achievements', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $uid = zabilo_loyalty_resolve_rest_user_id($req);
+      $settings = zabilo_get_loyalty_p3_settings();
+      if (empty($settings['achievements_enabled'])) {
+        return rest_ensure_response(array('ok' => true, 'enabled' => false, 'items' => array()));
+      }
+      if (function_exists('zabilo_loyalty_evaluate_achievements')) {
+        zabilo_loyalty_evaluate_achievements($uid, 0);
+      }
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'enabled' => true,
+        'items'   => function_exists('zabilo_loyalty_get_user_achievements') ? zabilo_loyalty_get_user_achievements($uid) : array(),
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/loyalty/phase3/badges', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $uid = zabilo_loyalty_resolve_rest_user_id($req);
+      $settings = zabilo_get_loyalty_p3_settings();
+      if (empty($settings['badges_enabled'])) {
+        return rest_ensure_response(array('ok' => true, 'enabled' => false, 'items' => array()));
+      }
+      if (function_exists('zabilo_loyalty_evaluate_badges')) {
+        zabilo_loyalty_evaluate_badges($uid, 0);
+      }
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'enabled' => true,
+        'items'   => function_exists('zabilo_loyalty_get_user_badges') ? zabilo_loyalty_get_user_badges($uid) : array(),
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/loyalty/phase3/calendar', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $uid = zabilo_loyalty_resolve_rest_user_id($req);
+      $settings = zabilo_get_loyalty_p3_settings();
+      if (empty($settings['calendar_enabled'])) {
+        return rest_ensure_response(array('ok' => true, 'enabled' => false, 'events' => array()));
+      }
+      return rest_ensure_response(array(
+        'ok'      => true,
+        'enabled' => true,
+        'events'  => function_exists('zabilo_loyalty_get_calendar_events') ? zabilo_loyalty_get_calendar_events($uid) : array(),
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/loyalty/phase3/history', array(
+    'methods'             => 'GET',
+    'permission_callback' => 'zabilo_rest_require_customer_token',
+    'callback'            => function (WP_REST_Request $req) {
+      $uid = zabilo_loyalty_resolve_rest_user_id($req);
+      $cat = sanitize_key((string) ($req->get_param('category') ?? 'all'));
+      $limit = max(1, min(100, (int) ($req->get_param('limit') ?? 50)));
+      return rest_ensure_response(array(
+        'ok'       => true,
+        'category' => $cat ?: 'all',
+        'items'    => function_exists('zabilo_loyalty_get_unified_history') ? zabilo_loyalty_get_unified_history($uid, $cat ?: 'all', $limit) : array(),
+      ));
+    },
+  ));
+
+  register_rest_route('zabilo/v1', '/loyalty/phase3/rules', array(
+    'methods'             => 'GET',
+    'permission_callback' => '__return_true',
+    'callback'            => function () {
+      return rest_ensure_response(array(
+        'ok'    => true,
+        'rules' => function_exists('zabilo_loyalty_get_rules_center') ? zabilo_loyalty_get_rules_center() : array(),
+      ));
+    },
+  ));
+
   register_rest_route('zabilo/v1', '/loyalty/phase3/admin/reports', array(
     'methods'             => 'GET',
     'permission_callback' => function () {
@@ -136,17 +219,21 @@ function zabilo_loyalty_p3_get_reports($date_from = '', $date_to = '', $reward_t
   $ref_sql = "SELECT COUNT(*) FROM {$t['referral_events']} WHERE status = 'rewarded' AND {$w_sql}";
   $ch_part = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['challenge_members']}");
   $chain_done = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['chain_progress']} WHERE is_completed = 1");
+  $ach_unlocked = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['user_achievements']}");
+  $badges_earned = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$t['user_badges']}");
 
   return array(
-    'ok'                  => true,
-    'totalSpins'          => (int) ($spin_row['spins'] ?? 0),
-    'pointsSpentOnWheel'  => (int) ($spin_row['spent'] ?? 0),
-    'discountIssuedToman' => (int) ($spin_row['disc'] ?? 0),
-    'birthdayGrants'      => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($bday_sql, $params)) : $wpdb->get_var($bday_sql)),
-    'occasionGrants'      => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($occ_sql, $params)) : $wpdb->get_var($occ_sql)),
-    'personalizedGrants'  => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($pers_sql, $params)) : $wpdb->get_var($pers_sql)),
-    'successfulReferrals' => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($ref_sql, $params)) : $wpdb->get_var($ref_sql)),
-    'challengeJoins'      => $ch_part,
-    'chainMissionsDone'   => $chain_done,
+    'ok'                   => true,
+    'totalSpins'           => (int) ($spin_row['spins'] ?? 0),
+    'pointsSpentOnWheel'   => (int) ($spin_row['spent'] ?? 0),
+    'discountIssuedToman'  => (int) ($spin_row['disc'] ?? 0),
+    'birthdayGrants'       => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($bday_sql, $params)) : $wpdb->get_var($bday_sql)),
+    'occasionGrants'       => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($occ_sql, $params)) : $wpdb->get_var($occ_sql)),
+    'personalizedGrants'   => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($pers_sql, $params)) : $wpdb->get_var($pers_sql)),
+    'successfulReferrals'  => (int) (!empty($params) ? $wpdb->get_var($wpdb->prepare($ref_sql, $params)) : $wpdb->get_var($ref_sql)),
+    'challengeJoins'       => $ch_part,
+    'chainMissionsDone'    => $chain_done,
+    'achievementsUnlocked' => $ach_unlocked,
+    'badgesEarned'         => $badges_earned,
   );
 }

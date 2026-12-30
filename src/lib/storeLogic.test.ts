@@ -5175,5 +5175,107 @@ test('CRM in-app notifications merge into NotificationsDrawer bell inbox with re
   assert.ok(notifsPhp.includes('n.user_id IS NULL OR n.user_id = 0'));
 });
 
+test('Loyalty Phase 3 extended modules (achievements, badges, calendar, history, rules, Jalali leap-year birthdays)', async () => {
+  const {
+    isJalaliLeapYear,
+    validateBirthDate,
+    filterUnifiedHistory,
+    sortCalendarEvents,
+  } = await import('./loyaltyPhase3Logic');
+
+  assert.equal(isJalaliLeapYear(1403), true);
+  assert.equal(isJalaliLeapYear(1399), true);
+  assert.equal(isJalaliLeapYear(1395), true);
+  assert.equal(isJalaliLeapYear(1408), true);
+  assert.equal(isJalaliLeapYear(1404), false);
+  assert.equal(isJalaliLeapYear(1402), false);
+
+  assert.equal(validateBirthDate(1403, 12, 30, 'jalali').valid, true);
+  assert.equal(validateBirthDate(1404, 12, 30, 'jalali').valid, false);
+  assert.equal(validateBirthDate(1404, 12, 29, 'jalali').valid, true);
+
+  const hist = filterUnifiedHistory(
+    [
+      { id: '1', category: 'earn', title: 'A', detail: '+10', status: 'ok', createdAt: '2026-01-01T10:00:00Z' },
+      { id: '2', category: 'wheel', title: 'B', detail: 'spin', status: 'ok', createdAt: '2026-01-03T10:00:00Z' },
+      { id: '3', category: 'earn', title: 'C', detail: '+20', status: 'ok', createdAt: '2026-01-02T10:00:00Z' },
+    ],
+    'earn'
+  );
+  assert.deepEqual(hist.map((i) => i.id), ['3', '1']);
+
+  const sortedEvents = sortCalendarEvents([
+    { id: 'open', kind: 'wheel', kindLabel: 'w', title: 'Open', description: '', startsAt: null, endsAt: null, status: 'active' },
+    { id: 'soon', kind: 'expiry', kindLabel: 'e', title: 'Soon', description: '', startsAt: null, endsAt: '2026-02-01T00:00:00Z', status: 'expiring' },
+    { id: 'later', kind: 'occasion', kindLabel: 'o', title: 'Later', description: '', startsAt: null, endsAt: '2026-03-20T00:00:00Z', status: 'upcoming' },
+  ]);
+  assert.deepEqual(sortedEvents.map((e) => e.id), ['soon', 'later', 'open']);
+
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const loyaltyDir = path.join(pluginRoot, 'includes/loyalty');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  const loaderPhp = fs.readFileSync(path.join(pluginRoot, 'includes/loyalty.php'), 'utf-8');
+  const schemaPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-schema.php'), 'utf-8');
+  const bdayPhp = fs.readFileSync(path.join(loyaltyDir, 'birthday-rewards.php'), 'utf-8');
+  const hooksPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-hooks.php'), 'utf-8');
+  const apiPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-api.php'), 'utf-8');
+  const adminPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-admin.php'), 'utf-8');
+  const calPhp = fs.readFileSync(path.join(loyaltyDir, 'calendar.php'), 'utf-8');
+  const rulesHistPhp = fs.readFileSync(path.join(loyaltyDir, 'rules-history.php'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  const uiSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LoyaltyPhase3Tab.tsx'),
+    'utf-8'
+  );
+
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+  assert.ok(mainPhp.includes("define('ZABILO_LOYALTY_PHASE3_DB_VERSION', '2');"));
+
+  for (const mod of ['achievements.php', 'badges.php', 'calendar.php', 'rules-history.php']) {
+    assert.ok(fs.existsSync(path.join(loyaltyDir, mod)), `Missing module ${mod}`);
+    assert.ok(loaderPhp.includes(mod), `Loader missing ${mod}`);
+  }
+
+  for (const tbl of ['zabilo_loyalty_achievements', 'zabilo_loyalty_user_achievements', 'zabilo_loyalty_badges', 'zabilo_loyalty_user_badges']) {
+    assert.ok(schemaPhp.includes(tbl), `Schema missing table ${tbl}`);
+  }
+  assert.ok(schemaPhp.includes("'achievements_enabled'       => false"));
+  assert.ok(schemaPhp.includes("'badges_enabled'             => false"));
+  assert.ok(schemaPhp.includes("'calendar_enabled'           => false"));
+
+  assert.ok(bdayPhp.includes('function zabilo_is_jalali_leap_year'));
+  assert.ok(!bdayPhp.includes('function zabilo_gregorian_to_jalali'));
+  assert.ok(bdayPhp.includes('zabilo_gregorian_to_jalali('));
+  assert.ok(bdayPhp.includes("['year']"));
+  assert.ok(bdayPhp.includes("calendar_type = 'jalali'"));
+
+  assert.ok(hooksPhp.includes('zabilo_loyalty_evaluate_achievements'));
+  assert.ok(hooksPhp.includes('zabilo_loyalty_evaluate_badges'));
+  assert.ok(hooksPhp.includes("'user_achievements'"));
+  assert.ok(hooksPhp.includes("'user_badges'"));
+
+  assert.ok(calPhp.includes('zabilo_loyalty_get_active_campaigns_for_user'));
+  assert.ok(rulesHistPhp.includes("zabilo_loyalty_get_transactions($uid, 40, 0, '')"));
+
+  for (const route of ['achievements', 'badges', 'calendar', 'history', 'rules']) {
+    assert.ok(apiPhp.includes(`/loyalty/phase3/${route}`), `WP REST missing ${route}`);
+    assert.ok(serverSrc.includes(`/api/store/loyalty/phase3/${route}`), `Express proxy missing ${route}`);
+  }
+  assert.ok(apiPhp.includes("'achievementsUnlocked'"));
+  assert.ok(apiPhp.includes("'badgesEarned'"));
+
+  for (const tabKey of ['achievements', 'badges', 'calendar', 'rules']) {
+    assert.ok(adminPhp.includes(`'${tabKey}'`), `Admin missing tab ${tabKey}`);
+  }
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loy3_ach_nonce')"));
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loy3_badge_nonce')"));
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loy3_badge_grant_nonce')"));
+  assert.ok(adminPhp.includes("check_admin_referer('zabilo_loy3_rules_nonce')"));
+
+  for (const testId of ['loyalty-achievements', 'loyalty-badges', 'loyalty-calendar', 'loyalty-unified-history', 'loyalty-rules-center']) {
+    assert.ok(uiSrc.includes(testId), `UI missing ${testId}`);
+  }
+});
+
 
 

@@ -99,6 +99,60 @@ export interface VipBenefitRow {
   free_monthly_wheel_spins: number;
 }
 
+export interface AchievementItem {
+  id: number;
+  title: string;
+  description: string;
+  iconKey: string;
+  imageUrl?: string;
+  conditionType: string;
+  targetValue: number;
+  currentValue: number;
+  progressPercent: number;
+  rewardType: string;
+  rewardValue: number;
+  unlocked: boolean;
+  unlockedAt: string | null;
+  couponCode: string | null;
+}
+
+export interface HonoraryBadgeItem {
+  id: number;
+  title: string;
+  description: string;
+  iconKey: string;
+  colorHex: string;
+  earned: boolean;
+  earnedAt: string | null;
+  permanent: boolean;
+}
+
+export interface CalendarEventItem {
+  id: string;
+  kind: 'wheel' | 'occasion' | 'challenge' | 'mission' | 'campaign' | 'expiry' | string;
+  kindLabel: string;
+  title: string;
+  description: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  status: 'upcoming' | 'active' | 'expiring' | string;
+}
+
+export interface UnifiedHistoryItem {
+  id: string;
+  category: 'earn' | 'spend' | 'reward' | 'wheel' | 'birthday' | 'occasion' | 'achievement' | 'referral' | 'challenge' | string;
+  title: string;
+  detail: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface LoyaltyRuleItem {
+  key: string;
+  title: string;
+  body: string;
+}
+
 /**
  * Compute target CSS rotation degrees so the server-confirmed prize index stops directly under the top pointer.
  */
@@ -139,6 +193,12 @@ export function computeWeightedChances(
   }));
 }
 
+export function isJalaliLeapYear(jy: number): boolean {
+  const y = Math.floor(jy);
+  const rem = ((y % 33) + 33) % 33;
+  return [1, 5, 9, 13, 17, 22, 26, 30].includes(rem);
+}
+
 export function validateBirthDate(
   year: number,
   month: number,
@@ -149,9 +209,9 @@ export function validateBirthDate(
   const m = Math.floor(month);
   const d = Math.floor(day);
   if (calendarType === 'jalali') {
-    const maxDay = m <= 6 ? 31 : 30;
-    if (y < 1300 || y > 1404 || m < 1 || m > 12 || d < 1 || d > maxDay) {
-      return { valid: false, message: 'تاریخ تولد شمسی نامعتبر است.' };
+    const maxDay = m <= 6 ? 31 : m <= 11 ? 30 : isJalaliLeapYear(y) ? 30 : 29;
+    if (y < 1300 || y > 1405 || m < 1 || m > 12 || d < 1 || d > maxDay) {
+      return { valid: false, message: 'تاریخ تولد شمسی نامعتبر است (اسفند کبیسه بررسی می‌شود).' };
     }
     return { valid: true };
   }
@@ -264,4 +324,27 @@ export function checkReferralFraud(params: {
     return { ok: false, code: 'referral_cap_reached' };
   }
   return { ok: true };
+}
+
+export function filterUnifiedHistory(
+  items: UnifiedHistoryItem[],
+  category: string
+): UnifiedHistoryItem[] {
+  const cleanCat = (category || 'all').trim();
+  const filtered =
+    cleanCat === 'all' ? items : items.filter((item) => item.category === cleanCat);
+  return [...filtered].sort((a, b) => {
+    const ta = Date.parse(a.createdAt) || 0;
+    const tb = Date.parse(b.createdAt) || 0;
+    return tb - ta;
+  });
+}
+
+export function sortCalendarEvents(events: CalendarEventItem[]): CalendarEventItem[] {
+  const farFuture = Date.parse('2099-01-01T00:00:00Z');
+  return [...events].sort((a, b) => {
+    const ta = Date.parse(a.endsAt || a.startsAt || '') || farFuture;
+    const tb = Date.parse(b.endsAt || b.startsAt || '') || farFuture;
+    return ta - tb;
+  });
 }

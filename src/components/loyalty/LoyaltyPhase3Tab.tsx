@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Award,
+  BookOpen,
   Cake,
+  CalendarDays,
   CalendarHeart,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Crown,
   Gift,
+  History,
   Link2,
   Loader2,
   Lock,
@@ -14,13 +19,21 @@ import {
   Share2,
   Sparkles,
   Target,
+  Trophy,
   Users,
 } from 'lucide-react';
 import {
+  filterUnifiedHistory,
+  sortCalendarEvents,
   validateBirthDate,
+  type AchievementItem,
+  type CalendarEventItem,
   type ChainMissionItem,
   type CommunityChallengeItem,
+  type HonoraryBadgeItem,
+  type LoyaltyRuleItem,
   type OccasionItem,
+  type UnifiedHistoryItem,
   type VipBenefitRow,
   type WheelViewModel,
 } from '../../lib/loyaltyPhase3Logic';
@@ -28,7 +41,12 @@ import { formatNumericFa, toPersianDigits } from '../../lib/storeLogic';
 import {
   claimLoyaltyChallenge,
   claimLoyaltyOccasion,
+  getLoyaltyAchievements,
+  getLoyaltyBadges,
+  getLoyaltyCalendar,
   getLoyaltyPhase3Hub,
+  getLoyaltyRulesCenter,
+  getLoyaltyUnifiedHistory,
   saveLoyaltyBirthday,
 } from '../../lib/zabiloApi';
 import { LuckyWheelCard } from './LuckyWheelCard';
@@ -57,6 +75,32 @@ const VIP_TIER_LABELS: Record<string, string> = {
   platinum: 'پلاتینیوم',
   diamond: 'الماس',
 };
+
+const HISTORY_FILTER_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: 'all', label: 'همه' },
+  { id: 'earn', label: 'کسب امتیاز' },
+  { id: 'spend', label: 'مصرف' },
+  { id: 'wheel', label: 'گردونه' },
+  { id: 'achievement', label: 'دستاورد' },
+  { id: 'birthday', label: 'تولد' },
+  { id: 'occasion', label: 'مناسبت' },
+  { id: 'referral', label: 'دعوت' },
+  { id: 'challenge', label: 'چالش' },
+];
+
+function formatDateFa(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('fa-IR', {
+      month: 'short',
+      day: 'numeric',
+    }).format(dt);
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
 
 function formatRewardShort(type: string, value: number): string {
   if (type === 'points' || type === 'bonus_points') return `${formatNumericFa(value)} امتیاز`;
@@ -87,6 +131,15 @@ export const LoyaltyPhase3Tab: React.FC<LoyaltyPhase3TabProps> = ({ onPointsBala
   const [actionBanner, setActionBanner] = useState<{ ok: boolean; text: string; code?: string | null } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Extended Phase 3 state (Achievements, Badges, Calendar, History, Rules Center)
+  const [achievements, setAchievements] = useState<AchievementItem[]>([]);
+  const [badges, setBadges] = useState<HonoraryBadgeItem[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
+  const [historyItems, setHistoryItems] = useState<UnifiedHistoryItem[]>([]);
+  const [historyFilter, setHistoryFilter] = useState<string>('all');
+  const [rulesList, setRulesList] = useState<LoyaltyRuleItem[]>([]);
+  const [openRuleKey, setOpenRuleKey] = useState<string | null>(null);
+
   const loadHub = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -102,6 +155,19 @@ export const LoyaltyPhase3Tab: React.FC<LoyaltyPhase3TabProps> = ({ onPointsBala
       if (typeof data.pointsBalance === 'number') {
         onPointsBalanceChange?.(data.pointsBalance);
       }
+
+      const [achRes, badgeRes, calRes, histRes, rulesRes] = await Promise.all([
+        data.config.achievementsEnabled ? getLoyaltyAchievements() : Promise.resolve({ ok: true, enabled: false, items: [] }),
+        data.config.badgesEnabled ? getLoyaltyBadges() : Promise.resolve({ ok: true, enabled: false, items: [] }),
+        data.config.calendarEnabled ? getLoyaltyCalendar() : Promise.resolve({ ok: true, enabled: false, events: [] }),
+        getLoyaltyUnifiedHistory('all', 40),
+        getLoyaltyRulesCenter(),
+      ]);
+      setAchievements(achRes.items || []);
+      setBadges(badgeRes.items || []);
+      setCalendarEvents(sortCalendarEvents(calRes.events || []));
+      setHistoryItems(histRes.items || []);
+      setRulesList(rulesRes.rules || []);
     } catch {
       setError('دریافت اطلاعات بخش گردونه و جوایز ناموفق بود.');
     } finally {
@@ -213,21 +279,61 @@ export const LoyaltyPhase3Tab: React.FC<LoyaltyPhase3TabProps> = ({ onPointsBala
     cfg.chainMissionsEnabled ||
     cfg.challengesEnabled ||
     cfg.advReferralEnabled ||
-    cfg.vipEnabled;
+    cfg.vipEnabled ||
+    cfg.achievementsEnabled ||
+    cfg.badgesEnabled ||
+    cfg.calendarEnabled;
+
+  const filteredHistory = filterUnifiedHistory(historyItems, historyFilter);
+
+  const renderRulesAccordion = () =>
+    rulesList.length > 0 ? (
+      <section className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2.5" data-testid="loyalty-rules-center">
+        <div className="flex items-center gap-2">
+          <BookOpen className="w-4 h-4 text-[#0F7B33]" />
+          <h3 className="text-sm font-extrabold text-slate-900">مرکز قوانین باشگاه مشتریان</h3>
+        </div>
+        <div className="space-y-1.5">
+          {rulesList.map((rule) => {
+            const isOpen = openRuleKey === rule.key;
+            return (
+              <div key={rule.key} className="rounded-2xl border border-slate-200/80 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenRuleKey(isOpen ? null : rule.key)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right bg-slate-50/60 hover:bg-slate-50 transition"
+                >
+                  <span className="text-xs font-extrabold text-slate-800">{rule.title}</span>
+                  <ChevronDown className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {isOpen && (
+                  <p className="px-3.5 py-3 text-[11px] text-slate-600 leading-relaxed bg-white border-t border-slate-100">
+                    {rule.body}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    ) : null;
 
   if (!anyEnabled) {
     return (
-      <div
-        className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-2.5"
-        data-testid="loyalty-phase3-empty"
-      >
-        <div className="w-14 h-14 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] mx-auto flex items-center justify-center">
-          <Sparkles className="w-7 h-7" />
+      <div className="space-y-4">
+        <div
+          className="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-2.5"
+          data-testid="loyalty-phase3-empty"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] mx-auto flex items-center justify-center">
+            <Sparkles className="w-7 h-7" />
+          </div>
+          <h3 className="text-sm font-extrabold text-slate-900">گردونه شانس و جوایز ویژه به‌زودی</h3>
+          <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
+            امکانات جدید باشگاه مشتریان شامل گردونه شانس، دستاوردها، نشان‌های افتخار، پاداش تولد، مأموریت‌های زنجیره‌ای و تقویم رویدادها پس از فعال‌سازی توسط مدیریت در این بخش نمایش داده می‌شوند.
+          </p>
         </div>
-        <h3 className="text-sm font-extrabold text-slate-900">گردونه شانس و جوایز ویژه به‌زودی</h3>
-        <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-          امکانات جدید باشگاه مشتریان شامل گردونه شانس، پاداش تولد، مأموریت‌های زنجیره‌ای و چالش‌های گروهی پس از فعال‌سازی توسط مدیریت در این بخش نمایش داده می‌شوند.
-        </p>
+        {renderRulesAccordion()}
       </div>
     );
   }
@@ -700,6 +806,209 @@ export const LoyaltyPhase3Tab: React.FC<LoyaltyPhase3TabProps> = ({ onPointsBala
           </div>
         </section>
       )}
+
+      {/* 8. Achievements */}
+      {cfg.achievementsEnabled && (
+        <section className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3" data-testid="loyalty-achievements">
+          <div className="flex items-center gap-2">
+            <Trophy className="w-4 h-4 text-amber-500" />
+            <h3 className="text-sm font-extrabold text-slate-900">دستاوردهای باشگاه مشتریان</h3>
+          </div>
+          {achievements.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">دستاوردی برای نمایش ثبت نشده است.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {achievements.map((ach) => (
+                <div
+                  key={ach.id}
+                  className={`rounded-2xl border p-3.5 space-y-2 ${
+                    ach.unlocked ? 'bg-emerald-50/60 border-emerald-200' : 'bg-slate-50/60 border-slate-200/80'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        {ach.unlocked ? (
+                          <CheckCircle2 className="w-4 h-4 text-[#0F7B33] shrink-0" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <h4 className="text-xs font-extrabold text-slate-900 truncate">{ach.title}</h4>
+                      </div>
+                      {ach.description && <p className="text-[11px] text-slate-600">{ach.description}</p>}
+                    </div>
+                    {ach.rewardType !== 'none' && ach.rewardValue > 0 && (
+                      <span className="shrink-0 text-[10px] font-black px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[#0F7B33]">
+                        {formatRewardShort(ach.rewardType, ach.rewardValue)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-600 tabular-nums">
+                      <span>
+                        {formatNumericFa(ach.currentValue)} از {formatNumericFa(ach.targetValue)}
+                      </span>
+                      <span>{toPersianDigits(ach.progressPercent)}٪</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white border border-slate-200/70 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${ach.unlocked ? 'bg-[#0F7B33]' : 'bg-amber-500'}`}
+                        style={{ width: `${Math.min(100, Math.max(0, ach.progressPercent))}%` }}
+                      />
+                    </div>
+                  </div>
+                  {ach.couponCode && (
+                    <div className="flex items-center justify-between gap-2 bg-white rounded-xl border border-emerald-200 px-3 py-1.5">
+                      <span className="text-[11px] font-black text-[#0F7B33]" dir="ltr">{ach.couponCode}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`ach-${ach.id}`, ach.couponCode!)}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F7B33]"
+                      >
+                        {copiedKey === `ach-${ach.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedKey === `ach-${ach.id}` ? 'کپی شد' : 'کپی'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 9. Honorary Badges (Permanent) */}
+      {cfg.badgesEnabled && (
+        <section className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3" data-testid="loyalty-badges">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-[#0F7B33]" />
+              <h3 className="text-sm font-extrabold text-slate-900">نشان‌های افتخار</h3>
+            </div>
+            <span className="text-[10px] font-bold text-slate-500">ماندگار در پروفایل</span>
+          </div>
+          {badges.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">نشان افتخاری تعریف نشده است.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              {badges.map((bg) => (
+                <div
+                  key={bg.id}
+                  className={`rounded-2xl border p-3 text-center space-y-1.5 ${
+                    bg.earned ? 'bg-[#EFF7F1]/70 border-emerald-200' : 'bg-slate-50 border-slate-200/70 opacity-75'
+                  }`}
+                >
+                  <div
+                    className={`w-10 h-10 rounded-full mx-auto flex items-center justify-center ${
+                      bg.earned ? 'text-white' : 'bg-slate-200 text-slate-500'
+                    }`}
+                    style={bg.earned ? { backgroundColor: bg.colorHex || '#0F7B33' } : undefined}
+                  >
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <p className="text-xs font-extrabold text-slate-900">{bg.title}</p>
+                  {bg.description && <p className="text-[10px] text-slate-500 leading-snug">{bg.description}</p>}
+                  <p className={`text-[10px] font-bold ${bg.earned ? 'text-[#0F7B33]' : 'text-slate-400'}`}>
+                    {bg.earned ? 'دریافت‌شده (ماندگار)' : 'هنوز کسب نشده'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 10. Events Calendar */}
+      {cfg.calendarEnabled && (
+        <section className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3" data-testid="loyalty-calendar">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-sky-600" />
+            <h3 className="text-sm font-extrabold text-slate-900">تقویم رویدادها</h3>
+          </div>
+          {calendarEvents.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">رویداد فعال یا پیش‌رویی در تقویم وجود ندارد.</p>
+          ) : (
+            <div className="space-y-2">
+              {calendarEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className={`rounded-2xl border p-3 flex items-start justify-between gap-2.5 ${
+                    ev.status === 'expiring'
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : ev.status === 'upcoming'
+                        ? 'bg-sky-50/60 border-sky-200'
+                        : 'bg-slate-50/70 border-slate-200/80'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="text-[10px] font-extrabold text-[#0F7B33]">{ev.kindLabel}</span>
+                    <h4 className="text-xs font-extrabold text-slate-900">{ev.title}</h4>
+                    {ev.description && <p className="text-[11px] text-slate-600">{ev.description}</p>}
+                  </div>
+                  <div className="shrink-0 text-left space-y-0.5">
+                    <span className="text-[10px] font-bold text-slate-600 block">
+                      {ev.status === 'expiring' ? 'در حال انقضا' : ev.status === 'upcoming' ? 'به‌زودی' : 'فعال'}
+                    </span>
+                    {(ev.endsAt || ev.startsAt) && (
+                      <span className="text-[10px] text-slate-500 block">
+                        {formatDateFa(ev.endsAt || ev.startsAt)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 11. Unified Read-Only Activity History */}
+      <section className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3" data-testid="loyalty-unified-history">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-slate-700" />
+            <h3 className="text-sm font-extrabold text-slate-900">تاریخچه یکپارچه فعالیت‌ها</h3>
+          </div>
+          <span className="text-[10px] text-slate-400 font-bold">نمای فقط‌خواندنی</span>
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {HISTORY_FILTER_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setHistoryFilter(opt.id)}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 transition ${
+                historyFilter === opt.id
+                  ? 'bg-[#0F7B33] text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        {filteredHistory.length === 0 ? (
+          <p className="text-xs text-slate-500 py-3 text-center">موردی در این دسته‌بندی ثبت نشده است.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filteredHistory.slice(0, 25).map((item) => (
+              <div key={item.id} className="py-2.5 flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                  {item.detail && <p className="text-[11px] text-[#0F7B33] font-bold">{item.detail}</p>}
+                </div>
+                <div className="shrink-0 text-left space-y-0.5">
+                  <p className="text-[10px] font-bold text-slate-600">{item.status}</p>
+                  <p className="text-[10px] text-slate-400">{formatDateFa(item.createdAt)}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 12. Rules Center */}
+      {renderRulesAccordion()}
     </div>
   );
 };

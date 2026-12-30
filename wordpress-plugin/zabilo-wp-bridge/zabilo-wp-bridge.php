@@ -29,7 +29,7 @@ define('ZABILO_LOYALTY_SETTINGS_OPTION', 'zabilo_loyalty_settings_v1');
 define('ZABILO_LOYALTY_DB_VERSION', '2');
 define('ZABILO_LOYALTY_DB_VERSION_OPTION', 'zabilo_loyalty_db_version');
 define('ZABILO_LOYALTY_PHASE3_SETTINGS_OPTION', 'zabilo_loyalty_phase3_settings_v1');
-define('ZABILO_LOYALTY_PHASE3_DB_VERSION', '1');
+define('ZABILO_LOYALTY_PHASE3_DB_VERSION', '2');
 define('ZABILO_LOYALTY_PHASE3_DB_VERSION_OPTION', 'zabilo_loyalty_phase3_db_version');
 define('ZABILO_CRM_SETTINGS_OPTION', 'zabilo_crm_settings_v1');
 define('ZABILO_CRM_DB_VERSION', '1');

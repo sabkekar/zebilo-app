@@ -26,6 +26,10 @@ require_once __DIR__ . '/loyalty/advanced-missions.php';
 require_once __DIR__ . '/loyalty/community-challenges.php';
 require_once __DIR__ . '/loyalty/advanced-referral.php';
 require_once __DIR__ . '/loyalty/personalized-rewards.php';
+require_once __DIR__ . '/loyalty/achievements.php';
+require_once __DIR__ . '/loyalty/badges.php';
+require_once __DIR__ . '/loyalty/calendar.php';
+require_once __DIR__ . '/loyalty/rules-history.php';
 require_once __DIR__ . '/loyalty/phase3-hooks.php';
 require_once __DIR__ . '/loyalty/phase3-api.php';
 
