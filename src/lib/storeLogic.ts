@@ -2607,6 +2607,8 @@ export interface PushNotificationItem {
   data: PushNotificationData;
   created_at: string;
   read?: boolean;
+  source?: 'push' | 'crm';
+  crmId?: number;
 }
 
 export type ResolvedPushDestination =

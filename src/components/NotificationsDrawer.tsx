@@ -3,10 +3,15 @@ import {
   Bell,
   BellOff,
   CheckCheck,
+  Clock,
+  Crown,
   ExternalLink,
+  Gift,
   Package,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Tag,
   Wallet,
   X,
@@ -31,6 +36,15 @@ function getTypeMeta(typeRaw?: string): {
 } {
   const t = String(typeRaw || 'general').toLowerCase();
   if (t === 'order') return { label: 'سفارش', Icon: Package };
+  if (t === 'security') return { label: 'امنیت حساب', Icon: ShieldCheck };
+  if (t === 'welcome') return { label: 'خوشامدگویی', Icon: Sparkles };
+  if (t === 'offer') return { label: 'پیشنهاد ویژه', Icon: Tag };
+  if (t === 'winback') return { label: 'یادآوری بازگشت', Icon: Gift };
+  if (t === 'new_product') return { label: 'محصول جدید', Icon: ShoppingBag };
+  if (t === 'campaign') return { label: 'کمپین ویژه', Icon: Sparkles };
+  if (t === 'tier_upgrade') return { label: 'ارتقای سطح', Icon: Crown };
+  if (t === 'points_expiry') return { label: 'انقضای امتیاز', Icon: Clock };
+  if (t === 'reward') return { label: 'پاداش اختصاصی', Icon: Gift };
   if (t === 'product') return { label: 'محصول', Icon: ShoppingBag };
   if (t === 'category') return { label: 'دسته‌بندی', Icon: Tag };
   if (t === 'wallet') return { label: 'کیف پول', Icon: Wallet };
@@ -176,8 +190,9 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
               const { label, Icon } = getTypeMeta(item.data?.type);
               return (
                 <button
-                  key={item.id}
+                  key={`${item.source || 'push'}-${item.id}`}
                   type="button"
+                  data-testid={`notif-item-${item.source || 'push'}-${item.crmId || item.id}`}
                   onClick={() => onSelectNotification(item)}
                   className={`w-full text-right rounded-2xl border p-3.5 transition flex gap-3 ${
                     item.read
@@ -215,7 +230,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                       )}
                     </div>
                     {item.body && (
-                      <p className="text-[11px] text-slate-600 leading-5 line-clamp-2">
+                      <p className="text-[11px] text-slate-600 leading-5 whitespace-pre-line">
                         {item.body}
                       </p>
                     )}

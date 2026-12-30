@@ -136,7 +136,7 @@ function zabilo_crm_get_user_notifications($user_id, $limit = 40) {
      WHERE n.status = 'published'
        AND (n.publish_at IS NULL OR n.publish_at <= %s)
        AND (n.expires_at IS NULL OR n.expires_at >= %s)
-       AND (n.user_id = %d OR n.user_id IS NULL)
+       AND (n.user_id = %d OR n.user_id IS NULL OR n.user_id = 0)
      ORDER BY n.priority DESC, n.id DESC
      LIMIT %d",
     $uid, $now, $now, $uid, $safe_limit * 2
@@ -150,7 +150,7 @@ function zabilo_crm_get_user_notifications($user_id, $limit = 40) {
       continue;
     }
     $target_seg = (string) ($r['target_segment_slug'] ?? '');
-    if ($r['user_id'] === null && $target_seg !== '' && !in_array($target_seg, $user_segments, true)) {
+    if (empty($r['user_id']) && $target_seg !== '' && !in_array($target_seg, $user_segments, true)) {
       continue;
     }
     $out[] = array(

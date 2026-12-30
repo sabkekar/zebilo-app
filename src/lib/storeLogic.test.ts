@@ -5153,4 +5153,27 @@ test('CRM manual notification form includes secure AJAX user search by phone/use
   assert.ok(crmTabsPhp.includes("formEl.addEventListener('submit'"));
 });
 
+test('CRM in-app notifications merge into NotificationsDrawer bell inbox with read sync and broadcast safety', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const drawerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/NotificationsDrawer.tsx'),
+    'utf-8'
+  );
+  const notifsPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/crm/notifications.php'),
+    'utf-8'
+  );
+
+  assert.ok(appSrc.includes('getCrmNotifications(40)'));
+  assert.ok(appSrc.includes('markCrmNotificationRead(targetCrmId)'));
+  assert.ok(appSrc.includes('mergedNotifications'));
+  assert.ok(appSrc.includes('unreadNotificationsCount'));
+  assert.ok(drawerSrc.includes("item.source || 'push'"));
+  assert.ok(drawerSrc.includes("t === 'winback'"));
+  assert.ok(drawerSrc.includes("t === 'welcome'"));
+  assert.ok(drawerSrc.includes('whitespace-pre-line'));
+  assert.ok(notifsPhp.includes('n.user_id IS NULL OR n.user_id = 0'));
+});
+
+
 

@@ -108,6 +108,7 @@ import {
   getAiAssistantStatus,
   getAqayepardakhtPaymentStatus,
   getCachedPushNotifications,
+  getCrmNotifications,
   getCustomerAddresses,
   getLoyaltySummary,
   getPushConsent,
@@ -119,6 +120,7 @@ import {
   getWalletSummary,
   isNativeCapacitorRuntime,
   logoutSession,
+  markCrmNotificationRead,
   markPushNotificationReadLocal,
   readCachedRemoteConfig,
   readCachedStoreCatalog,
@@ -363,6 +365,7 @@ export default function App() {
   const [pushNotifications, setPushNotifications] = useState<PushNotificationItem[]>(() =>
     getCachedPushNotifications()
   );
+  const [crmNotifications, setCrmNotifications] = useState<PushNotificationItem[]>([]);
   const [pushLoading, setPushLoading] = useState(false);
   const [pushConsent, setPushConsentState] = useState<boolean>(() => getPushConsent());
   const [pushConsentMessage, setPushConsentMessage] = useState('');
@@ -742,12 +745,52 @@ export default function App() {
   const refreshPushInbox = useCallback(async () => {
     setPushLoading(true);
     try {
-      const items = await fetchPushNotifications(25);
-      setPushNotifications(items);
+      const [pushRes, crmRes] = await Promise.allSettled([
+        fetchPushNotifications(25),
+        getCrmNotifications(40),
+      ]);
+      if (pushRes.status === 'fulfilled') {
+        setPushNotifications(pushRes.value);
+      }
+      if (crmRes.status === 'fulfilled' && crmRes.value.ok && crmRes.value.enabled) {
+        const mappedCrm: PushNotificationItem[] = (crmRes.value.items || []).map((c) => ({
+          id: -Math.abs(c.id),
+          crmId: c.id,
+          source: 'crm',
+          title: c.title,
+          body: c.body,
+          image: c.imageUrl || undefined,
+          created_at: c.createdAt,
+          read: Boolean(c.isRead),
+          data: {
+            title: c.title,
+            body: c.body,
+            type: c.type || 'offer',
+            url: c.targetUrl || undefined,
+          },
+        }));
+        setCrmNotifications(mappedCrm);
+      } else if (crmRes.status === 'fulfilled') {
+        setCrmNotifications([]);
+      }
     } finally {
       setPushLoading(false);
     }
   }, []);
+
+  const mergedNotifications = useMemo(() => {
+    const combined = [...crmNotifications, ...pushNotifications];
+    return combined.sort((a, b) => {
+      const ta = Date.parse(String(a.created_at || '').replace(' ', 'T')) || 0;
+      const tb = Date.parse(String(b.created_at || '').replace(' ', 'T')) || 0;
+      return tb - ta;
+    });
+  }, [crmNotifications, pushNotifications]);
+
+  const unreadNotificationsCount = useMemo(
+    () => mergedNotifications.filter((n) => !n.read).length,
+    [mergedNotifications]
+  );
 
   const pushRoute = useCallback((next: ActiveRoute) => {
     setRouteStack((prev) => {
@@ -2137,7 +2180,7 @@ export default function App() {
               setNotificationsOpen(true);
               void refreshPushInbox();
             }}
-            unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
+            unreadNotificationsCount={unreadNotificationsCount}
             onOpenBanner={handleOpenBanner}
             lastOrder={lastEligibleOrder}
             orders={orders}
@@ -2419,7 +2462,7 @@ export default function App() {
             addresses={addresses}
             cartUnits={cartSummary.totalUnits}
             supportPhone={remoteConfig.supportPhone}
-            unreadNotificationsCount={pushNotifications.filter((n) => !n.read).length}
+            unreadNotificationsCount={unreadNotificationsCount}
             walletOpenSignal={walletOpenSignal}
             installedAppVersion={installedAppVersion}
             availableUpdateVersion={
@@ -2502,6 +2545,7 @@ export default function App() {
               setLoyaltyPointsBalance(0);
               setAddresses([]);
               setOrders([]);
+              setCrmNotifications([]);
               setIsAuthenticated(false);
             }}
           />
@@ -2707,7 +2751,7 @@ export default function App() {
       {/* Notifications Drawer */}
       <NotificationsDrawer
         open={notificationsOpen}
-        notifications={pushNotifications}
+        notifications={mergedNotifications}
         isLoading={pushLoading}
         consentEnabled={pushConsent}
         consentMessage={pushConsentMessage}
@@ -2722,6 +2766,21 @@ export default function App() {
           setPushConsentMessage(res.message || '');
         }}
         onSelectNotification={(item) => {
+          if (item.source === 'crm' && item.crmId) {
+            const targetCrmId = item.crmId;
+            setCrmNotifications((prev) =>
+              prev.map((n) => (n.crmId === targetCrmId ? { ...n, read: true } : n))
+            );
+            void markCrmNotificationRead(targetCrmId);
+            if (item.data?.url) {
+              handleOpenPushDestination({
+                ...item.data,
+                title: item.title,
+                body: item.body,
+              });
+            }
+            return;
+          }
           markPushNotificationReadLocal(item.id);
           void trackPushNotificationOpen(item.data?.notification_id || item.id);
           setPushNotifications(getCachedPushNotifications());
