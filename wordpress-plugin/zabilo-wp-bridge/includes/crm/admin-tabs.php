@@ -436,9 +436,31 @@ function zabilo_crm_render_tab_reports() {
   </div>
   <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
     <h3 style="margin-top:0;">ارسال اعلان دستی درون‌برنامه‌ای</h3>
-    <form method="post" style="display:grid;gap:10px;max-width:480px;">
+    <form method="post" style="display:grid;gap:12px;max-width:520px;" id="zabilo-crm-notif-form">
       <?php wp_nonce_field('zabilo_crm_notif_nonce'); ?>
-      <label>شناسه کاربر (خالی = ارسال به همه/گروه)<br><input type="number" name="user_id" style="width:100%;"></label>
+      <input type="hidden" name="user_id" id="zabilo-crm-notif-user-id" value="">
+      <div style="position:relative;">
+        <label for="zabilo-crm-notif-user-search" style="display:block;font-weight:600;margin-bottom:4px;">انتخاب کاربر (خالی = ارسال به همه/گروه)</label>
+        <div id="zabilo-crm-selected-user" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#eff7f1;border:1px solid #86efac;border-radius:6px;padding:8px 10px;margin-bottom:6px;font-size:13px;">
+          <span id="zabilo-crm-selected-user-label" style="font-weight:600;color:#0f7b33;"></span>
+          <button type="button" id="zabilo-crm-clear-user" class="button button-small" style="min-height:26px;">حذف انتخاب</button>
+        </div>
+        <input
+          type="text"
+          id="zabilo-crm-notif-user-search"
+          autocomplete="off"
+          placeholder="شماره موبایل (نام کاربری)، نام یا شناسه کاربر را بنویسید..."
+          style="width:100%;"
+        >
+        <div
+          id="zabilo-crm-user-search-status"
+          style="font-size:12px;color:#64748b;margin-top:4px;min-height:16px;"
+        ></div>
+        <div
+          id="zabilo-crm-user-search-results"
+          style="display:none;position:absolute;left:0;right:0;top:100%;z-index:50;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.12);max-height:240px;overflow-y:auto;margin-top:2px;"
+        ></div>
+      </div>
       <label>گروه هدف (slug، اختیاری)<br><input type="text" name="target_segment_slug" style="width:100%;"></label>
       <label>نوع اعلان<br>
         <select name="notif_type" style="width:100%;">
@@ -450,5 +472,162 @@ function zabilo_crm_render_tab_reports() {
       <button type="submit" name="zabilo_crm_send_notif" class="button button-primary">ثبت و انتشار اعلان</button>
     </form>
   </div>
+  <script>
+  (function () {
+    var searchInput = document.getElementById('zabilo-crm-notif-user-search');
+    var hiddenId = document.getElementById('zabilo-crm-notif-user-id');
+    var selectedBox = document.getElementById('zabilo-crm-selected-user');
+    var selectedLabel = document.getElementById('zabilo-crm-selected-user-label');
+    var clearBtn = document.getElementById('zabilo-crm-clear-user');
+    var statusEl = document.getElementById('zabilo-crm-user-search-status');
+    var resultsEl = document.getElementById('zabilo-crm-user-search-results');
+    if (!searchInput || !hiddenId || !resultsEl) return;
+
+    var ajaxUrl = <?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>;
+    var nonce = <?php echo wp_json_encode(wp_create_nonce('zabilo_crm_user_search_nonce')); ?>;
+    var timer = null;
+    var reqSeq = 0;
+
+    function clearResults() {
+      while (resultsEl.firstChild) resultsEl.removeChild(resultsEl.firstChild);
+      resultsEl.style.display = 'none';
+    }
+
+    function selectUser(user) {
+      hiddenId.value = String(user.id);
+      var meta = user.phone || user.username || '';
+      var text = user.name + (meta ? ' (' + meta + ')' : '') + ' — شناسه #' + user.id;
+      if (!user.marketingOptIn) text += ' [اعلان تبلیغاتی غیرفعال]';
+      selectedLabel.textContent = text;
+      selectedBox.style.display = 'flex';
+      searchInput.value = '';
+      statusEl.textContent = '';
+      clearResults();
+    }
+
+    clearBtn.addEventListener('click', function () {
+      hiddenId.value = '';
+      selectedLabel.textContent = '';
+      selectedBox.style.display = 'none';
+      statusEl.style.color = '#64748b';
+      statusEl.textContent = 'در حالت خالی، اعلان به همه کاربران یا گروه هدف ارسال می‌شود.';
+      searchInput.focus();
+    });
+
+    function renderResults(users) {
+      while (resultsEl.firstChild) resultsEl.removeChild(resultsEl.firstChild);
+      if (!users || !users.length) {
+        statusEl.textContent = 'کاربری با این مشخصات پیدا نشد.';
+        resultsEl.style.display = 'none';
+        return;
+      }
+      statusEl.textContent = users.length + ' کاربر پیدا شد. روی کاربر مورد نظر کلیک کنید.';
+      users.forEach(function (u) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.cssText = 'display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;text-align:right;padding:9px 12px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;font-size:13px;';
+        btn.addEventListener('mouseenter', function () { btn.style.background = '#eff7f1'; });
+        btn.addEventListener('mouseleave', function () { btn.style.background = '#fff'; });
+
+        var rightWrap = document.createElement('span');
+        rightWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
+
+        var nameSpan = document.createElement('strong');
+        nameSpan.textContent = u.name;
+        nameSpan.style.color = '#0f172a';
+        rightWrap.appendChild(nameSpan);
+
+        var subSpan = document.createElement('span');
+        subSpan.dir = 'ltr';
+        subSpan.style.cssText = 'font-size:12px;color:#475569;text-align:right;';
+        subSpan.textContent = (u.phone || u.username || '') + (u.username && u.phone && u.username !== u.phone ? ' · ' + u.username : '');
+        rightWrap.appendChild(subSpan);
+
+        var leftWrap = document.createElement('span');
+        leftWrap.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0;';
+
+        var idSpan = document.createElement('span');
+        idSpan.textContent = '#' + u.id;
+        idSpan.style.cssText = 'font-size:11px;font-weight:700;color:#0f7b33;background:#eff7f1;padding:2px 6px;border-radius:4px;';
+        leftWrap.appendChild(idSpan);
+
+        if (!u.marketingOptIn) {
+          var optSpan = document.createElement('span');
+          optSpan.textContent = 'لغو تبلیغات';
+          optSpan.style.cssText = 'font-size:10px;color:#b45309;background:#fef3c7;padding:1px 5px;border-radius:4px;';
+          leftWrap.appendChild(optSpan);
+        }
+
+        btn.appendChild(rightWrap);
+        btn.appendChild(leftWrap);
+        btn.addEventListener('click', function () { selectUser(u); });
+        resultsEl.appendChild(btn);
+      });
+      resultsEl.style.display = 'block';
+    }
+
+    searchInput.addEventListener('input', function () {
+      var q = searchInput.value.trim();
+      if (timer) window.clearTimeout(timer);
+      if (!q || (q.length < 2 && !/^\d+$/.test(q))) {
+        clearResults();
+        statusEl.textContent = '';
+        return;
+      }
+      statusEl.style.color = '#64748b';
+      statusEl.textContent = 'در حال جستجو...';
+      var mySeq = ++reqSeq;
+      timer = window.setTimeout(function () {
+        var body = new URLSearchParams();
+        body.set('action', 'zabilo_crm_search_users');
+        body.set('nonce', nonce);
+        body.set('q', q);
+
+        fetch(ajaxUrl, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+          body: body.toString(),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (json) {
+            if (mySeq !== reqSeq) return;
+            if (json && json.success && json.data && Array.isArray(json.data.users)) {
+              renderResults(json.data.users);
+            } else {
+              clearResults();
+              statusEl.textContent = 'خطا در جستجوی کاربر. لطفاً دوباره تلاش کنید.';
+            }
+          })
+          .catch(function () {
+            if (mySeq !== reqSeq) return;
+            clearResults();
+            statusEl.textContent = 'ارتباط با سرور برای جستجوی کاربر برقرار نشد.';
+          });
+      }, 250);
+    });
+
+    document.addEventListener('click', function (ev) {
+      if (!resultsEl.contains(ev.target) && ev.target !== searchInput) {
+        resultsEl.style.display = 'none';
+      }
+    });
+    searchInput.addEventListener('focus', function () {
+      if (resultsEl.childNodes.length > 0) resultsEl.style.display = 'block';
+    });
+
+    var formEl = document.getElementById('zabilo-crm-notif-form');
+    if (formEl) {
+      formEl.addEventListener('submit', function (ev) {
+        if (!hiddenId.value && searchInput.value.trim() !== '') {
+          ev.preventDefault();
+          statusEl.style.color = '#b91c1c';
+          statusEl.textContent = 'ابتدا کاربر مورد نظر را از لیست نتایج انتخاب کنید، یا کادر جستجو را خالی بگذارید تا اعلان برای همه/گروه ارسال شود.';
+          searchInput.focus();
+        }
+      });
+    }
+  })();
+  </script>
   <?php
 }

@@ -4261,3 +4261,217 @@ export async function getCrmMyOffers(): Promise<{
   });
 }
 
+// =========================================================================
+// Loyalty Club Phase 3 — Lucky Wheel, Birthday, Occasions, Challenges & VIP
+// =========================================================================
+
+export async function getLoyaltyPhase3Hub(): Promise<{
+  ok: boolean;
+  config: {
+    wheelEnabled: boolean;
+    birthdayEnabled: boolean;
+    occasionsEnabled: boolean;
+    chainMissionsEnabled: boolean;
+    challengesEnabled: boolean;
+    advReferralEnabled: boolean;
+    personalizedEnabled: boolean;
+    vipEnabled: boolean;
+  };
+  pointsBalance: number;
+  wheels: Array<import('./loyaltyPhase3Logic').WheelViewModel>;
+  spinHistory: Array<{
+    spin_uid: string;
+    prize_label: string;
+    prize_type: string;
+    prize_value: number;
+    coupon_code: string | null;
+    created_at: string;
+  }>;
+  birthday: { birth_year: number; birth_month: number; birth_day: number; calendar_type: string; changes_count: number } | null;
+  occasions: Array<import('./loyaltyPhase3Logic').OccasionItem>;
+  chainMissions: Array<import('./loyaltyPhase3Logic').ChainMissionItem>;
+  challenges: Array<import('./loyaltyPhase3Logic').CommunityChallengeItem>;
+  referral: {
+    code: string;
+    shareUrl: string;
+    invitedCount: number;
+    successCount: number;
+    earnedPoints: number;
+  } | null;
+  vipBenefits: import('./loyaltyPhase3Logic').VipBenefitRow | null;
+  allVipTiers: Array<import('./loyaltyPhase3Logic').VipBenefitRow>;
+}> {
+  return fetchLoyaltyGet(
+    '/api/store/loyalty/phase3/hub',
+    '/wp-json/zabilo/v1/loyalty/phase3/hub',
+    {
+      ok: false,
+      config: {
+        wheelEnabled: false,
+        birthdayEnabled: false,
+        occasionsEnabled: false,
+        chainMissionsEnabled: false,
+        challengesEnabled: false,
+        advReferralEnabled: false,
+        personalizedEnabled: false,
+        vipEnabled: false,
+      },
+      pointsBalance: 0,
+      wheels: [],
+      spinHistory: [],
+      birthday: null,
+      occasions: [],
+      chainMissions: [],
+      challenges: [],
+      referral: null,
+      vipBenefits: null,
+      allVipTiers: [],
+    }
+  );
+}
+
+export async function spinLoyaltyWheel(
+  wheelId: number,
+  options: { idempotencyKey: string; usePoints?: boolean }
+): Promise<{
+  ok: boolean;
+  duplicate?: boolean;
+  spinUid?: string;
+  prizeIndex?: number;
+  prizeLabel?: string;
+  prizeType?: string;
+  prizeValue?: number;
+  couponCode?: string | null;
+  pointsBalance?: number;
+  ticketsRemaining?: number;
+  message?: string;
+}> {
+  const wid = Math.max(0, Math.floor(Number(wheelId) || 0));
+  const payload = { idempotencyKey: options.idempotencyKey, usePoints: Boolean(options.usePoints) };
+  const fallback = { ok: false, message: 'امکان چرخش گردونه در حال حاضر وجود ندارد.' };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/loyalty/phase3/wheel/${wid}/spin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return { ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' };
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/phase3/wheel/${wid}/spin`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function saveLoyaltyBirthday(payload: {
+  year: number;
+  month: number;
+  day: number;
+  calendarType: 'jalali' | 'gregorian';
+}): Promise<{ ok: boolean; message?: string }> {
+  const fallback = { ok: false, message: 'خطا در ذخیره تاریخ تولد.' };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/loyalty/phase3/birthday', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallback;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/phase3/birthday`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function claimLoyaltyOccasion(occasionId: number): Promise<{ ok: boolean; couponCode?: string | null; pointsAwarded?: number; message?: string }> {
+  const oid = Math.max(0, Math.floor(Number(occasionId) || 0));
+  const fallback = { ok: false, message: 'خطا در دریافت جایزه مناسبتی.' };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/loyalty/phase3/occasions/${oid}/claim`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallback;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/phase3/occasions/${oid}/claim`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function claimLoyaltyChallenge(challengeId: number): Promise<{ ok: boolean; pointsAwarded?: number; message?: string }> {
+  const cid = Math.max(0, Math.floor(Number(challengeId) || 0));
+  const fallback = { ok: false, message: 'خطا در دریافت پاداش چالش گروهی.' };
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch(`/api/store/loyalty/phase3/challenges/${cid}/claim`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return fallback;
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/loyalty/phase3/challenges/${cid}/claim`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}
+
+

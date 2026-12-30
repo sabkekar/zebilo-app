@@ -19,6 +19,115 @@ add_action('admin_menu', function () {
   );
 }, 25);
 
+add_action('wp_ajax_zabilo_crm_search_users', 'zabilo_crm_ajax_search_users');
+
+function zabilo_crm_ajax_search_users() {
+  if (!current_user_can('manage_options')) {
+    wp_send_json_error(array('message' => 'دسترسی غیرمجاز.'), 403);
+  }
+  check_ajax_referer('zabilo_crm_user_search_nonce', 'nonce');
+
+  $raw_q = trim(sanitize_text_field((string) wp_unslash($_POST['q'] ?? $_GET['q'] ?? '')));
+  // Normalize Persian & Arabic digits to ASCII so pasting ۰۹۱۲... matches user_login/billing_phone
+  $raw_q = strtr($raw_q, array(
+    '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+    '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+    '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+    '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+  ));
+
+  if (mb_strlen($raw_q) < 2 && !ctype_digit($raw_q)) {
+    wp_send_json_success(array('users' => array()));
+  }
+  if ($raw_q === '') {
+    wp_send_json_success(array('users' => array()));
+  }
+
+  global $wpdb;
+  $like = '%' . $wpdb->esc_like($raw_q) . '%';
+  $digits_only = preg_replace('/\D+/', '', $raw_q);
+  $phone_variants = array($like);
+  if ($digits_only !== '' && strlen($digits_only) >= 3) {
+    $phone_variants[] = '%' . $wpdb->esc_like($digits_only) . '%';
+    if (strpos($digits_only, '98') === 0 && strlen($digits_only) > 4) {
+      $local_phone = '0' . substr($digits_only, 2);
+      $phone_variants[] = '%' . $wpdb->esc_like($local_phone) . '%';
+    } elseif (strpos($digits_only, '9') === 0 && strlen($digits_only) >= 9) {
+      $phone_variants[] = '%' . $wpdb->esc_like('0' . $digits_only) . '%';
+    }
+  }
+  $phone_variants = array_values(array_unique($phone_variants));
+
+  $where_parts = array(
+    'u.user_login LIKE %s',
+    'u.display_name LIKE %s',
+    'u.user_email LIKE %s',
+    "(bp.meta_value IS NOT NULL AND bp.meta_value LIKE %s)",
+    "(fn.meta_value IS NOT NULL AND fn.meta_value LIKE %s)",
+    "(ln.meta_value IS NOT NULL AND ln.meta_value LIKE %s)",
+  );
+  $params = array($like, $like, $like, $like, $like, $like);
+
+  foreach ($phone_variants as $pv) {
+    if ($pv !== $like) {
+      $where_parts[] = 'u.user_login LIKE %s';
+      $params[] = $pv;
+      $where_parts[] = '(bp.meta_value IS NOT NULL AND bp.meta_value LIKE %s)';
+      $params[] = $pv;
+    }
+  }
+  if (ctype_digit($raw_q) && strlen($raw_q) <= 9) {
+    $where_parts[] = 'u.ID = %d';
+    $params[] = absint($raw_q);
+  }
+
+  $sql = "SELECT DISTINCT u.ID, u.user_login, u.display_name, u.user_email,
+                 bp.meta_value AS billing_phone,
+                 fn.meta_value AS first_name,
+                 ln.meta_value AS last_name
+          FROM {$wpdb->users} u
+          LEFT JOIN {$wpdb->usermeta} bp ON (bp.user_id = u.ID AND bp.meta_key = 'billing_phone')
+          LEFT JOIN {$wpdb->usermeta} fn ON (fn.user_id = u.ID AND fn.meta_key = 'first_name')
+          LEFT JOIN {$wpdb->usermeta} ln ON (ln.user_id = u.ID AND ln.meta_key = 'last_name')
+          WHERE " . implode(' OR ', $where_parts) . "
+          ORDER BY u.ID DESC
+          LIMIT 15";
+
+  $rows = $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A);
+  $users = array();
+  foreach ((array) $rows as $row) {
+    $uid = (int) ($row['ID'] ?? 0);
+    if ($uid <= 0) continue;
+    $full_name = trim(((string) ($row['first_name'] ?? '')) . ' ' . ((string) ($row['last_name'] ?? '')));
+    if ($full_name === '') {
+      $full_name = trim((string) ($row['display_name'] ?? ''));
+    }
+    $phone = trim((string) ($row['billing_phone'] ?? ''));
+    if ($phone === '') {
+      $phone = trim((string) ($row['user_login'] ?? ''));
+    }
+    if (function_exists('zabilo_normalize_iran_phone')) {
+      $norm = zabilo_normalize_iran_phone($phone);
+      if ($norm !== '') {
+        $phone = $norm;
+      }
+    }
+    $opt_in = function_exists('zabilo_crm_get_marketing_opt_in')
+      ? zabilo_crm_get_marketing_opt_in($uid)
+      : true;
+
+    $users[] = array(
+      'id'             => $uid,
+      'username'       => (string) ($row['user_login'] ?? ''),
+      'name'           => $full_name !== '' ? $full_name : 'کاربر بدون نام',
+      'phone'          => $phone,
+      'marketingOptIn' => (bool) $opt_in,
+    );
+  }
+
+  wp_send_json_success(array('users' => $users));
+}
+
 function zabilo_render_smart_crm_admin_page() {
   if (!current_user_can('manage_options')) {
     return;

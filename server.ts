@@ -3378,6 +3378,146 @@ async function startServer() {
     }
   });
 
+  // Phase 3 — Loyalty Club Gamification & Lucky Wheel proxy routes
+  proxyLoyaltyGet('/api/store/loyalty/phase3/hub', '/wp-json/zabilo/v1/loyalty/phase3/hub', {
+    ok: true,
+    config: {
+      wheelEnabled: false,
+      birthdayEnabled: false,
+      occasionsEnabled: false,
+      chainMissionsEnabled: false,
+      challengesEnabled: false,
+      advReferralEnabled: false,
+      personalizedEnabled: false,
+      vipEnabled: false,
+    },
+    pointsBalance: 0,
+    wheels: [],
+    spinHistory: [],
+    birthday: null,
+    occasions: [],
+    chainMissions: [],
+    challenges: [],
+    referral: null,
+    vipBenefits: null,
+    allVipTiers: [],
+  });
+
+  app.post('/api/store/loyalty/phase3/wheel/:id/spin', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.status(503).json({ ok: false, message: 'گردونه شانس در حال حاضر روی سرور فعال نیست.' });
+      return;
+    }
+    const wid = Math.max(0, Math.floor(Number(req.params.id) || 0));
+    const body = (req.body || {}) as { idempotencyKey?: string; usePoints?: boolean };
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/wheel/${wid}/spin`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.slice(0, 96) : '',
+          usePoints: Boolean(body.usePoints),
+        }),
+        signal: AbortSignal.timeout(9000),
+      });
+      res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: false })));
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به سرور گردونه شانس.' });
+    }
+  });
+
+  app.post('/api/store/loyalty/phase3/birthday', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.status(503).json({ ok: false, message: 'سرویس پاداش تولد در دسترس نیست.' });
+      return;
+    }
+    const body = (req.body || {}) as { year?: number; month?: number; day?: number; calendarType?: string };
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/birthday`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          year: Number(body.year) || 0,
+          month: Number(body.month) || 0,
+          day: Number(body.day) || 0,
+          calendarType: body.calendarType === 'gregorian' ? 'gregorian' : 'jalali',
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: false })));
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در ثبت تاریخ تولد.' });
+    }
+  });
+
+  app.post('/api/store/loyalty/phase3/occasions/:id/claim', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session || !session.wpToken) {
+      res.status(session ? 503 : 401).json({ ok: false, message: session ? 'سرویس در دسترس نیست.' : 'لطفاً ابتدا وارد حساب شوید.' });
+      return;
+    }
+    const oid = Math.max(0, Math.floor(Number(req.params.id) || 0));
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/occasions/${oid}/claim`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(7000),
+      });
+      res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: false })));
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در دریافت جایزه مناسبتی.' });
+    }
+  });
+
+  app.post('/api/store/loyalty/phase3/challenges/:id/claim', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session || !session.wpToken) {
+      res.status(session ? 503 : 401).json({ ok: false, message: session ? 'سرویس در دسترس نیست.' : 'لطفاً ابتدا وارد حساب شوید.' });
+      return;
+    }
+    const cid = Math.max(0, Math.floor(Number(req.params.id) || 0));
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/loyalty/phase3/challenges/${cid}/claim`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(7000),
+      });
+      res.status(remote.ok ? 200 : remote.status).json(await remote.json().catch(() => ({ ok: false })));
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در دریافت پاداش چالش گروهی.' });
+    }
+  });
+
   // Phase 3 — Smart CRM & Marketing Automation proxy routes
   app.get('/api/store/crm/recommendations', async (req, res) => {
     const session = readVerifiedSession(req);

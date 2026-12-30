@@ -139,6 +139,14 @@ function zabilo_render_loyalty_club_admin_page() {
     }
   }
 
+  $p3_post = function_exists('zabilo_loyalty_p3_handle_admin_post')
+    ? zabilo_loyalty_p3_handle_admin_post()
+    : array('handled' => false, 'notice' => '', 'type' => 'success');
+  if (!empty($p3_post['handled'])) {
+    $notice = (string) ($p3_post['notice'] ?? '');
+    $notice_type = (string) ($p3_post['type'] ?? 'success');
+  }
+
   $tabs = array(
     'dashboard'    => 'داشبورد',
     'settings'     => 'تنظیمات امتیازدهی',
@@ -150,6 +158,8 @@ function zabilo_render_loyalty_club_admin_page() {
     'transactions' => 'تراکنش‌ها',
     'reports'      => 'گزارش‌ها',
   );
+  $p3_tabs = function_exists('zabilo_loyalty_p3_tabs_map') ? zabilo_loyalty_p3_tabs_map() : array();
+  $tabs = array_merge($tabs, $p3_tabs);
   $active_tab = sanitize_key((string) ($_GET['tab'] ?? 'dashboard'));
   if (!isset($tabs[$active_tab])) {
     $active_tab = 'dashboard';
@@ -197,6 +207,8 @@ function zabilo_render_loyalty_club_admin_page() {
       zabilo_loyalty_render_tab_campaigns($base_url);
     elseif ($active_tab === 'reports'):
       zabilo_loyalty_render_tab_reports($base_url);
+    elseif (isset($p3_tabs[$active_tab]) && function_exists('zabilo_loyalty_p3_render_tab')):
+      zabilo_loyalty_p3_render_tab($active_tab);
     elseif ($active_tab === 'settings'): ?>
       <form method="post" style="background:#fff;padding:20px;border:1px solid #cbd5e1;border-radius:10px;">
         <?php wp_nonce_field('zabilo_loyalty_settings_nonce'); ?>

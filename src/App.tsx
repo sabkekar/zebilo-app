@@ -1018,7 +1018,8 @@ export default function App() {
     route === 'categories' ||
     route === 'search' ||
     route === 'orders' ||
-    route === 'profile';
+    route === 'profile' ||
+    route === 'loyalty';
 
   useEffect(() => {
     if (!isFloatingCartRoute || cartSummary.totalUnits <= 0 || typeof window === 'undefined') {
@@ -2521,6 +2522,10 @@ export default function App() {
               navigateTo('profile');
               setWalletOpenSignal((prev) => prev + 1);
             }}
+            products={products}
+            cartQuantities={cartQuantities}
+            onChangeCartQty={handleUpdateCartQty}
+            onOpenProduct={handleOpenProduct}
           />
         )}
       </main>
@@ -2552,7 +2557,13 @@ export default function App() {
 
       {/* Smart Live Floating Cart Summary Bar (auto-collapses to basket icon on vertical scroll) */}
       {cartSummary.totalUnits > 0 && isFloatingCartRoute && (
-        <div className="fixed bottom-[calc(4.75rem+var(--zabilo-safe-bottom))] left-3 right-3 sm:right-6 sm:left-auto sm:w-[350px] md:bottom-5 z-30 pointer-events-none flex justify-start">
+        <div
+          className={`fixed left-3 right-3 sm:right-6 sm:left-auto sm:w-[350px] md:bottom-5 z-30 pointer-events-none flex justify-start ${
+            route === 'loyalty'
+              ? 'bottom-[calc(1rem+var(--zabilo-safe-bottom))]'
+              : 'bottom-[calc(4.75rem+var(--zabilo-safe-bottom))]'
+          }`}
+        >
           <button
             type="button"
             data-testid="floating-cart-bubble"

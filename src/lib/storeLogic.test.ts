@@ -4824,8 +4824,333 @@ test('Phase 3 Smart CRM & Marketing Automation: RFM, Churn, AND/OR Segments, Opt
   assert.ok(profileViewSrc.includes('NotificationPreferencesCard'));
 });
 
+test('Loyalty Club Phase 3: Lucky Wheel, Birthday, Occasions, Chain Missions, Community Challenges, Advanced Referral, Personalized Rewards, and VIP Benefits', async () => {
+  const {
+    computeWheelTargetAngle,
+    computeWeightedChances,
+    validateBirthDate,
+    canSpinWheel,
+    evaluateChainProgress,
+    checkReferralFraud,
+  } = await import('./loyaltyPhase3Logic');
 
+  // 1. Wheel angle math always lands inside target slice under top pointer
+  const segments = 6;
+  const target = computeWheelTargetAngle(2, segments, 0, 5);
+  assert.ok(target >= 5 * 360);
+  const slice = 360 / segments;
+  const expectedCenter = 2 * slice + slice / 2;
+  const landedMod = (360 - (target % 360)) % 360;
+  assert.ok(Math.abs(landedMod - expectedCenter) < 0.01, `Expected ${expectedCenter}, got ${landedMod}`);
 
+  // 2. Transparent weighted chances exclude out-of-stock prizes and apply VIP boost fairly to points
+  const baseChances = computeWeightedChances(
+    [
+      { id: 1, prizeType: 'points', weight: 50, stockRemaining: -1 },
+      { id: 2, prizeType: 'coupon_fixed', weight: 50, stockRemaining: -1 },
+      { id: 3, prizeType: 'gift_product', weight: 100, stockRemaining: 0 },
+    ],
+    0
+  );
+  assert.equal(baseChances.find((c) => c.id === 3)?.chancePercent, 0);
+  assert.equal(baseChances.find((c) => c.id === 1)?.chancePercent, 50);
+  const vipChances = computeWeightedChances(
+    [
+      { id: 1, prizeType: 'points', weight: 50, stockRemaining: -1 },
+      { id: 2, prizeType: 'coupon_fixed', weight: 50, stockRemaining: -1 },
+      { id: 3, prizeType: 'gift_product', weight: 100, stockRemaining: 0 },
+    ],
+    20
+  );
+  assert.ok((vipChances.find((c) => c.id === 1)?.chancePercent ?? 0) > 50);
+  assert.equal(vipChances.find((c) => c.id === 3)?.chancePercent, 0);
 
+  // 3. Spin eligibility checks ticket first, then points, then blocked
+  assert.deepEqual(
+    canSpinWheel({ eligible: false, ticketsRemaining: 5, spinCostPoints: 10, pointsBalance: 500 }).mode,
+    'blocked'
+  );
+  assert.deepEqual(
+    canSpinWheel({ eligible: true, ticketsRemaining: 1, spinCostPoints: 100, pointsBalance: 0 }),
+    { allowed: true, mode: 'ticket' }
+  );
+  assert.deepEqual(
+    canSpinWheel({ eligible: true, ticketsRemaining: 0, spinCostPoints: 100, pointsBalance: 150 }),
+    { allowed: true, mode: 'points' }
+  );
+  assert.equal(
+    canSpinWheel({ eligible: true, ticketsRemaining: 0, spinCostPoints: 100, pointsBalance: 50 }).allowed,
+    false
+  );
+
+  // 4. Birth date validation (Jalali & Gregorian)
+  assert.equal(validateBirthDate(1372, 6, 31, 'jalali').valid, true);
+  assert.equal(validateBirthDate(1372, 7, 31, 'jalali').valid, false);
+  assert.equal(validateBirthDate(1410, 1, 1, 'jalali').valid, false);
+  assert.equal(validateBirthDate(1995, 2, 28, 'gregorian').valid, true);
+  assert.equal(validateBirthDate(1995, 2, 30, 'gregorian').valid, false);
+
+  // 5. Chain mission enforces strict sequential step order
+  const chainSteps = [
+    { stepOrder: 1, title: 'اولین سفارش', stepType: 'order_count', targetValue: 2, stepPoints: 50 },
+    { stepOrder: 2, title: 'چرخش گردونه', stepType: 'spin_wheel', targetValue: 1, stepPoints: 30 },
+  ];
+  // Out-of-order event does nothing
+  const outOfOrder = evaluateChainProgress(chainSteps, [], 1, 0, 'spin_wheel', 1);
+  assert.equal(outOfOrder.stepCompleted, false);
+  assert.equal(outOfOrder.nextStepOrder, 1);
+  // First step partial -> complete -> unlock step 2 -> finish chain
+  const step1Half = evaluateChainProgress(chainSteps, [], 1, 0, 'order_count', 1);
+  assert.equal(step1Half.nextStepProgress, 1);
+  assert.equal(step1Half.stepCompleted, false);
+  const step1Done = evaluateChainProgress(chainSteps, [], 1, 1, 'order_count', 1);
+  assert.equal(step1Done.stepCompleted, true);
+  assert.equal(step1Done.nextStepOrder, 2);
+  assert.equal(step1Done.chainCompleted, false);
+  const chainDone = evaluateChainProgress(chainSteps, step1Done.nextCompletedSteps, 2, 0, 'spin_wheel', 1);
+  assert.equal(chainDone.chainCompleted, true);
+
+  // 6. Referral anti-fraud blocks self-referral, duplicate phone, and cap
+  assert.equal(
+    checkReferralFraud({
+      referrerUserId: 10,
+      referredUserId: 10,
+      referrerPhone: '09121111111',
+      referredPhone: '09122222222',
+      existingPhones: [],
+      successfulCount: 0,
+      maxSuccessful: 10,
+    }).code,
+    'self_referral'
+  );
+  assert.equal(
+    checkReferralFraud({
+      referrerUserId: 10,
+      referredUserId: 11,
+      referrerPhone: '09121111111',
+      referredPhone: '0912-111-1111',
+      existingPhones: [],
+      successfulCount: 0,
+      maxSuccessful: 10,
+    }).code,
+    'duplicate_phone_self'
+  );
+  assert.equal(
+    checkReferralFraud({
+      referrerUserId: 10,
+      referredUserId: 11,
+      referrerPhone: '09121111111',
+      referredPhone: '09123333333',
+      existingPhones: ['09123333333'],
+      successfulCount: 0,
+      maxSuccessful: 10,
+    }).code,
+    'duplicate_referral'
+  );
+  assert.equal(
+    checkReferralFraud({
+      referrerUserId: 10,
+      referredUserId: 11,
+      referrerPhone: '09121111111',
+      referredPhone: '09124444444',
+      existingPhones: [],
+      successfulCount: 10,
+      maxSuccessful: 10,
+    }).code,
+    'referral_cap_reached'
+  );
+  assert.equal(
+    checkReferralFraud({
+      referrerUserId: 10,
+      referredUserId: 11,
+      referrerPhone: '09121111111',
+      referredPhone: '09124444444',
+      existingPhones: [],
+      successfulCount: 3,
+      maxSuccessful: 10,
+    }).ok,
+    true
+  );
+
+  // 7. WordPress plugin structure, version lock, 12 new PHP modules & ABSPATH guards
+  const loyaltyDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/loyalty');
+  const mainPluginPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/zabilo-wp-bridge.php'),
+    'utf-8'
+  );
+  assert.ok(mainPluginPhp.includes('Version: 2.2.9'), 'Plugin version must remain 2.2.9');
+  assert.ok(mainPluginPhp.includes('ZABILO_LOYALTY_PHASE3_SETTINGS_OPTION'));
+  assert.ok(mainPluginPhp.includes('zabilo_cron_loyalty_phase3'));
+
+  const p3Files = [
+    'phase3-schema.php',
+    'lucky-wheel.php',
+    'birthday-rewards.php',
+    'occasions.php',
+    'advanced-missions.php',
+    'community-challenges.php',
+    'advanced-referral.php',
+    'personalized-rewards.php',
+    'vip-benefits.php',
+    'phase3-hooks.php',
+    'phase3-api.php',
+    'phase3-admin.php',
+  ];
+  for (const f of p3Files) {
+    const full = path.join(loyaltyDir, f);
+    assert.ok(fs.existsSync(full), `Missing Loyalty Phase 3 module: ${f}`);
+    const content = fs.readFileSync(full, 'utf-8');
+    assert.ok(content.includes('ABSPATH'), `Missing ABSPATH guard in ${f}`);
+  }
+
+  // 8. All 16 DB tables defined and defaults disabled
+  const p3Schema = fs.readFileSync(path.join(loyaltyDir, 'phase3-schema.php'), 'utf-8');
+  const expectedTables = [
+    'zabilo_loyalty_wheels',
+    'zabilo_loyalty_wheel_prizes',
+    'zabilo_loyalty_wheel_tickets',
+    'zabilo_loyalty_wheel_spins',
+    'zabilo_loyalty_birthdays',
+    'zabilo_loyalty_birthday_grants',
+    'zabilo_loyalty_occasions',
+    'zabilo_loyalty_occasion_grants',
+    'zabilo_loyalty_chain_missions',
+    'zabilo_loyalty_chain_steps',
+    'zabilo_loyalty_chain_progress',
+    'zabilo_loyalty_challenges',
+    'zabilo_loyalty_challenge_members',
+    'zabilo_loyalty_referral_events',
+    'zabilo_loyalty_personalized_grants',
+    'zabilo_loyalty_vip_benefits',
+  ];
+  for (const tbl of expectedTables) {
+    assert.ok(p3Schema.includes(tbl), `Missing Phase 3 DB table ${tbl}`);
+  }
+  assert.ok(/'wheel_enabled'\s*=>\s*false/.test(p3Schema), 'wheel_enabled must default to false');
+
+  // 9. Central ledger usage, server-authoritative RNG, sandbox isolation, REST routes & 9 admin tabs
+  const wheelPhp = fs.readFileSync(path.join(loyaltyDir, 'lucky-wheel.php'), 'utf-8');
+  assert.ok(wheelPhp.includes('random_int'), 'Lucky wheel must use server-authoritative CSPRNG random_int');
+  assert.ok(wheelPhp.includes('zabilo_loyalty_debit_points'), 'Wheel point spend must use central ledger');
+  assert.ok(wheelPhp.includes('zabilo_loyalty_credit_points'), 'Wheel prizes/refunds must use central ledger');
+
+  const hooksPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-hooks.php'), 'utf-8');
+  assert.ok(hooksPhp.includes('is_test'), 'Sandbox must use isolated is_test = 1 flag');
+
+  const p3ApiPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-api.php'), 'utf-8');
+  for (const route of [
+    '/loyalty/phase3/hub',
+    '/loyalty/phase3/wheel/(?P<id>\\d+)/spin',
+    '/loyalty/phase3/birthday',
+    '/loyalty/phase3/occasions/(?P<id>\\d+)/claim',
+    '/loyalty/phase3/challenges/(?P<id>\\d+)/claim',
+    '/loyalty/phase3/admin/reports',
+  ]) {
+    assert.ok(p3ApiPhp.includes(route), `Missing Phase 3 REST route ${route}`);
+  }
+
+  const p3AdminPhp = fs.readFileSync(path.join(loyaltyDir, 'phase3-admin.php'), 'utf-8');
+  for (const tab of [
+    "'wheel'",
+    "'birthday'",
+    "'occasions'",
+    "'chain_missions'",
+    "'challenges'",
+    "'adv_referral'",
+    "'personalized'",
+    "'vip'",
+    "'p3_reports'",
+  ]) {
+    assert.ok(p3AdminPhp.includes(tab), `Missing Phase 3 WP Admin tab ${tab}`);
+  }
+  assert.ok(p3AdminPhp.includes('check_admin_referer'));
+  assert.ok(p3AdminPhp.includes("current_user_can('manage_options')"));
+
+  // 10. Express proxy routes & React UI components
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  for (const route of [
+    '/api/store/loyalty/phase3/hub',
+    '/api/store/loyalty/phase3/wheel/:id/spin',
+    '/api/store/loyalty/phase3/birthday',
+    '/api/store/loyalty/phase3/occasions/:id/claim',
+    '/api/store/loyalty/phase3/challenges/:id/claim',
+  ]) {
+    assert.ok(serverSrc.includes(route), `Missing Express Phase 3 route ${route}`);
+  }
+
+  const wheelCardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LuckyWheelCard.tsx'),
+    'utf-8'
+  );
+  const p3TabSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LoyaltyPhase3Tab.tsx'),
+    'utf-8'
+  );
+  const loyaltyViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LoyaltyClubView.tsx'),
+    'utf-8'
+  );
+  assert.ok(wheelCardSrc.includes('computeWheelTargetAngle'));
+  assert.ok(wheelCardSrc.includes('spinLoyaltyWheel'));
+  assert.ok(!wheelCardSrc.includes('dangerouslySetInnerHTML'));
+  assert.ok(p3TabSrc.includes('getLoyaltyPhase3Hub'));
+  assert.ok(!p3TabSrc.includes('dangerouslySetInnerHTML'));
+  assert.ok(loyaltyViewSrc.includes('LoyaltyPhase3Tab'));
+  assert.ok(loyaltyViewSrc.includes("id: 'phase3'"));
+});
+
+test('SmartRecommendationsShelf supports direct add-to-cart and quantity stepper inside LoyaltyClubView', () => {
+  const shelfSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SmartRecommendationsShelf.tsx'),
+    'utf-8'
+  );
+  const loyaltySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LoyaltyClubView.tsx'),
+    'utf-8'
+  );
+  const appSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/App.tsx'),
+    'utf-8'
+  );
+
+  assert.ok(shelfSrc.includes('resolveRecommendedProduct'));
+  assert.ok(shelfSrc.includes('onChangeCartQty'));
+  assert.ok(shelfSrc.includes('افزودن به سبد'));
+  assert.ok(shelfSrc.includes('crm-rec-add-'));
+  assert.ok(shelfSrc.includes('crm-rec-stepper-'));
+  assert.ok(shelfSrc.includes('e.stopPropagation()'));
+  assert.ok(loyaltySrc.includes('onChangeCartQty={onChangeCartQty}'));
+  assert.ok(loyaltySrc.includes('cartQuantities={cartQuantities}'));
+  assert.ok(appSrc.includes('onChangeCartQty={handleUpdateCartQty}'));
+  assert.ok(appSrc.includes("route === 'loyalty'"));
+});
+
+test('CRM manual notification form includes secure AJAX user search by phone/username with accidental-broadcast guard', () => {
+  const crmAdminPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/crm/admin.php'),
+    'utf-8'
+  );
+  const crmTabsPhp = fs.readFileSync(
+    path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge/includes/crm/admin-tabs.php'),
+    'utf-8'
+  );
+
+  assert.ok(crmAdminPhp.includes("wp_ajax_zabilo_crm_search_users"));
+  assert.ok(crmAdminPhp.includes('function zabilo_crm_ajax_search_users'));
+  assert.ok(crmAdminPhp.includes("check_ajax_referer('zabilo_crm_user_search_nonce'"));
+  assert.ok(crmAdminPhp.includes("current_user_can('manage_options')"));
+  assert.ok(crmAdminPhp.includes('esc_like'));
+  assert.ok(crmAdminPhp.includes('user_login LIKE %s'));
+  assert.ok(crmAdminPhp.includes('billing_phone'));
+  assert.ok(crmAdminPhp.includes("'۰' => '0'"));
+
+  assert.ok(crmTabsPhp.includes('id="zabilo-crm-notif-user-search"'));
+  assert.ok(crmTabsPhp.includes('id="zabilo-crm-notif-user-id"'));
+  assert.ok(crmTabsPhp.includes('zabilo_crm_search_users'));
+  assert.ok(crmTabsPhp.includes('zabilo_crm_user_search_nonce'));
+  assert.ok(crmTabsPhp.includes('textContent'));
+  assert.ok(!crmTabsPhp.includes('.innerHTML'));
+  assert.ok(crmTabsPhp.includes("formEl.addEventListener('submit'"));
+});
 
 

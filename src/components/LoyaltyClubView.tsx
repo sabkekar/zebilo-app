@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  Trophy,
   Wallet,
   Zap,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
   formatToman,
   getLoyaltyTxTypeMeta,
   toPersianDigits,
+  type AppProduct,
   type LoyaltyCampaign,
   type LoyaltyConfig,
   type LoyaltyMission,
@@ -45,6 +47,7 @@ import { LoyaltyMissionsTab } from './loyalty/LoyaltyMissionsTab';
 import { LoyaltyRewardsTab } from './loyalty/LoyaltyRewardsTab';
 import { SmartRecommendationsShelf } from './SmartRecommendationsShelf';
 import { LoyaltyTiersTab } from './loyalty/LoyaltyTiersTab';
+import { LoyaltyPhase3Tab } from './loyalty/LoyaltyPhase3Tab';
 
 interface LoyaltyClubViewProps {
   userName: string;
@@ -54,9 +57,13 @@ interface LoyaltyClubViewProps {
   onSummaryUpdated?: (summary: LoyaltySummaryResponse) => void;
   onBack: () => void;
   onOpenWallet?: () => void;
+  products?: AppProduct[];
+  cartQuantities?: Record<number, number>;
+  onChangeCartQty?: (product: AppProduct, delta: number) => void;
+  onOpenProduct?: (product: AppProduct) => void;
 }
 
-type ClubTab = 'overview' | 'tiers' | 'missions' | 'rewards' | 'history';
+type ClubTab = 'overview' | 'tiers' | 'missions' | 'rewards' | 'phase3' | 'history';
 type HistoryFilter = '' | 'earned' | 'spent' | 'revoked';
 
 function formatPersianDateTime(iso: string): string {
@@ -93,6 +100,10 @@ export const LoyaltyClubView: React.FC<LoyaltyClubViewProps> = ({
   onSummaryUpdated,
   onBack,
   onOpenWallet,
+  products,
+  cartQuantities,
+  onChangeCartQty,
+  onOpenProduct,
 }) => {
   const [activeTab, setActiveTab] = useState<ClubTab>('overview');
   const [summary, setSummary] = useState<LoyaltySummaryResponse | null>(initialSummary || null);
@@ -220,6 +231,7 @@ export const LoyaltyClubView: React.FC<LoyaltyClubViewProps> = ({
     { id: 'tiers', label: 'سطح عضویت', icon: <Crown className="w-3.5 h-3.5" /> },
     { id: 'missions', label: 'مأموریت‌ها', icon: <Target className="w-3.5 h-3.5" /> },
     { id: 'rewards', label: 'جوایز', icon: <Gift className="w-3.5 h-3.5" /> },
+    { id: 'phase3', label: 'گردونه و جوایز ویژه', icon: <Trophy className="w-3.5 h-3.5" /> },
     { id: 'history', label: 'تاریخچه', icon: <History className="w-3.5 h-3.5" /> },
   ];
 
@@ -518,7 +530,14 @@ export const LoyaltyClubView: React.FC<LoyaltyClubViewProps> = ({
             </div>
 
             {/* Smart CRM Recommendations (auto-hidden when disabled or empty) */}
-            <SmartRecommendationsShelf placement="loyalty" title="پیشنهادهای ویژه برای اعضای باشگاه" />
+            <SmartRecommendationsShelf
+              placement="loyalty"
+              title="پیشنهادهای ویژه برای اعضای باشگاه"
+              products={products}
+              cartQuantities={cartQuantities}
+              onChangeCartQty={onChangeCartQty}
+              onOpenProduct={onOpenProduct}
+            />
 
             {/* FAQ */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-2">
@@ -577,6 +596,18 @@ export const LoyaltyClubView: React.FC<LoyaltyClubViewProps> = ({
             loading={rewardsLoading}
             error={tabError}
             onRedeem={handleRedeemReward}
+          />
+        )}
+
+        {activeTab === 'phase3' && (
+          <LoyaltyPhase3Tab
+            onPointsBalanceChange={(nextBal) => {
+              setSummary((prev) =>
+                prev && prev.account && prev.account.pointsBalance !== nextBal
+                  ? { ...prev, account: { ...prev.account, pointsBalance: nextBal } }
+                  : prev
+              );
+            }}
           />
         )}
 
