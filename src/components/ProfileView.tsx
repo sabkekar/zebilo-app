@@ -44,6 +44,7 @@ import {
 import { AddressMapPicker } from './AddressMapPicker';
 import { FavoritesModal } from './FavoritesModal';
 import { NotificationPreferencesCard } from './NotificationPreferencesCard';
+import { ProfileCompletionCard } from './ProfileCompletionCard';
 import { InviteWalletModal } from './InviteWalletModal';
 import { SupportFaqModal } from './SupportFaqModal';
 import { UserAvatarGraphic, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
@@ -56,6 +57,8 @@ interface ProfileViewProps {
   walletBalance?: number;
   loyaltyPointsBalance?: number;
   loyaltyEnabled?: boolean;
+  profileCompletionRewardEnabled?: boolean;
+  profileCompletionRewardPoints?: number;
   orders: AppOrder[];
   favoritesCount: number;
   favoriteProducts: AppProduct[];
@@ -83,6 +86,8 @@ interface ProfileViewProps {
   onDeleteAddress?: (addressId: string) => void;
   onSetDefaultAddress?: (addressId: string) => void;
   onWalletBalanceSync?: (balance: number) => void;
+  onProfileCompletionRewardAwarded?: (points: number) => void;
+  onExtendedProfileSynced?: (payload: { name?: string; email?: string }) => void;
   onUpdateProfile: (payload: {
     name: string;
     email?: string;
@@ -164,8 +169,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onDeleteAddress,
   onSetDefaultAddress,
   onWalletBalanceSync,
+  onProfileCompletionRewardAwarded,
+  onExtendedProfileSynced,
   onUpdateProfile,
   onLogout,
+  profileCompletionRewardEnabled = false,
+  profileCompletionRewardPoints = 50,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [editProfileOpen, setEditProfileOpen] = useState(false);
@@ -497,6 +506,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Profile Completion Card (all extra fields optional) */}
+      <ProfileCompletionCard
+        userName={userName}
+        userEmail={userEmail}
+        addresses={addresses}
+        rewardConfigEnabled={profileCompletionRewardEnabled}
+        rewardConfigPoints={profileCompletionRewardPoints}
+        onOpenAddresses={() => setAddressesModalOpen(true)}
+        onRewardAwarded={onProfileCompletionRewardAwarded}
+        onProfileSynced={onExtendedProfileSynced}
+      />
 
       {/* My Orders Quick Status Card */}
       <div className="bg-white rounded-3xl border border-slate-200/80 p-4 space-y-3">

@@ -4669,4 +4669,83 @@ export async function getLoyaltyRulesCenter(): Promise<{
   }
 }
 
+export async function getExtendedCustomerProfile(): Promise<
+  import('./storeLogic').ExtendedProfileData
+> {
+  const fallback: import('./storeLogic').ExtendedProfileData = {
+    ok: false,
+    gender: '',
+    householdSize: '',
+    interests: [],
+    birthday: null,
+    birthdayLocked: false,
+    hasMappedAddress: false,
+    completionPercent: 0,
+    missingFields: ['name', 'birthday', 'address', 'email', 'gender', 'household', 'interests'],
+    rewardEnabled: false,
+    rewardPoints: 0,
+    rewardClaimed: false,
+  };
+  return fetchLoyaltyGet(
+    '/api/store/profile/extended',
+    '/wp-json/zabilo/v1/customer/profile-extended',
+    fallback
+  );
+}
 
+export async function saveExtendedCustomerProfile(payload: {
+  name?: string;
+  email?: string;
+  gender?: import('./storeLogic').ProfileGender;
+  householdSize?: import('./storeLogic').ProfileHouseholdSize;
+  interests?: import('./storeLogic').ProfileInterestSlug[];
+  birthday?: import('./storeLogic').ProfileBirthdayValue | null;
+}): Promise<import('./storeLogic').ExtendedProfileData> {
+  const fallback: import('./storeLogic').ExtendedProfileData = {
+    ok: false,
+    gender: payload.gender || '',
+    householdSize: payload.householdSize || '',
+    interests: payload.interests || [],
+    birthday: payload.birthday || null,
+    completionPercent: 0,
+    missingFields: [],
+    rewardEnabled: false,
+    rewardPoints: 0,
+    rewardClaimed: false,
+    message: 'خطا در ارتباط با سرور. لطفاً دوباره تلاش کنید.',
+  };
+
+  if (await hasBackendServer()) {
+    try {
+      const res = await fetch('/api/store/profile/extended', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== 'object') return fallback;
+      return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+    } catch {
+      return fallback;
+    }
+  }
+
+  const token = await ensureNativeTokenLoaded();
+  if (!token) return { ...fallback, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' };
+  try {
+    const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/customer/profile-extended`, {
+      method: 'POST',
+      headers: buildWpCustomerHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return fallback;
+    return { ...fallback, ...data, ok: res.ok && Boolean(data.ok) };
+  } catch {
+    return fallback;
+  }
+}

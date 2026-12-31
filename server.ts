@@ -3722,6 +3722,59 @@ async function startServer() {
     }
   });
 
+  app.get('/api/store/profile/extended', async (req, res) => {
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.status(503).json({ ok: false, message: 'سرویس پروفایل پیشرفته در دسترس نیست.' });
+      return;
+    }
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/customer/profile-extended`, {
+        headers: buildWpAuthHeaders(session.wpToken),
+        signal: AbortSignal.timeout(7000),
+      });
+      const data = (await remote.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
+      res.status(remote.ok ? 200 : remote.status).json(data);
+    } catch {
+      res.status(503).json({ ok: false, message: 'عدم دسترسی موقت به اطلاعات تکمیلی پروفایل.' });
+    }
+  });
+
+  app.post('/api/store/profile/extended', async (req, res) => {
+    if (!verifySameOriginOrHeader(req)) {
+      res.status(403).json({ ok: false, message: 'درخواست نامعتبر است.' });
+      return;
+    }
+    const session = readVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ ok: false, message: 'لطفاً ابتدا وارد حساب کاربری شوید.' });
+      return;
+    }
+    if (!session.wpToken) {
+      res.status(503).json({ ok: false, message: 'سرویس پروفایل پیشرفته در دسترس نیست.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl);
+    try {
+      const remote = await fetch(`${siteUrl}/wp-json/zabilo/v1/customer/profile-extended`, {
+        method: 'POST',
+        headers: buildWpAuthHeaders(session.wpToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = (await remote.json().catch(() => ({ ok: false }))) as Record<string, unknown>;
+      res.status(remote.ok ? 200 : remote.status).json(data);
+    } catch {
+      res.status(503).json({ ok: false, message: 'خطا در ذخیره اطلاعات تکمیلی پروفایل.' });
+    }
+  });
+
   app.get('/api/store/crm/my-offers', async (req, res) => {
     const session = readVerifiedSession(req);
     if (!session) {

@@ -297,61 +297,310 @@ function zabilo_crm_render_tab_automations() {
   $logs = $wpdb->get_results("SELECT * FROM {$tables['automation_logs']} ORDER BY id DESC LIMIT 40", ARRAY_A);
   $triggers = zabilo_crm_automation_triggers();
   $actions = zabilo_crm_automation_actions();
+  $segments = function_exists('zabilo_crm_get_segments') ? zabilo_crm_get_segments(false) : array();
+
+  $edit_id = absint($_GET['edit_id'] ?? 0);
+  $editing = null;
+  if ($edit_id > 0) {
+    foreach ($autos as $row) {
+      if ((int) ($row['id'] ?? 0) === $edit_id) {
+        $editing = $row;
+        break;
+      }
+    }
+  }
+  $e_cond = $editing ? json_decode((string) ($editing['conditions_json'] ?? '{}'), true) : array();
+  if (!is_array($e_cond)) $e_cond = array();
+  $e_cfg = $editing ? json_decode((string) ($editing['action_config_json'] ?? '{}'), true) : array();
+  if (!is_array($e_cfg)) $e_cfg = array();
+
+  $val_name = (string) ($editing['name'] ?? '');
+  $val_trigger = (string) ($editing['trigger_event'] ?? 'inactivity');
+  $val_action = (string) ($editing['action_type'] ?? 'in_app_notification');
+  $val_delay = (int) ($editing['delay_minutes'] ?? 0);
+  $val_max = (int) ($editing['max_per_user'] ?? 1);
+  $val_active = $editing ? !empty($editing['is_active']) : true;
+  $val_inact_days = (int) ($e_cond['inactivity_days'] ?? 30);
+  $val_min_order = (int) ($e_cond['min_order_amount'] ?? 0);
+  $val_bday_offset = (int) ($e_cond['birthday_offset_days'] ?? 0);
+  $val_exp_warn = (int) ($e_cond['expiry_warn_days'] ?? 7);
+  $val_seg = (string) ($e_cond['segment_slug'] ?? '');
+  $val_title = (string) ($e_cfg['title'] ?? '');
+  $val_body = (string) ($e_cfg['body'] ?? '');
+  $val_target_url = (string) ($e_cfg['target_url'] ?? '');
+  $val_coupon_type = (string) ($e_cfg['coupon_type'] ?? 'percent');
+  $val_coupon_amt = (float) ($e_cfg['coupon_amount'] ?? 10);
+  $val_coupon_days = (int) ($e_cfg['coupon_expiry_days'] ?? 14);
+  $val_points = (int) ($e_cfg['points_amount'] ?? 50);
+  $val_assign_seg = (string) ($e_cfg['assign_segment_slug'] ?? '');
+
+  $base_auto_url = admin_url('admin.php?page=zabilo-smart-crm&tab=automations');
   ?>
+  <style>
+    .zabilo-auto-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px 16px; }
+    .zabilo-auto-full { grid-column: 1 / -1; }
+    .zabilo-auto-section { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:14px; }
+    .zabilo-auto-section-title { font-size:12.5px; font-weight:700; color:#0f7b33; margin:0 0 10px; }
+    .zabilo-auto-hidden { display:none !important; }
+    @media (max-width: 780px) { .zabilo-auto-grid { grid-template-columns:1fr; } }
+  </style>
   <div class="zabilo-crm-card">
-    <h3>ایجاد گردش‌کار اتوماسیون بازاریابی</h3>
-    <form method="post" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;align-items:end;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+      <h3 style="margin:0;"><?php echo $editing ? ('ویرایش گردش‌کار #' . (int) $editing['id']) : 'ایجاد گردش‌کار اتوماسیون بازاریابی'; ?></h3>
+      <?php if ($editing) : ?>
+        <a href="<?php echo esc_url($base_auto_url); ?>" class="button">انصراف از ویرایش</a>
+      <?php endif; ?>
+    </div>
+    <p class="zabilo-crm-card-sub">بر اساس رویداد محرک و اقدام انتخابی، فقط فیلدهای مرتبط نمایش داده می‌شوند.</p>
+    <form method="post" id="zabilo-auto-form">
       <?php wp_nonce_field('zabilo_crm_auto_nonce'); ?>
-      <label>نام گردش‌کار<br><input type="text" name="name" required style="width:100%;"></label>
-      <label>رویداد محرک<br><select name="trigger_event" style="width:100%;"><?php foreach ($triggers as $k => $v) echo '<option value="' . esc_attr($k) . '">' . esc_html($v) . '</option>'; ?></select></label>
-      <label>اقدام<br><select name="action_type" style="width:100%;"><?php foreach ($actions as $k => $v) echo '<option value="' . esc_attr($k) . '">' . esc_html($v) . '</option>'; ?></select></label>
-      <label>تأخیر (دقیقه)<br><input type="number" name="delay_minutes" value="0" min="0" style="width:100%;"></label>
-      <label>سقف اجرا به ازای کاربر<br><input type="number" name="max_per_user" value="1" min="1" style="width:100%;"></label>
-      <label>عنوان اعلان/ایمیل<br><input type="text" name="action_title" style="width:100%;"></label>
-      <label>متن پیام<br><input type="text" name="action_body" style="width:100%;"></label>
-      <label>امتیاز هدیه (اختیاری)<br><input type="number" name="points_amount" value="0" min="0" style="width:100%;"></label>
-      <label><input type="checkbox" name="is_active" value="1"> فعال</label>
-      <button type="submit" name="zabilo_crm_save_automation" class="button button-primary">ثبت گردش‌کار</button>
+      <input type="hidden" name="id" value="<?php echo $editing ? (int) $editing['id'] : 0; ?>">
+      <div class="zabilo-auto-grid">
+        <label>
+          <span class="zabilo-crm-field-label">نام گردش‌کار</span>
+          <input type="text" name="name" value="<?php echo esc_attr($val_name); ?>" placeholder="مثلاً: هدیه تولد یا یادآوری ۳۰ روزه" required style="width:100%;">
+        </label>
+        <label>
+          <span class="zabilo-crm-field-label">گروه هدف (اختیاری)</span>
+          <select name="segment_slug" style="width:100%;">
+            <option value="">همه مشتریان</option>
+            <?php foreach ($segments as $sg) : ?>
+              <option value="<?php echo esc_attr((string) $sg['slug']); ?>" <?php selected($val_seg, (string) $sg['slug']); ?>><?php echo esc_html((string) $sg['name']); ?></option>
+            <?php endforeach; ?>
+          </select>
+        </label>
+
+        <div class="zabilo-auto-section">
+          <p class="zabilo-auto-section-title">۱. شرط اجرا (رویداد محرک)</p>
+          <div style="display:grid;gap:10px;">
+            <label>
+              <span class="zabilo-crm-field-label">رویداد محرک</span>
+              <select name="trigger_event" id="zabilo-auto-trigger" style="width:100%;">
+                <?php foreach ($triggers as $k => $v) : ?>
+                  <option value="<?php echo esc_attr($k); ?>" <?php selected($val_trigger, $k); ?>><?php echo esc_html($v); ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+            <label data-trigger-field="inactivity">
+              <span class="zabilo-crm-field-label">تعداد روز عدم خرید</span>
+              <input type="number" name="inactivity_days" value="<?php echo esc_attr((string) max(1, $val_inact_days)); ?>" min="1" max="365" style="width:100%;">
+            </label>
+            <label data-trigger-field="order_amount">
+              <span class="zabilo-crm-field-label">حداقل مبلغ سفارش (تومان، ۰ = بدون محدودیت)</span>
+              <input type="number" name="min_order_amount" value="<?php echo esc_attr((string) $val_min_order); ?>" min="0" step="10000" style="width:100%;">
+            </label>
+            <label data-trigger-field="birthday">
+              <span class="zabilo-crm-field-label">زمان اجرا نسبت به تاریخ تولد (۰ = روز تولد، ۱ تا ۳۰ = روز قبل)</span>
+              <input type="number" name="birthday_offset_days" value="<?php echo esc_attr((string) $val_bday_offset); ?>" min="0" max="30" style="width:100%;">
+            </label>
+            <label data-trigger-field="points_expiring">
+              <span class="zabilo-crm-field-label">چند روز قبل از انقضای امتیاز؟</span>
+              <input type="number" name="expiry_warn_days" value="<?php echo esc_attr((string) max(1, $val_exp_warn)); ?>" min="1" max="60" style="width:100%;">
+            </label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <label>
+                <span class="zabilo-crm-field-label">تأخیر اجرا (دقیقه)</span>
+                <input type="number" name="delay_minutes" value="<?php echo esc_attr((string) $val_delay); ?>" min="0" max="43200" style="width:100%;">
+              </label>
+              <label>
+                <span class="zabilo-crm-field-label">سقف اجرا برای هر کاربر</span>
+                <input type="number" name="max_per_user" value="<?php echo esc_attr((string) max(1, $val_max)); ?>" min="1" max="100" style="width:100%;">
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="zabilo-auto-section">
+          <p class="zabilo-auto-section-title">۲. اقدام خودکار</p>
+          <div style="display:grid;gap:10px;">
+            <label>
+              <span class="zabilo-crm-field-label">نوع اقدام</span>
+              <select name="action_type" id="zabilo-auto-action" style="width:100%;">
+                <?php foreach ($actions as $k => $v) : ?>
+                  <option value="<?php echo esc_attr($k); ?>" <?php selected($val_action, $k); ?>><?php echo esc_html($v); ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+            <div data-action-field="message" style="display:grid;gap:10px;">
+              <label>
+                <span class="zabilo-crm-field-label">عنوان پیام</span>
+                <input type="text" name="action_title" value="<?php echo esc_attr($val_title); ?>" placeholder="مثلاً: تولدت مبارک! هدیه ویژه شما آماده است" style="width:100%;">
+              </label>
+              <label>
+                <span class="zabilo-crm-field-label">متن پیام</span>
+                <textarea name="action_body" rows="2" placeholder="متن کامل اعلان یا ایمیل..." style="width:100%;"><?php echo esc_textarea($val_body); ?></textarea>
+              </label>
+              <label>
+                <span class="zabilo-crm-field-label">لینک مقصد (اختیاری)</span>
+                <input type="text" name="action_target_url" dir="ltr" value="<?php echo esc_attr($val_target_url); ?>" placeholder="https://zebilo.ir/..." style="width:100%;">
+              </label>
+            </div>
+            <div data-action-field="coupon" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+              <label>
+                <span class="zabilo-crm-field-label">نوع تخفیف</span>
+                <select name="coupon_type" style="width:100%;">
+                  <option value="percent" <?php selected($val_coupon_type, 'percent'); ?>>درصدی</option>
+                  <option value="fixed_cart" <?php selected($val_coupon_type, 'fixed_cart'); ?>>مبلغی (تومان)</option>
+                </select>
+              </label>
+              <label>
+                <span class="zabilo-crm-field-label">مقدار</span>
+                <input type="number" name="coupon_amount" value="<?php echo esc_attr((string) $val_coupon_amt); ?>" min="0" style="width:100%;">
+              </label>
+              <label>
+                <span class="zabilo-crm-field-label">اعتبار (روز)</span>
+                <input type="number" name="coupon_expiry_days" value="<?php echo esc_attr((string) max(1, $val_coupon_days)); ?>" min="1" style="width:100%;">
+              </label>
+            </div>
+            <label data-action-field="points">
+              <span class="zabilo-crm-field-label">مقدار امتیاز هدیه باشگاه مشتریان</span>
+              <input type="number" name="points_amount" value="<?php echo esc_attr((string) $val_points); ?>" min="0" style="width:100%;">
+            </label>
+            <label data-action-field="segment">
+              <span class="zabilo-crm-field-label">افزودن به گروه مشتریان</span>
+              <select name="assign_segment_slug" style="width:100%;">
+                <option value="">انتخاب گروه...</option>
+                <?php foreach ($segments as $sg) : ?>
+                  <option value="<?php echo esc_attr((string) $sg['slug']); ?>" <?php selected($val_assign_seg, (string) $sg['slug']); ?>><?php echo esc_html((string) $sg['name']); ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="zabilo-auto-full" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:4px;">
+          <label class="zabilo-crm-toggle" style="margin:0;">
+            <input type="checkbox" name="is_active" value="1" <?php checked($val_active); ?>>
+            این گردش‌کار بلافاصله فعال باشد
+          </label>
+          <button type="submit" name="zabilo_crm_save_automation" class="button button-primary button-large">
+            <?php echo $editing ? 'ذخیره تغییرات گردش‌کار' : 'ثبت گردش‌کار'; ?>
+          </button>
+        </div>
+      </div>
     </form>
   </div>
-  <table class="widefat striped" style="margin-bottom:16px;">
-    <thead><tr><th>نام</th><th>محرک</th><th>اقدام</th><th>تأخیر</th><th>تعداد اجرا</th><th>وضعیت</th><th>حذف</th></tr></thead>
+  <script>
+    (function () {
+      var trigEl = document.getElementById('zabilo-auto-trigger');
+      var actEl = document.getElementById('zabilo-auto-action');
+      function syncAutoFields() {
+        var t = trigEl ? trigEl.value : '';
+        var a = actEl ? actEl.value : '';
+        var showTrig = {
+          inactivity: t === 'inactivity',
+          order_amount: t === 'first_order' || t === 'order_completed',
+          birthday: t === 'birthday',
+          points_expiring: t === 'points_expiring'
+        };
+        document.querySelectorAll('[data-trigger-field]').forEach(function (el) {
+          var key = el.getAttribute('data-trigger-field');
+          el.classList.toggle('zabilo-auto-hidden', !showTrig[key]);
+        });
+        var showAct = {
+          message: a === 'in_app_notification' || a === 'push_notification' || a === 'email' || a === 'issue_coupon',
+          coupon: a === 'issue_coupon',
+          points: a === 'award_points',
+          segment: a === 'assign_segment'
+        };
+        document.querySelectorAll('[data-action-field]').forEach(function (el) {
+          var key = el.getAttribute('data-action-field');
+          el.classList.toggle('zabilo-auto-hidden', !showAct[key]);
+        });
+      }
+      if (trigEl) trigEl.addEventListener('change', syncAutoFields);
+      if (actEl) actEl.addEventListener('change', syncAutoFields);
+      syncAutoFields();
+    })();
+  </script>
+
+  <div class="zabilo-crm-table-scroll" style="margin-bottom:16px;">
+  <table class="widefat striped">
+    <thead><tr><th>نام</th><th>محرک</th><th>شرط</th><th>اقدام</th><th>تأخیر</th><th>اجرا</th><th>وضعیت</th><th>عملیات</th></tr></thead>
     <tbody>
-    <?php foreach ($autos as $a) : ?>
+    <?php if (empty($autos)) : ?>
+      <tr><td colspan="8" style="text-align:center;color:#64748b;padding:18px;">هنوز گردش‌کاری ثبت نشده است.</td></tr>
+    <?php else : foreach ($autos as $a) :
+      $ac = json_decode((string) ($a['conditions_json'] ?? '{}'), true);
+      if (!is_array($ac)) $ac = array();
+      $af = json_decode((string) ($a['action_config_json'] ?? '{}'), true);
+      if (!is_array($af)) $af = array();
+      $cond_parts = array();
+      if ($a['trigger_event'] === 'inactivity' && !empty($ac['inactivity_days'])) {
+        $cond_parts[] = 'عدم خرید ' . (int) $ac['inactivity_days'] . ' روز';
+      } elseif ($a['trigger_event'] === 'birthday') {
+        $off = (int) ($ac['birthday_offset_days'] ?? 0);
+        $cond_parts[] = $off > 0 ? ($off . ' روز قبل از تولد') : 'در روز تولد';
+      } elseif ($a['trigger_event'] === 'points_expiring') {
+        $cond_parts[] = max(1, (int) ($ac['expiry_warn_days'] ?? 7)) . ' روز قبل انقضا';
+      } elseif (($a['trigger_event'] === 'first_order' || $a['trigger_event'] === 'order_completed') && !empty($ac['min_order_amount'])) {
+        $cond_parts[] = 'حداقل ' . number_format((int) $ac['min_order_amount']) . ' ت';
+      }
+      if (!empty($ac['segment_slug'])) {
+        $cond_parts[] = 'گروه: ' . $ac['segment_slug'];
+      }
+      $act_summary = $actions[$a['action_type']] ?? $a['action_type'];
+      if ($a['action_type'] === 'award_points' && !empty($af['points_amount'])) {
+        $act_summary .= ' (' . (int) $af['points_amount'] . ')';
+      } elseif ($a['action_type'] === 'issue_coupon' && !empty($af['coupon_amount'])) {
+        $act_summary .= ' (' . (float) $af['coupon_amount'] . (($af['coupon_type'] ?? 'percent') === 'fixed_cart' ? ' ت' : '٪') . ')';
+      }
+    ?>
       <tr>
-        <td><?php echo esc_html($a['name']); ?></td>
+        <td><strong><?php echo esc_html($a['name']); ?></strong></td>
         <td><?php echo esc_html($triggers[$a['trigger_event']] ?? $a['trigger_event']); ?></td>
-        <td><?php echo esc_html($actions[$a['action_type']] ?? $a['action_type']); ?></td>
+        <td><?php echo !empty($cond_parts) ? esc_html(implode(' | ', $cond_parts)) : '—'; ?></td>
+        <td><?php echo esc_html($act_summary); ?></td>
         <td><?php echo (int) $a['delay_minutes']; ?> دقیقه</td>
         <td><?php echo (int) $a['executions_count']; ?></td>
-        <td><?php echo !empty($a['is_active']) ? 'فعال' : 'غیرفعال'; ?></td>
         <td>
-          <form method="post">
+          <span class="zabilo-crm-badge <?php echo !empty($a['is_active']) ? 'zabilo-crm-badge-ok' : 'zabilo-crm-badge-warn'; ?>">
+            <?php echo !empty($a['is_active']) ? 'فعال' : 'غیرفعال'; ?>
+          </span>
+        </td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <a href="<?php echo esc_url($base_auto_url . '&edit_id=' . (int) $a['id']); ?>" class="button button-small">ویرایش</a>
+          <form method="post" style="display:inline;">
+            <?php wp_nonce_field('zabilo_crm_auto_toggle_nonce'); ?>
+            <input type="hidden" name="automation_id" value="<?php echo (int) $a['id']; ?>">
+            <button type="submit" name="zabilo_crm_toggle_automation" class="button button-small">
+              <?php echo !empty($a['is_active']) ? 'توقف' : 'فعال‌سازی'; ?>
+            </button>
+          </form>
+          <form method="post" style="display:inline;">
             <?php wp_nonce_field('zabilo_crm_auto_del_nonce'); ?>
             <input type="hidden" name="automation_id" value="<?php echo (int) $a['id']; ?>">
             <button type="submit" name="zabilo_crm_delete_automation" class="button button-small">حذف</button>
           </form>
         </td>
       </tr>
-    <?php endforeach; ?>
+    <?php endforeach; endif; ?>
     </tbody>
   </table>
-  <h4>آخرین گزارش‌های اجرای اتوماسیون</h4>
-  <table class="widefat striped">
-    <thead><tr><th>گردش‌کار</th><th>کاربر</th><th>کلید یکتا</th><th>وضعیت</th><th>توضیح</th><th>زمان</th></tr></thead>
-    <tbody>
-    <?php foreach ((array) $logs as $lg) : ?>
-      <tr>
-        <td>#<?php echo (int) $lg['automation_id']; ?></td>
-        <td>#<?php echo (int) $lg['user_id']; ?></td>
-        <td><small><?php echo esc_html($lg['event_key']); ?></small></td>
-        <td><?php echo esc_html($lg['status']); ?></td>
-        <td><?php echo esc_html($lg['result_note']); ?></td>
-        <td><?php echo esc_html($lg['scheduled_for']); ?></td>
-      </tr>
-    <?php endforeach; ?>
-    </tbody>
-  </table>
+  </div>
+
+  <div class="zabilo-crm-card">
+    <h3>آخرین گزارش‌های اجرای اتوماسیون</h3>
+    <div class="zabilo-crm-table-scroll">
+    <table class="widefat striped">
+      <thead><tr><th>گردش‌کار</th><th>کاربر</th><th>کلید یکتا</th><th>وضعیت</th><th>توضیح</th><th>زمان</th></tr></thead>
+      <tbody>
+      <?php if (empty($logs)) : ?>
+        <tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">هنوز گزارشی ثبت نشده است.</td></tr>
+      <?php else : foreach ((array) $logs as $lg) : ?>
+        <tr>
+          <td>#<?php echo (int) $lg['automation_id']; ?></td>
+          <td>#<?php echo (int) $lg['user_id']; ?></td>
+          <td><small dir="ltr"><?php echo esc_html($lg['event_key']); ?></small></td>
+          <td><?php echo esc_html($lg['status']); ?></td>
+          <td><?php echo esc_html($lg['result_note']); ?></td>
+          <td dir="ltr"><?php echo esc_html($lg['scheduled_for']); ?></td>
+        </tr>
+      <?php endforeach; endif; ?>
+      </tbody>
+    </table>
+    </div>
+  </div>
   <?php
 }
 

@@ -2495,6 +2495,15 @@ export default function App() {
             walletBalance={walletBalance}
             loyaltyPointsBalance={loyaltyPointsBalance}
             loyaltyEnabled={Boolean(remoteConfig.loyalty?.enabled || loyaltySummary?.config?.enabled)}
+            profileCompletionRewardEnabled={Boolean(
+              remoteConfig.loyalty?.profileCompletionEnabled ??
+                loyaltySummary?.config?.profileCompletionEnabled
+            )}
+            profileCompletionRewardPoints={
+              remoteConfig.loyalty?.profileCompletionPoints ??
+              loyaltySummary?.config?.profileCompletionPoints ??
+              50
+            }
             orders={orders}
             favoritesCount={favoriteProducts.length}
             favoriteProducts={favoriteProducts}
@@ -2545,6 +2554,27 @@ export default function App() {
               });
             }}
             onWalletBalanceSync={handleWalletBalanceSync}
+            onProfileCompletionRewardAwarded={(pts) => {
+              if (pts > 0) {
+                setLoyaltyPointsBalance((prev) => prev + pts);
+              }
+              void getLoyaltySummary('').then((summary) => {
+                if (summary) {
+                  setLoyaltySummary(summary);
+                  setLoyaltyPointsBalance(summary.account?.pointsBalance ?? 0);
+                }
+              });
+            }}
+            onExtendedProfileSynced={({ name, email }) => {
+              if (name && name.trim()) {
+                setUserName(name.trim());
+                window.localStorage.setItem('zabilo_user_name', name.trim());
+              }
+              if (typeof email === 'string' && email.trim()) {
+                setUserEmail(email.trim());
+                window.localStorage.setItem('zabilo_user_email', email.trim());
+              }
+            }}
             onUpdateProfile={async ({ name, email, avatar }) => {
               const res = await updateUserProfile({ name, email, avatar });
               if (!res.ok) {

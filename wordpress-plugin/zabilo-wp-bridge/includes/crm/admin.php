@@ -204,9 +204,15 @@ function zabilo_render_smart_crm_admin_page() {
       $notice = sprintf('عضویت %d گروه مشتریان با حفظ تاریخچه بازمحاسبه شد.', (int) $cnt);
     } elseif (isset($_POST['zabilo_crm_save_automation'])) {
       check_admin_referer('zabilo_crm_auto_nonce');
-      $res = zabilo_crm_save_automation($_POST);
+      $is_editing_auto = !empty($_POST['id']) && absint($_POST['id']) > 0;
+      $res = zabilo_crm_save_automation(wp_unslash($_POST));
       if (is_wp_error($res)) { $notice = $res->get_error_message(); $notice_type = 'error'; }
-      else { $notice = 'گردش‌کار اتوماسیون ثبت شد.'; }
+      else { $notice = $is_editing_auto ? 'گردش‌کار اتوماسیون ویرایش شد.' : 'گردش‌کار اتوماسیون ثبت شد.'; }
+    } elseif (isset($_POST['zabilo_crm_toggle_automation'])) {
+      check_admin_referer('zabilo_crm_auto_toggle_nonce');
+      $next_state = zabilo_crm_toggle_automation($_POST['automation_id'] ?? 0);
+      if ($next_state === false) { $notice = 'گردش‌کار یافت نشد.'; $notice_type = 'error'; }
+      else { $notice = $next_state === 1 ? 'گردش‌کار فعال شد.' : 'گردش‌کار غیرفعال شد.'; }
     } elseif (isset($_POST['zabilo_crm_delete_automation'])) {
       check_admin_referer('zabilo_crm_auto_del_nonce');
       zabilo_crm_delete_automation($_POST['automation_id'] ?? 0);

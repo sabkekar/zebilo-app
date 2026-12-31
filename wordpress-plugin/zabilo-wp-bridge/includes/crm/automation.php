@@ -62,9 +62,11 @@ function zabilo_crm_save_automation($raw) {
   if (!isset($actions[$action])) $action = 'in_app_notification';
 
   $conditions = array(
-    'min_order_amount' => max(0, (int) ($raw['min_order_amount'] ?? 0)),
-    'inactivity_days'  => max(0, (int) ($raw['inactivity_days'] ?? 0)),
-    'segment_slug'     => sanitize_key((string) ($raw['segment_slug'] ?? '')),
+    'min_order_amount'     => max(0, (int) ($raw['min_order_amount'] ?? 0)),
+    'inactivity_days'      => max(0, min(365, (int) ($raw['inactivity_days'] ?? 0))),
+    'birthday_offset_days' => max(0, min(30, (int) ($raw['birthday_offset_days'] ?? 0))),
+    'expiry_warn_days'     => max(1, min(60, (int) ($raw['expiry_warn_days'] ?? 7))),
+    'segment_slug'         => sanitize_key((string) ($raw['segment_slug'] ?? '')),
   );
   $action_cfg = array(
     'title'             => sanitize_text_field((string) ($raw['action_title'] ?? $name)),
@@ -113,6 +115,25 @@ function zabilo_crm_delete_automation($id) {
   $wpdb->delete($tables['automation_logs'], array('automation_id' => $aid), array('%d'));
   $wpdb->delete($tables['automations'], array('id' => $aid), array('%d'));
   return true;
+}
+
+function zabilo_crm_toggle_automation($id) {
+  global $wpdb;
+  $aid = absint($id);
+  if ($aid <= 0) return false;
+  zabilo_ensure_crm_tables();
+  $tables = zabilo_crm_tables();
+  $row = $wpdb->get_row($wpdb->prepare(
+    "SELECT id, is_active FROM {$tables['automations']} WHERE id = %d LIMIT 1",
+    $aid
+  ), ARRAY_A);
+  if (!is_array($row)) return false;
+  $next = !empty($row['is_active']) ? 0 : 1;
+  $wpdb->update($tables['automations'], array(
+    'is_active'  => $next,
+    'updated_at' => current_time('mysql', true),
+  ), array('id' => $aid));
+  return $next;
 }
 
 /**
@@ -224,9 +245,16 @@ function zabilo_crm_execute_automation_log($log_id) {
 
     if ($action === 'in_app_notification' || $action === 'push_notification') {
       $want_push = ($action === 'push_notification');
+      $ev_type_map = array(
+        'inactivity'      => 'winback',
+        'tier_upgrade'    => 'tier_upgrade',
+        'birthday'        => 'reward',
+        'points_expiring' => 'points_expiry',
+      );
+      $notif_type_resolved = $ev_type_map[(string) $log['trigger_event']] ?? 'offer';
       $notif_res = zabilo_crm_create_notification(array(
         'user_id'    => $uid,
-        'notif_type' => ($log['trigger_event'] === 'inactivity' ? 'winback' : ($log['trigger_event'] === 'tier_upgrade' ? 'tier_upgrade' : 'offer')),
+        'notif_type' => $notif_type_resolved,
         'title'      => (string) ($cfg['title'] ?? $auto['name']),
         'body'       => (string) ($cfg['body'] ?? 'پیشنهاد ویژه زبیلو برای شما آماده است.'),
         'target_url' => (string) ($cfg['target_url'] ?? ''),
@@ -379,7 +407,7 @@ function zabilo_crm_run_automation_cron() {
     }
   }
 
-  // Scan inactivity workflows idempotently per month window
+  // 1) Scan inactivity workflows idempotently per month window
   $inact_autos = $wpdb->get_results(
     "SELECT * FROM {$tables['automations']} WHERE trigger_event = 'inactivity' AND is_active = 1",
     ARRAY_A
@@ -387,7 +415,7 @@ function zabilo_crm_run_automation_cron() {
   $period_tag = gmdate('Y_m');
   foreach ((array) $inact_autos as $auto) {
     $cond = json_decode((string) ($auto['conditions_json'] ?? '{}'), true);
-    $min_days = max(14, (int) ($cond['inactivity_days'] ?? 60));
+    $min_days = max(1, (int) ($cond['inactivity_days'] ?? 30));
     $uids = $wpdb->get_col($wpdb->prepare(
       "SELECT user_id FROM {$tables['profiles']}
        WHERE successful_orders >= 1 AND days_since_last_order >= %d
@@ -396,6 +424,87 @@ function zabilo_crm_run_automation_cron() {
     ));
     foreach ((array) $uids as $uid_raw) {
       zabilo_crm_trigger_event('inactivity', absint($uid_raw), 'inactivity_' . $min_days . '_' . $period_tag);
+    }
+  }
+
+  // 2) Scan birthday workflows using Loyalty birthdays table (supports Jalali + leap years + offset days)
+  $bday_autos = $wpdb->get_results(
+    "SELECT * FROM {$tables['automations']} WHERE trigger_event = 'birthday' AND is_active = 1",
+    ARRAY_A
+  );
+  if (!empty($bday_autos) && function_exists('zabilo_loyalty_p3_tables') && function_exists('zabilo_gregorian_to_jalali')) {
+    if (function_exists('zabilo_ensure_loyalty_phase3_tables')) {
+      zabilo_ensure_loyalty_phase3_tables();
+    }
+    $lt_p3 = zabilo_loyalty_p3_tables();
+    $base_ts = current_time('timestamp');
+    foreach ((array) $bday_autos as $auto) {
+      $cond = json_decode((string) ($auto['conditions_json'] ?? '{}'), true);
+      $offset = max(0, min(30, (int) ($cond['birthday_offset_days'] ?? 0)));
+      $target_ts = $base_ts + ($offset * DAY_IN_SECONDS);
+      $ty = (int) gmdate('Y', $target_ts);
+      $tm = (int) gmdate('n', $target_ts);
+      $td = (int) gmdate('j', $target_ts);
+      $tj = zabilo_gregorian_to_jalali($ty, $tm, $td);
+      $tjy = (int) ($tj['year'] ?? 1405);
+      $tjm = (int) ($tj['month'] ?? 1);
+      $tjd = (int) ($tj['day'] ?? 1);
+      $is_leap = function_exists('zabilo_is_jalali_leap_year') ? zabilo_is_jalali_leap_year($tjy) : false;
+
+      $greg_uids = $wpdb->get_col($wpdb->prepare(
+        "SELECT user_id FROM {$lt_p3['birthdays']} WHERE calendar_type = 'gregorian' AND birth_month = %d AND birth_day = %d LIMIT %d",
+        $tm, $td, $batch
+      ));
+      if ($tjm === 12 && $tjd === 29 && !$is_leap) {
+        $jal_uids = $wpdb->get_col($wpdb->prepare(
+          "SELECT user_id FROM {$lt_p3['birthdays']} WHERE calendar_type = 'jalali' AND birth_month = 12 AND birth_day IN (29, 30) LIMIT %d",
+          $batch
+        ));
+      } else {
+        $jal_uids = $wpdb->get_col($wpdb->prepare(
+          "SELECT user_id FROM {$lt_p3['birthdays']} WHERE calendar_type = 'jalali' AND birth_month = %d AND birth_day = %d LIMIT %d",
+          $tjm, $tjd, $batch
+        ));
+      }
+      $seen = array();
+      foreach (array_merge((array) $greg_uids, (array) $jal_uids) as $uid_raw) {
+        $uid_clean = absint($uid_raw);
+        if ($uid_clean <= 0 || isset($seen[$uid_clean])) continue;
+        $seen[$uid_clean] = true;
+        zabilo_crm_trigger_event('birthday', $uid_clean, 'bday_' . $tjy . '_off' . $offset, array('birthday_offset_days' => $offset));
+      }
+    }
+  }
+
+  // 3) Scan points_expiring workflows using central Loyalty transactions table
+  $exp_autos = $wpdb->get_results(
+    "SELECT * FROM {$tables['automations']} WHERE trigger_event = 'points_expiring' AND is_active = 1",
+    ARRAY_A
+  );
+  if (!empty($exp_autos) && function_exists('zabilo_loyalty_tables')) {
+    $lt = zabilo_loyalty_tables();
+    $week_tag = gmdate('o_W');
+    $now_ts = time();
+    foreach ((array) $exp_autos as $auto) {
+      $cond = json_decode((string) ($auto['conditions_json'] ?? '{}'), true);
+      $warn_days = max(1, min(60, (int) ($cond['expiry_warn_days'] ?? 7)));
+      $warn_until = gmdate('Y-m-d H:i:s', $now_ts + ($warn_days * DAY_IN_SECONDS));
+      $uids = $wpdb->get_col($wpdb->prepare(
+        "SELECT DISTINCT t.user_id
+         FROM {$lt['txs']} t
+         INNER JOIN {$lt['accounts']} a ON a.user_id = t.user_id
+         WHERE t.points > 0
+           AND t.expired_flag = 0
+           AND t.expires_at IS NOT NULL
+           AND t.expires_at > %s
+           AND t.expires_at <= %s
+           AND a.points_balance > 0
+         LIMIT %d",
+        $now, $warn_until, $batch
+      ));
+      foreach ((array) $uids as $uid_raw) {
+        zabilo_crm_trigger_event('points_expiring', absint($uid_raw), 'expwarn_' . $warn_days . '_' . $week_tag, array('expiry_warn_days' => $warn_days));
+      }
     }
   }
 

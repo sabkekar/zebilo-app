@@ -36,6 +36,9 @@ function zabilo_loyalty_default_settings() {
     'campaign_stacking_mode'    => 'best_only', // best_only | stack_all | stack_marked
     'missions_enabled'          => false,
     'rewards_enabled'           => false,
+    // One-time automatic reward when customer reaches 100% profile completion
+    'profile_completion_enabled'=> false,
+    'profile_completion_points' => 50,
   );
 }
 
@@ -85,6 +88,8 @@ function zabilo_loyalty_sanitize_settings($raw) {
     'campaign_stacking_mode'      => in_array(($src['campaign_stacking_mode'] ?? ''), array('best_only', 'stack_all', 'stack_marked'), true) ? (string) $src['campaign_stacking_mode'] : 'best_only',
     'missions_enabled'            => !empty($src['missions_enabled']),
     'rewards_enabled'             => !empty($src['rewards_enabled']),
+    'profile_completion_enabled'  => !empty($src['profile_completion_enabled']),
+    'profile_completion_points'   => max(0, min(100000, (int) ($src['profile_completion_points'] ?? $defaults['profile_completion_points']))),
   );
 }
 
@@ -129,6 +134,8 @@ function zabilo_build_loyalty_public_config($settings = null) {
     'campaignStackingMode'     => (string) $s['campaign_stacking_mode'],
     'missionsEnabled'          => !empty($s['missions_enabled']),
     'rewardsEnabled'           => !empty($s['rewards_enabled']),
+    'profileCompletionEnabled' => !empty($s['profile_completion_enabled']),
+    'profileCompletionPoints'  => (int) $s['profile_completion_points'],
   );
 }
 

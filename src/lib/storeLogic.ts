@@ -363,6 +363,8 @@ export interface LoyaltyConfig {
   campaignStackingMode?: 'best_only' | 'stack_all' | 'stack_marked';
   missionsEnabled?: boolean;
   rewardsEnabled?: boolean;
+  profileCompletionEnabled?: boolean;
+  profileCompletionPoints?: number;
 }
 
 export type LoyaltyTxType =
@@ -6423,3 +6425,187 @@ export function rehydrateAiChatMessages(
     return { ...msg, items: nextItems };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Extended Customer Profile Completion (All fields optional except signup name)
+// ---------------------------------------------------------------------------
+
+export type ProfileGender = '' | 'male' | 'female' | 'unspecified';
+export type ProfileHouseholdSize = '' | '1' | '2' | '3_4' | '5_plus';
+export type ProfileInterestSlug =
+  | 'breakfast_dairy'
+  | 'meat_protein'
+  | 'organic_healthy'
+  | 'diet_low_sugar'
+  | 'baby_kids'
+  | 'snacks_party'
+  | 'cleaning_hygiene';
+
+export type ProfileCompletionFieldKey =
+  | 'name'
+  | 'birthday'
+  | 'address'
+  | 'email'
+  | 'gender'
+  | 'household'
+  | 'interests';
+
+export interface ProfileBirthdayValue {
+  year: number;
+  month: number;
+  day: number;
+  calendarType: 'jalali' | 'gregorian';
+}
+
+export interface ExtendedProfileData {
+  ok?: boolean;
+  name?: string;
+  email?: string;
+  gender: ProfileGender;
+  householdSize: ProfileHouseholdSize;
+  interests: ProfileInterestSlug[];
+  birthday: ProfileBirthdayValue | null;
+  birthdayLocked?: boolean;
+  birthdayChangesLeft?: number;
+  hasMappedAddress?: boolean;
+  completionPercent: number;
+  missingFields: ProfileCompletionFieldKey[];
+  rewardEnabled: boolean;
+  rewardPoints: number;
+  rewardClaimed: boolean;
+  rewardAwarded?: boolean;
+  awardedPoints?: number;
+  birthdayWarning?: string;
+  message?: string;
+}
+
+export const PROFILE_COMPLETION_WEIGHTS: Record<ProfileCompletionFieldKey, number> = {
+  name: 20,
+  birthday: 25,
+  address: 15,
+  email: 10,
+  gender: 10,
+  household: 10,
+  interests: 10,
+};
+
+export const PROFILE_COMPLETION_LABELS: Record<ProfileCompletionFieldKey, string> = {
+  name: 'نام و نام خانوادگی',
+  birthday: 'تاریخ تولد شمسی',
+  address: 'آدرس روی نقشه',
+  email: 'ایمیل',
+  gender: 'جنسیت',
+  household: 'تعداد نفرات خانوار',
+  interests: 'علاقه‌مندی‌های خرید',
+};
+
+export const GENDER_OPTIONS: Array<{ value: Exclude<ProfileGender, ''>; label: string }> = [
+  { value: 'male', label: 'آقا' },
+  { value: 'female', label: 'خانم' },
+  { value: 'unspecified', label: 'ترجیح می‌دهم نگویم' },
+];
+
+export const HOUSEHOLD_SIZE_OPTIONS: Array<{ value: Exclude<ProfileHouseholdSize, ''>; label: string }> = [
+  { value: '1', label: '۱ نفر' },
+  { value: '2', label: '۲ نفر' },
+  { value: '3_4', label: '۳ تا ۴ نفر' },
+  { value: '5_plus', label: '۵ نفر و بیشتر' },
+];
+
+export const PROFILE_INTEREST_OPTIONS: Array<{ slug: ProfileInterestSlug; label: string }> = [
+  { slug: 'breakfast_dairy', label: 'صبحانه و لبنیات' },
+  { slug: 'meat_protein', label: 'گوشت و پروتئین' },
+  { slug: 'organic_healthy', label: 'ارگانیک و سالم' },
+  { slug: 'diet_low_sugar', label: 'رژیمی و کم‌قند' },
+  { slug: 'baby_kids', label: 'کودک و نوزاد' },
+  { slug: 'snacks_party', label: 'تنقلات و مهمانی' },
+  { slug: 'cleaning_hygiene', label: 'شوینده و بهداشتی' },
+];
+
+export const JALALI_BIRTH_MONTH_LABELS: string[] = [
+  'فروردین',
+  'اردیبهشت',
+  'خرداد',
+  'تیر',
+  'مرداد',
+  'شهریور',
+  'مهر',
+  'آبان',
+  'آذر',
+  'دی',
+  'بهمن',
+  'اسفند',
+];
+
+export function isJalaliLeapYear(jy: number): boolean {
+  const y = Math.trunc(jy);
+  const rem = ((y % 33) + 33) % 33;
+  return rem === 1 || rem === 5 || rem === 9 || rem === 13 || rem === 17 || rem === 22 || rem === 26 || rem === 30;
+}
+
+export function getJalaliMonthMaxDays(jy: number, jm: number): number {
+  const m = Math.trunc(jm);
+  if (m >= 1 && m <= 6) return 31;
+  if (m >= 7 && m <= 11) return 30;
+  if (m === 12) return isJalaliLeapYear(jy) ? 30 : 29;
+  return 31;
+}
+
+export function isRealUserEmail(email: string | undefined | null): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@') || !clean.includes('.')) return false;
+  if (
+    clean.endsWith('@zabilo.local') ||
+    clean.endsWith('@otp.zabilo') ||
+    clean.endsWith('@mobile.zabilo') ||
+    clean.endsWith('@example.invalid')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function computeProfileCompletion(input: {
+  name?: string;
+  email?: string;
+  birthday?: ProfileBirthdayValue | null;
+  hasMappedAddress?: boolean;
+  gender?: ProfileGender;
+  householdSize?: ProfileHouseholdSize;
+  interests?: string[];
+}): { percent: number; missingFields: ProfileCompletionFieldKey[]; completedCount: number; totalCount: number } {
+  const checks: Record<ProfileCompletionFieldKey, boolean> = {
+    name: String(input.name || '').trim().length > 0,
+    birthday: Boolean(input.birthday && input.birthday.year > 0 && input.birthday.month > 0 && input.birthday.day > 0),
+    address: Boolean(input.hasMappedAddress),
+    email: isRealUserEmail(input.email),
+    gender: input.gender === 'male' || input.gender === 'female' || input.gender === 'unspecified',
+    household:
+      input.householdSize === '1' ||
+      input.householdSize === '2' ||
+      input.householdSize === '3_4' ||
+      input.householdSize === '5_plus',
+    interests: Array.isArray(input.interests) && input.interests.length > 0,
+  };
+
+  let percent = 0;
+  let completedCount = 0;
+  const missingFields: ProfileCompletionFieldKey[] = [];
+  const keys = Object.keys(PROFILE_COMPLETION_WEIGHTS) as ProfileCompletionFieldKey[];
+  for (const key of keys) {
+    if (checks[key]) {
+      percent += PROFILE_COMPLETION_WEIGHTS[key];
+      completedCount++;
+    } else {
+      missingFields.push(key);
+    }
+  }
+
+  return {
+    percent: Math.min(100, percent),
+    missingFields,
+    completedCount,
+    totalCount: keys.length,
+  };
+}
+

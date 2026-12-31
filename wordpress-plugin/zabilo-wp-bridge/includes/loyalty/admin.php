@@ -73,6 +73,8 @@ function zabilo_render_loyalty_club_admin_page() {
         'campaign_stacking_mode'      => wp_unslash($_POST['campaign_stacking_mode'] ?? 'best_only'),
         'missions_enabled'            => !empty($_POST['missions_enabled']),
         'rewards_enabled'             => !empty($_POST['rewards_enabled']),
+        'profile_completion_enabled'  => !empty($_POST['profile_completion_enabled']),
+        'profile_completion_points'   => wp_unslash($_POST['profile_completion_points'] ?? 50),
       );
       $clean = zabilo_loyalty_sanitize_settings($raw);
       update_option(ZABILO_LOYALTY_SETTINGS_OPTION, $clean, true);
@@ -344,6 +346,21 @@ function zabilo_render_loyalty_club_admin_page() {
           <tr><th>حداکثر امتیاز مصرفی</th><td><input type="number" min="0" step="1" name="max_redeem_points_per_order" value="<?php echo esc_attr((string) $s['max_redeem_points_per_order']); ?>" /> امتیاز</td></tr>
           <tr><th>سقف درصدی از سفارش</th><td><input type="number" min="0" max="100" step="1" name="max_redeem_percent_of_order" value="<?php echo esc_attr((string) $s['max_redeem_percent_of_order']); ?>" /> درصد</td></tr>
           <tr><th>سقف ریالی تخفیف</th><td><input type="number" min="0" step="1000" name="max_redeem_toman_per_order" value="<?php echo esc_attr((string) $s['max_redeem_toman_per_order']); ?>" /> تومان</td></tr>
+        </table>
+
+        <h3 style="color:#0f172a;border-bottom:1px solid #e2e8f0;padding-bottom:8px;">امتیاز تکمیل پروفایل</h3>
+        <table class="form-table">
+          <tr>
+            <th><label for="loy_prof_enabled">پاداش تکمیل ۱۰۰٪ پروفایل</label></th>
+            <td>
+              <label><input id="loy_prof_enabled" type="checkbox" name="profile_completion_enabled" value="1" <?php checked(!empty($s['profile_completion_enabled'])); ?> /> فعال‌سازی امتیاز خودکار تکمیل پروفایل (فقط یک‌بار برای هر کاربر)</label>
+              <p class="description">زمانی که کاربر اطلاعات اختیاری پروفایل (نام، تاریخ تولد شمسی، آدرس روی نقشه، ایمیل، جنسیت، تعداد نفرات خانوار و علاقه‌مندی‌ها) را به ۱۰۰٪ برساند، امتیاز به‌صورت خودکار ثبت می‌شود.</p>
+            </td>
+          </tr>
+          <tr>
+            <th><label for="loy_prof_points">مقدار امتیاز هدیه</label></th>
+            <td><input id="loy_prof_points" type="number" min="0" max="100000" step="1" name="profile_completion_points" style="width:110px;" value="<?php echo esc_attr((string) ($s['profile_completion_points'] ?? 50)); ?>" /> امتیاز</td>
+          </tr>
         </table>
 
         <p class="submit"><button type="submit" class="button button-primary button-large" style="background:#059669;border-color:#047857;">ذخیره تنظیمات باشگاه مشتریان</button></p>

@@ -7,6 +7,11 @@ import {
   applyCartQuantityDelta,
   applyCartQuantitySet,
   AVATAR_PRESET_IDS,
+  computeProfileCompletion,
+  getJalaliMonthMaxDays,
+  isJalaliLeapYear,
+  isRealUserEmail,
+  PROFILE_COMPLETION_WEIGHTS,
   buildCourierMapUrl,
   buildFavoritesBulkAddPlan,
   buildInviteMessage,
@@ -5758,4 +5763,113 @@ test('CRM admin uses clean standard copy without Phase 3 jargon, and Notificatio
   assert.ok(appTsx.includes('onClearAllNotifications='));
   assert.ok(appTsx.includes('getDismissedCrmNotificationIds()'));
 });
+
+test('CRM automation supports dynamic conditional fields, edit/toggle actions, and real birthday & points_expiring Cron triggers', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const autoPhp = fs.readFileSync(path.join(pluginRoot, 'includes/crm/automation.php'), 'utf-8');
+  assert.ok(autoPhp.includes("'birthday_offset_days'"));
+  assert.ok(autoPhp.includes("'expiry_warn_days'"));
+  assert.ok(autoPhp.includes('function zabilo_crm_toggle_automation('));
+  assert.ok(autoPhp.includes("trigger_event = 'birthday'"));
+  assert.ok(autoPhp.includes("trigger_event = 'points_expiring'"));
+  assert.ok(autoPhp.includes('zabilo_loyalty_p3_tables'));
+  assert.ok(autoPhp.includes('zabilo_gregorian_to_jalali'));
+  assert.ok(autoPhp.includes('zabilo_is_jalali_leap_year'));
+  assert.ok(autoPhp.includes("'points_expiry'"));
+
+  const adminPhp = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin.php'), 'utf-8');
+  assert.ok(adminPhp.includes('zabilo_crm_toggle_automation'));
+  assert.ok(adminPhp.includes('گردش‌کار اتوماسیون ویرایش شد.'));
+
+  const tabsPhp = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin-tabs.php'), 'utf-8');
+  assert.ok(tabsPhp.includes('data-trigger-field="inactivity"'));
+  assert.ok(tabsPhp.includes('data-trigger-field="order_amount"'));
+  assert.ok(tabsPhp.includes('data-trigger-field="birthday"'));
+  assert.ok(tabsPhp.includes('data-trigger-field="points_expiring"'));
+  assert.ok(tabsPhp.includes('data-action-field="coupon"'));
+  assert.ok(tabsPhp.includes('data-action-field="points"'));
+  assert.ok(tabsPhp.includes('data-action-field="segment"'));
+  assert.ok(tabsPhp.includes('edit_id='));
+  assert.ok(tabsPhp.includes('zabilo_crm_toggle_automation'));
+  assert.ok(tabsPhp.includes('function syncAutoFields()'));
+});
+
+test('Profile completion scoring sums strictly to 100%, excludes synthetic emails, validates Jalali leap years, and wires one-time Loyalty reward', () => {
+  const weightSum = Object.values(PROFILE_COMPLETION_WEIGHTS).reduce((acc, v) => acc + v, 0);
+  assert.equal(weightSum, 100);
+
+  assert.equal(isJalaliLeapYear(1403), true);
+  assert.equal(isJalaliLeapYear(1404), false);
+  assert.equal(getJalaliMonthMaxDays(1403, 12), 30);
+  assert.equal(getJalaliMonthMaxDays(1404, 12), 29);
+  assert.equal(getJalaliMonthMaxDays(1404, 1), 31);
+  assert.equal(getJalaliMonthMaxDays(1404, 7), 30);
+
+  assert.equal(isRealUserEmail('09121234567@zabilo.local'), false);
+  assert.equal(isRealUserEmail('user@example.com'), true);
+
+  const empty = computeProfileCompletion({});
+  assert.equal(empty.percent, 0);
+  assert.equal(empty.missingFields.length, 7);
+
+  const onlyNameAndSynthEmail = computeProfileCompletion({
+    name: 'احمد',
+    email: '09121234567@zabilo.local',
+  });
+  assert.equal(onlyNameAndSynthEmail.percent, 20);
+  assert.ok(onlyNameAndSynthEmail.missingFields.includes('email'));
+
+  const full = computeProfileCompletion({
+    name: 'احمد پوررستمی',
+    email: 'ahmad@gmail.com',
+    birthday: { year: 1372, month: 4, day: 15, calendarType: 'jalali' },
+    hasMappedAddress: true,
+    gender: 'unspecified',
+    householdSize: '3_4',
+    interests: ['breakfast_dairy'],
+  });
+  assert.equal(full.percent, 100);
+  assert.equal(full.missingFields.length, 0);
+
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+
+  const crmLoader = fs.readFileSync(path.join(pluginRoot, 'includes/crm.php'), 'utf-8');
+  assert.ok(crmLoader.includes("require_once __DIR__ . '/crm/profile-completion.php';"));
+
+  const profPhp = fs.readFileSync(path.join(pluginRoot, 'includes/crm/profile-completion.php'), 'utf-8');
+  assert.ok(profPhp.includes('zabilo_loyalty_save_user_birthday'));
+  assert.ok(profPhp.includes('zabilo_loyalty_credit_points'));
+  assert.ok(profPhp.includes("'profile_complete_' . $uid"));
+  assert.ok(profPhp.includes("'/customer/profile-extended'"));
+  assert.ok(!profPhp.includes('marriage'));
+  assert.ok(!profPhp.includes('delivery_day'));
+
+  const rulesPhp = fs.readFileSync(path.join(pluginRoot, 'includes/loyalty/rules.php'), 'utf-8');
+  assert.ok(rulesPhp.includes("'profile_completion_enabled'"));
+  assert.ok(rulesPhp.includes("'profile_completion_points'"));
+  assert.ok(rulesPhp.includes("'profileCompletionEnabled'"));
+  assert.ok(rulesPhp.includes("'profileCompletionPoints'"));
+
+  const loyAdminPhp = fs.readFileSync(path.join(pluginRoot, 'includes/loyalty/admin.php'), 'utf-8');
+  assert.ok(loyAdminPhp.includes('امتیاز تکمیل پروفایل'));
+  assert.ok(loyAdminPhp.includes('name="profile_completion_enabled"'));
+  assert.ok(loyAdminPhp.includes('name="profile_completion_points"'));
+
+  const serverTs = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(serverTs.includes("app.get('/api/store/profile/extended'"));
+  assert.ok(serverTs.includes("app.post('/api/store/profile/extended'"));
+
+  const profileView = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProfileView.tsx'), 'utf-8');
+  assert.ok(profileView.includes('<ProfileCompletionCard'));
+  const cardTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ProfileCompletionCard.tsx'), 'utf-8');
+  assert.ok(cardTsx.includes('تاریخ تولد شمسی'));
+  assert.ok(cardTsx.includes('جنسیت (اختیاری)'));
+  assert.ok(cardTsx.includes('تعداد نفرات خانوار'));
+  assert.ok(cardTsx.includes('علاقه‌مندی‌های خرید'));
+  assert.ok(!cardTsx.includes('سالگرد ازدواج'));
+  assert.ok(!cardTsx.includes('روز ترجیحی تحویل'));
+});
+
 

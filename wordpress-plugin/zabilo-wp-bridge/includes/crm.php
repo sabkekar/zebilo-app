@@ -18,6 +18,7 @@ require_once __DIR__ . '/crm/recommendations.php';
 require_once __DIR__ . '/crm/sandbox.php';
 require_once __DIR__ . '/crm/hooks.php';
 require_once __DIR__ . '/crm/api.php';
+require_once __DIR__ . '/crm/profile-completion.php';
 
 if (is_admin()) {
   require_once __DIR__ . '/crm/admin-tabs.php';
