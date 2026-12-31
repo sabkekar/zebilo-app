@@ -153,7 +153,7 @@ function zabilo_render_smart_crm_admin_page() {
         'notifications_enabled'   => !empty($_POST['notifications_enabled']),
       ));
       update_option(ZABILO_CRM_SETTINGS_OPTION, zabilo_crm_sanitize_settings($updated), true);
-      $notice = 'تنظیمات ماژول بازاریابی هوشمند با موفقیت ذخیره شد.';
+      $notice = 'تنظیمات بازاریابی هوشمند با موفقیت ذخیره شد.';
     } elseif (isset($_POST['zabilo_crm_save_rfm'])) {
       check_admin_referer('zabilo_crm_rfm_nonce');
       $updated = array_merge($current, array(
@@ -233,7 +233,7 @@ function zabilo_render_smart_crm_admin_page() {
     } elseif (isset($_POST['zabilo_crm_generate_sandbox'])) {
       check_admin_referer('zabilo_crm_sandbox_nonce');
       $cnt = zabilo_crm_generate_test_sandbox(30);
-      $notice = sprintf('%d پروفایل آزمایشی ایزوله (is_test=1) ساخته شد.', (int) $cnt);
+      $notice = sprintf('%d پروفایل آزمایشی ساخته شد.', (int) $cnt);
     } elseif (isset($_POST['zabilo_crm_purge_sandbox'])) {
       check_admin_referer('zabilo_crm_sandbox_nonce');
       $rem = zabilo_crm_purge_test_sandbox();
@@ -316,21 +316,57 @@ function zabilo_render_smart_crm_admin_page() {
     'rfm'             => 'تحلیل RFM',
     'churn'           => 'تشخیص ریزش',
     'automations'     => 'اتوماسیون',
-    'winback'         => 'کمپین Win-Back',
+    'winback'         => 'کمپین بازگشت',
     'recommendations' => 'پیشنهاد محصول',
-    'reports'         => 'گزارش‌ها و تست',
+    'reports'         => 'اعلان‌ها و تست',
   );
   $active_tab = sanitize_key((string) ($_GET['tab'] ?? 'dashboard'));
   if (!isset($tabs[$active_tab])) $active_tab = 'dashboard';
   $days = max(7, min(365, absint($_GET['days'] ?? 30)));
   $include_test = !empty($_GET['include_test']);
   ?>
-  <div class="wrap" dir="rtl">
-    <h1>بازاریابی هوشمند زبیلو (Smart CRM — Phase 3)</h1>
+  <style>
+    .zabilo-crm-wrap { max-width: 1240px; }
+    .zabilo-crm-wrap .zabilo-crm-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:10px 0 14px; }
+    .zabilo-crm-wrap .zabilo-crm-head h1 { margin:0; padding:0; font-size:22px; font-weight:700; color:#0f172a; }
+    .zabilo-crm-wrap .zabilo-crm-head p { margin:4px 0 0; color:#64748b; font-size:13px; }
+    .zabilo-crm-wrap .nav-tab-wrapper { border-bottom:1px solid #dcdcde; margin-bottom:18px; display:flex; flex-wrap:wrap; gap:4px; padding:0; }
+    .zabilo-crm-wrap .nav-tab { margin:0; border:1px solid transparent; border-bottom:2px solid transparent; border-radius:8px 8px 0 0; background:transparent; color:#475569; font-weight:500; padding:9px 14px; transition:all .15s ease; }
+    .zabilo-crm-wrap .nav-tab:hover { background:#f1f5f9; color:#0f172a; }
+    .zabilo-crm-wrap .nav-tab-active, .zabilo-crm-wrap .nav-tab-active:hover { background:#fff; color:#0f7b33; border-color:#dcdcde #dcdcde #fff; border-top:2px solid #0f7b33; font-weight:700; }
+    .zabilo-crm-card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:18px 20px; margin-bottom:16px; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+    .zabilo-crm-card h3 { margin:0 0 12px; font-size:15px; font-weight:700; color:#0f172a; }
+    .zabilo-crm-card-sub { margin:-6px 0 14px; font-size:12.5px; color:#64748b; line-height:1.7; }
+    .zabilo-crm-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:12px; margin-bottom:18px; }
+    .zabilo-crm-kpi { background:#fff; border:1px solid #e2e8f0; border-top:3px solid #cbd5e1; border-radius:10px; padding:14px 16px; box-shadow:0 1px 2px rgba(15,23,42,.03); }
+    .zabilo-crm-kpi-label { font-size:12px; color:#64748b; margin-bottom:6px; }
+    .zabilo-crm-kpi-value { font-size:20px; font-weight:700; color:#0f172a; }
+    .zabilo-crm-toggle-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin-bottom:16px; }
+    .zabilo-crm-toggle { display:flex; align-items:center; gap:8px; padding:9px 12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; font-size:13px; color:#1e293b; }
+    .zabilo-crm-field-label { display:block; font-weight:600; font-size:13px; color:#1e293b; margin-bottom:4px; }
+    .zabilo-crm-wrap input[type="text"], .zabilo-crm-wrap input[type="number"], .zabilo-crm-wrap select, .zabilo-crm-wrap textarea { border-color:#cbd5e1; border-radius:7px; padding:6px 10px; }
+    .zabilo-crm-wrap .button-primary { background:#0f7b33; border-color:#0f7b33; border-radius:7px; padding:2px 16px; min-height:36px; font-weight:600; }
+    .zabilo-crm-wrap .button-primary:hover, .zabilo-crm-wrap .button-primary:focus { background:#0c662a; border-color:#0c662a; }
+    .zabilo-crm-wrap .widefat { border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; }
+    .zabilo-crm-wrap .widefat th { background:#f8fafc; font-weight:600; color:#334155; }
+    .zabilo-crm-badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#f1f5f9; color:#475569; }
+    .zabilo-crm-badge-ok { background:#ecfdf5; color:#047857; }
+    .zabilo-crm-badge-warn { background:#fffbeb; color:#b45309; }
+    .zabilo-crm-badge-err { background:#fef2f2; color:#b91c1c; }
+    .zabilo-crm-filterbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 14px; margin-bottom:16px; }
+    .zabilo-crm-table-scroll { overflow-x:auto; }
+  </style>
+  <div class="wrap zabilo-crm-wrap" dir="rtl">
+    <div class="zabilo-crm-head">
+      <div>
+        <h1>بازاریابی هوشمند زبیلو</h1>
+        <p>مدیریت مشتریان، گروه‌بندی، کمپین‌های بازگشت و ارسال اعلان‌ها</p>
+      </div>
+    </div>
     <?php if ($notice !== '') : ?>
       <div class="notice notice-<?php echo esc_attr($notice_type); ?> is-dismissible"><p><?php echo esc_html($notice); ?></p></div>
     <?php endif; ?>
-    <nav class="nav-tab-wrapper" style="margin-bottom:16px;">
+    <nav class="nav-tab-wrapper">
       <?php foreach ($tabs as $slug => $label) : ?>
         <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=' . $slug)); ?>" class="nav-tab <?php echo $active_tab === $slug ? 'nav-tab-active' : ''; ?>"><?php echo esc_html($label); ?></a>
       <?php endforeach; ?>

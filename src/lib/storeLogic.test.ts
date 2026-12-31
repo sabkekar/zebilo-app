@@ -5725,3 +5725,37 @@ test('CRM manual notification diagnostics harden FCM user_login phone fallback, 
   assert.ok(tabs.includes('name="zabilo_send_push_flag"'));
   assert.ok(tabs.includes('function syncPushFlag()'));
 });
+
+test('CRM admin uses clean standard copy without Phase 3 jargon, and NotificationsDrawer supports single and clear-all deletion', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const admin = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin.php'), 'utf-8');
+  assert.ok(admin.includes('<h1>بازاریابی هوشمند زبیلو</h1>'));
+  assert.ok(!admin.includes('Smart CRM — Phase 3'));
+  assert.ok(admin.includes('.zabilo-crm-card'));
+
+  const tabs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin-tabs.php'), 'utf-8');
+  assert.ok(!tabs.includes('(is_test=1)'));
+  assert.ok(!tabs.includes('90000000+'));
+  assert.ok(!tabs.includes('بدون ادعای AI خارجی'));
+  const reportsTabBody = tabs.slice(tabs.indexOf('function zabilo_crm_render_tab_reports'));
+  assert.ok(reportsTabBody.indexOf('ارسال اعلان دستی') < reportsTabBody.indexOf('داده‌های آزمایشی'));
+
+  const drawer = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsDrawer.tsx'), 'utf-8');
+  assert.ok(drawer.includes('notif-clear-all'));
+  assert.ok(drawer.includes('notif-clear-all-confirm'));
+  assert.ok(drawer.includes('notif-delete-'));
+  assert.ok(drawer.includes('حذف همه'));
+  assert.ok(!drawer.includes('window.confirm'));
+
+  const apiTs = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.ok(apiTs.includes('export function deletePushNotificationLocal'));
+  assert.ok(apiTs.includes('export function clearAllPushNotificationsLocal'));
+  assert.ok(apiTs.includes('export function deleteCrmNotificationLocal'));
+  assert.ok(apiTs.includes('export function clearAllCrmNotificationsLocal'));
+
+  const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(appTsx.includes('onDeleteNotification='));
+  assert.ok(appTsx.includes('onClearAllNotifications='));
+  assert.ok(appTsx.includes('getDismissedCrmNotificationIds()'));
+});
+

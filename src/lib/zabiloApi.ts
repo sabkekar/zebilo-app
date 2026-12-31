@@ -138,6 +138,8 @@ const STORAGE_KEYS = {
   referrals: 'zabilo_referrals_v1',
   pushNotifications: 'zabilo_push_notifications_v1',
   pushReadIds: 'zabilo_push_read_ids_v1',
+  pushDismissedIds: 'zabilo_push_dismissed_ids_v1',
+  crmDismissedIds: 'zabilo_crm_dismissed_ids_v1',
   pushDeviceId: 'zabilo_push_device_id_v1',
   pushToken: 'zabilo_push_token_v1',
   pushConsent: 'zabilo_push_consent_v1',
@@ -3106,10 +3108,23 @@ export function setCachedPushToken(token: string): void {
   }
 }
 
+export function getDismissedPushIds(): number[] {
+  return readStorage<number[]>(STORAGE_KEYS.pushDismissedIds, []).filter(
+    (id) => Number.isFinite(id) && id > 0
+  );
+}
+
+export function getDismissedCrmNotificationIds(): number[] {
+  return readStorage<number[]>(STORAGE_KEYS.crmDismissedIds, []).filter(
+    (id) => Number.isFinite(id) && id > 0
+  );
+}
+
 export function getCachedPushNotifications(): PushNotificationItem[] {
   const cached = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
   const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
-  return mergePushNotifications([], cached, readIds);
+  const dismissed = new Set(getDismissedPushIds());
+  return mergePushNotifications([], cached, readIds).filter((n) => !dismissed.has(n.id));
 }
 
 export function markPushNotificationReadLocal(notificationId: number): number[] {
@@ -3125,12 +3140,59 @@ export function markPushNotificationReadLocal(notificationId: number): number[] 
   return next;
 }
 
+export function deletePushNotificationLocal(notificationId: number): PushNotificationItem[] {
+  if (!Number.isFinite(notificationId) || notificationId <= 0) {
+    return getCachedPushNotifications();
+  }
+  const prevDismissed = getDismissedPushIds();
+  const nextDismissed = Array.from(new Set([notificationId, ...prevDismissed])).slice(0, 300);
+  writeStorage(STORAGE_KEYS.pushDismissedIds, nextDismissed);
+
+  const existing = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  const remaining = existing.filter((n) => n.id !== notificationId);
+  writeStorage(STORAGE_KEYS.pushNotifications, remaining);
+
+  const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
+  return mergePushNotifications([], remaining, readIds).filter((n) => !nextDismissed.includes(n.id));
+}
+
+export function clearAllPushNotificationsLocal(extraIds: number[] = []): PushNotificationItem[] {
+  const existing = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
+  const prevDismissed = getDismissedPushIds();
+  const collected = [
+    ...extraIds.filter((id) => Number.isFinite(id) && id > 0),
+    ...existing.map((n) => n.id).filter((id) => Number.isFinite(id) && id > 0),
+    ...prevDismissed,
+  ];
+  writeStorage(STORAGE_KEYS.pushDismissedIds, Array.from(new Set(collected)).slice(0, 300));
+  writeStorage(STORAGE_KEYS.pushNotifications, []);
+  return [];
+}
+
+export function deleteCrmNotificationLocal(crmId: number): number[] {
+  const id = Math.floor(Number(crmId) || 0);
+  const prev = getDismissedCrmNotificationIds();
+  if (id <= 0) return prev;
+  const next = Array.from(new Set([id, ...prev])).slice(0, 300);
+  writeStorage(STORAGE_KEYS.crmDismissedIds, next);
+  return next;
+}
+
+export function clearAllCrmNotificationsLocal(crmIds: number[]): number[] {
+  const prev = getDismissedCrmNotificationIds();
+  const valid = crmIds.map((x) => Math.floor(Number(x) || 0)).filter((x) => x > 0);
+  const next = Array.from(new Set([...valid, ...prev])).slice(0, 300);
+  writeStorage(STORAGE_KEYS.crmDismissedIds, next);
+  return next;
+}
+
 export function prependLocalPushNotification(
   item: PushNotificationItem
 ): PushNotificationItem[] {
   const existing = readStorage<PushNotificationItem[]>(STORAGE_KEYS.pushNotifications, []);
   const readIds = readStorage<number[]>(STORAGE_KEYS.pushReadIds, []);
-  const next = mergePushNotifications([item], existing, readIds);
+  const dismissed = new Set(getDismissedPushIds());
+  const next = mergePushNotifications([item], existing, readIds).filter((n) => !dismissed.has(n.id));
   writeStorage(STORAGE_KEYS.pushNotifications, next);
   return next;
 }
@@ -3259,7 +3321,10 @@ export async function fetchPushNotifications(
         items?: PushNotificationItem[];
       };
       if (Array.isArray(data.items)) {
-        const merged = mergePushNotifications(data.items, cached, readIds);
+        const dismissed = new Set(getDismissedPushIds());
+        const merged = mergePushNotifications(data.items, cached, readIds).filter(
+          (n) => !dismissed.has(n.id)
+        );
         writeStorage(STORAGE_KEYS.pushNotifications, merged);
         return merged;
       }
@@ -3268,7 +3333,8 @@ export async function fetchPushNotifications(
     // Keep cached inbox on network failure
   }
 
-  return mergePushNotifications([], cached, readIds);
+  const dismissed = new Set(getDismissedPushIds());
+  return mergePushNotifications([], cached, readIds).filter((n) => !dismissed.has(n.id));
 }
 
 export async function trackPushNotificationOpen(

@@ -12,66 +12,68 @@ if (!defined('ABSPATH')) {
 function zabilo_crm_render_tab_dashboard($settings, $days = 30, $include_test = false) {
   $m = zabilo_crm_get_dashboard_metrics($days, $include_test);
   ?>
-  <form method="get" style="margin-bottom:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+  <form method="get" class="zabilo-crm-filterbar">
     <input type="hidden" name="page" value="zabilo-smart-crm">
     <input type="hidden" name="tab" value="dashboard">
-    <label>بازه گزارش:
-      <select name="days">
+    <label style="font-size:13px;font-weight:600;">بازه گزارش:
+      <select name="days" style="margin-right:6px;">
         <option value="7" <?php selected($days, 7); ?>>۷ روز اخیر</option>
         <option value="30" <?php selected($days, 30); ?>>۳۰ روز اخیر</option>
         <option value="90" <?php selected($days, 90); ?>>۹۰ روز اخیر</option>
         <option value="180" <?php selected($days, 180); ?>>۱۸۰ روز اخیر</option>
       </select>
     </label>
-    <label><input type="checkbox" name="include_test" value="1" <?php checked($include_test); ?>> نمایش داده‌های تستی ایزوله (is_test=1)</label>
+    <label style="font-size:13px;"><input type="checkbox" name="include_test" value="1" <?php checked($include_test); ?>> نمایش داده‌های آزمایشی</label>
     <button type="submit" class="button">اعمال فیلتر</button>
   </form>
 
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:20px;">
+  <div class="zabilo-crm-kpis">
     <?php
     $cards = array(
-      array('کل پروفایل‌ها', number_format($m['totalCustomers']), '#0f172a'),
+      array('کل مشتریان', number_format($m['totalCustomers']), '#0f172a'),
       array('مشتریان فعال', number_format($m['activeCustomers']), '#059669'),
       array('مشتریان جدید', number_format($m['newCustomers']), '#2563eb'),
       array('مشتریان غیرفعال', number_format($m['inactiveCustomers']), '#d97706'),
       array('در معرض ریزش', number_format($m['churnRiskCustomers']), '#dc2626'),
       array('نرخ بازگشت مشتری', $m['retentionRate'] . '%', '#047857'),
-      array('میانگین سفارش (AOV)', number_format($m['avgOrderValue']) . ' ت', '#334155'),
-      array('ارزش عمر (LTV)', number_format($m['avgCustomerLtv']) . ' ت', '#1d4ed8'),
-      array('درآمد Win-Back', number_format($m['winbackRevenue']) . ' ت', '#7c3aed'),
-      array('نرخ تبدیل Win-Back', $m['winbackConvRate'] . '%', '#6d28d9'),
+      array('میانگین سفارش', number_format($m['avgOrderValue']) . ' ت', '#334155'),
+      array('ارزش طول عمر مشتری', number_format($m['avgCustomerLtv']) . ' ت', '#1d4ed8'),
+      array('درآمد کمپین بازگشت', number_format($m['winbackRevenue']) . ' ت', '#7c3aed'),
+      array('نرخ تبدیل بازگشت', $m['winbackConvRate'] . '%', '#6d28d9'),
     );
     foreach ($cards as $c) : ?>
-      <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
-        <div style="font-size:12px;color:#64748b;margin-bottom:6px;"><?php echo esc_html($c[0]); ?></div>
-        <div style="font-size:20px;font-weight:700;color:<?php echo esc_attr($c[2]); ?>;"><?php echo esc_html($c[1]); ?></div>
+      <div class="zabilo-crm-kpi" style="border-top-color:<?php echo esc_attr($c[2]); ?>;">
+        <div class="zabilo-crm-kpi-label"><?php echo esc_html($c[0]); ?></div>
+        <div class="zabilo-crm-kpi-value" style="color:<?php echo esc_attr($c[2]); ?>;"><?php echo esc_html($c[1]); ?></div>
       </div>
     <?php endforeach; ?>
   </div>
 
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-    <h3 style="margin-top:0;">تنظیمات ماژول‌های بازاریابی هوشمند (پیش‌فرض: غیرفعال برای استقرار ایمن)</h3>
+  <div class="zabilo-crm-card">
+    <h3>تنظیمات بخش‌های بازاریابی هوشمند</h3>
+    <p class="zabilo-crm-card-sub">امکانات مورد نیاز را فعال یا غیرفعال کرده و ذخیره کنید.</p>
     <form method="post">
       <?php wp_nonce_field('zabilo_crm_settings_nonce'); ?>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:14px;">
-        <label><input type="checkbox" name="enabled" value="1" <?php checked(!empty($settings['enabled'])); ?>> فعال‌سازی کل ماژول CRM</label>
-        <label><input type="checkbox" name="intelligence_enabled" value="1" <?php checked(!empty($settings['intelligence_enabled'])); ?>> تحلیل رفتار مشتری</label>
-        <label><input type="checkbox" name="segments_enabled" value="1" <?php checked(!empty($settings['segments_enabled'])); ?>> گروه‌بندی هوشمند</label>
-        <label><input type="checkbox" name="rfm_enabled" value="1" <?php checked(!empty($settings['rfm_enabled'])); ?>> تحلیل RFM</label>
-        <label><input type="checkbox" name="churn_enabled" value="1" <?php checked(!empty($settings['churn_enabled'])); ?>> تشخیص ریزش (مبتنی بر قانون)</label>
-        <label><input type="checkbox" name="automations_enabled" value="1" <?php checked(!empty($settings['automations_enabled'])); ?>> اتوماسیون بازاریابی</label>
-        <label><input type="checkbox" name="recommendations_enabled" value="1" <?php checked(!empty($settings['recommendations_enabled'])); ?>> پیشنهاد هوشمند محصول</label>
-        <label><input type="checkbox" name="winback_enabled" value="1" <?php checked(!empty($settings['winback_enabled'])); ?>> کمپین بازگشت مشتری (Win-Back)</label>
-        <label><input type="checkbox" name="notifications_enabled" value="1" <?php checked(!empty($settings['notifications_enabled'])); ?>> اعلان‌های هوشمند درون‌برنامه‌ای</label>
+      <div class="zabilo-crm-toggle-grid">
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="enabled" value="1" <?php checked(!empty($settings['enabled'])); ?>> فعال‌سازی بازاریابی هوشمند</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="intelligence_enabled" value="1" <?php checked(!empty($settings['intelligence_enabled'])); ?>> تحلیل رفتار مشتری</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="segments_enabled" value="1" <?php checked(!empty($settings['segments_enabled'])); ?>> گروه‌بندی مشتریان</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="rfm_enabled" value="1" <?php checked(!empty($settings['rfm_enabled'])); ?>> تحلیل RFM</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="churn_enabled" value="1" <?php checked(!empty($settings['churn_enabled'])); ?>> تشخیص ریزش</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="automations_enabled" value="1" <?php checked(!empty($settings['automations_enabled'])); ?>> اتوماسیون بازاریابی</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="recommendations_enabled" value="1" <?php checked(!empty($settings['recommendations_enabled'])); ?>> پیشنهاد هوشمند محصول</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="winback_enabled" value="1" <?php checked(!empty($settings['winback_enabled'])); ?>> کمپین بازگشت مشتری</label>
+        <label class="zabilo-crm-toggle"><input type="checkbox" name="notifications_enabled" value="1" <?php checked(!empty($settings['notifications_enabled'])); ?>> اعلان‌های درون‌برنامه‌ای</label>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-        <button type="submit" name="zabilo_crm_save_settings" class="button button-primary">ذخیره تنظیمات CRM</button>
+        <button type="submit" name="zabilo_crm_save_settings" class="button button-primary">ذخیره تنظیمات</button>
       </div>
     </form>
-    <form method="post" style="margin-top:12px;">
+    <hr style="border:0;border-top:1px solid #f1f5f9;margin:16px 0;">
+    <form method="post" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <?php wp_nonce_field('zabilo_crm_sync_nonce'); ?>
-      <button type="submit" name="zabilo_crm_run_sync" class="button">اجرای دستی همگام‌سازی دسته‌ای پروفایل‌ها (۱۰۰ کاربر)</button>
-      <span style="font-size:12px;color:#64748b;margin-right:8px;">هیچ تغییری روی کیف پول، کش‌بک یا موجودی باشگاه مشتریان اعمال نمی‌شود.</span>
+      <button type="submit" name="zabilo_crm_run_sync" class="button">همگام‌سازی دستی اطلاعات مشتریان</button>
+      <span style="font-size:12px;color:#64748b;">در هر اجرا تا ۱۰۰ پروفایل به‌روزرسانی می‌شود.</span>
     </form>
   </div>
   <?php
@@ -129,8 +131,8 @@ function zabilo_crm_render_tab_segments() {
   $selected_sid = absint($_GET['segment_id'] ?? 0);
   $member_q = sanitize_text_field((string) ($_GET['member_q'] ?? ''));
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">ایجاد گروه مشتریان جدید (قواعد ترکیبی AND / OR)</h3>
+  <div class="zabilo-crm-card">
+    <h3>ایجاد گروه مشتریان جدید</h3>
     <form method="post" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end;">
       <?php wp_nonce_field('zabilo_crm_segment_nonce'); ?>
       <label>نام گروه<br><input type="text" name="name" required class="regular-text" style="width:100%;"></label>
@@ -204,20 +206,20 @@ function zabilo_crm_render_tab_rfm($settings) {
     if ((int) $d['count'] > $max_cnt) $max_cnt = (int) $d['count'];
   }
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">نمودار توزیع RFM مشتریان (۹ دسته استاندارد)</h3>
+  <div class="zabilo-crm-card">
+    <h3>نمودار توزیع RFM مشتریان</h3>
     <?php foreach ($dist as $d) : $pct = round(((int) $d['count'] / $max_cnt) * 100); ?>
       <div style="display:grid;grid-template-columns:230px 1fr 60px;gap:10px;align-items:center;margin-bottom:8px;">
         <div style="font-size:13px;"><?php echo esc_html($d['label']); ?></div>
         <div style="background:#f1f5f9;border-radius:6px;height:18px;overflow:hidden;">
-          <div style="background:#059669;height:100%;width:<?php echo (int) $pct; ?>%;"></div>
+          <div style="background:#0f7b33;height:100%;width:<?php echo (int) $pct; ?>%;border-radius:6px;"></div>
         </div>
         <div style="font-weight:700;text-align:left;"><?php echo (int) $d['count']; ?></div>
       </div>
     <?php endforeach; ?>
   </div>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-    <h3 style="margin-top:0;">تنظیم آستانه‌های امتیازدهی ۱ تا ۵ (R / F / M)</h3>
+  <div class="zabilo-crm-card">
+    <h3>تنظیم آستانه‌های امتیازدهی</h3>
     <form method="post" style="display:grid;gap:10px;max-width:520px;">
       <?php wp_nonce_field('zabilo_crm_rfm_nonce'); ?>
       <label>آستانه Recency (روز — نزولی، مثال: 14,30,60,120)<br>
@@ -241,15 +243,16 @@ function zabilo_crm_render_tab_churn($settings) {
   $rows = $wpdb->get_results("SELECT * FROM {$tables['profiles']} WHERE churn_risk_level IN ('medium','high','critical') ORDER BY churn_risk_score DESC LIMIT 60", ARRAY_A);
   $camps = zabilo_crm_get_winback_campaigns(true);
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px;">
-    <strong>شفافیت الگوریتم:</strong> تشخیص ریزش کاملاً <strong>قانون‌محور و قابل تنظیم</strong> است (بر اساس روزهای عدم خرید، ضریب فاصله معمول خرید و کمپین‌های ازدست‌رفته) — بدون هیچ‌گونه ادعای هوش مصنوعی جعلی.
-    <form method="post" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;align-items:end;">
+  <div class="zabilo-crm-card">
+    <h3>تنظیمات آستانه تشخیص ریزش</h3>
+    <p class="zabilo-crm-card-sub">بر اساس فاصله زمانی از آخرین خرید و الگوی سفارش هر مشتری محاسبه می‌شود.</p>
+    <form method="post" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end;">
       <?php wp_nonce_field('zabilo_crm_churn_nonce'); ?>
-      <label>در حال سردشدن (روز)<br><input type="number" name="churn_cooling_days" value="<?php echo (int) $settings['churn_cooling_days']; ?>" style="width:90px;"></label>
-      <label>غیرفعال (روز)<br><input type="number" name="churn_inactive_days" value="<?php echo (int) $settings['churn_inactive_days']; ?>" style="width:90px;"></label>
-      <label>بحرانی (روز)<br><input type="number" name="churn_critical_days" value="<?php echo (int) $settings['churn_critical_days']; ?>" style="width:90px;"></label>
-      <label>ضریب فاصله خرید<br><input type="number" step="0.1" name="churn_interval_multiplier" value="<?php echo esc_attr($settings['churn_interval_multiplier']); ?>" style="width:90px;"></label>
-      <button type="submit" name="zabilo_crm_save_churn" class="button">ذخیره آستانه‌ها</button>
+      <label><span class="zabilo-crm-field-label">در حال سردشدن (روز)</span><input type="number" name="churn_cooling_days" value="<?php echo (int) $settings['churn_cooling_days']; ?>" style="width:100px;"></label>
+      <label><span class="zabilo-crm-field-label">غیرفعال (روز)</span><input type="number" name="churn_inactive_days" value="<?php echo (int) $settings['churn_inactive_days']; ?>" style="width:100px;"></label>
+      <label><span class="zabilo-crm-field-label">بحرانی (روز)</span><input type="number" name="churn_critical_days" value="<?php echo (int) $settings['churn_critical_days']; ?>" style="width:100px;"></label>
+      <label><span class="zabilo-crm-field-label">ضریب فاصله خرید</span><input type="number" step="0.1" name="churn_interval_multiplier" value="<?php echo esc_attr($settings['churn_interval_multiplier']); ?>" style="width:100px;"></label>
+      <button type="submit" name="zabilo_crm_save_churn" class="button button-primary">ذخیره آستانه‌ها</button>
     </form>
   </div>
   <table class="widefat striped">
@@ -295,8 +298,8 @@ function zabilo_crm_render_tab_automations() {
   $triggers = zabilo_crm_automation_triggers();
   $actions = zabilo_crm_automation_actions();
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">ایجاد گردش‌کار اتوماسیون بازاریابی</h3>
+  <div class="zabilo-crm-card">
+    <h3>ایجاد گردش‌کار اتوماسیون بازاریابی</h3>
     <form method="post" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;align-items:end;">
       <?php wp_nonce_field('zabilo_crm_auto_nonce'); ?>
       <label>نام گردش‌کار<br><input type="text" name="name" required style="width:100%;"></label>
@@ -355,13 +358,13 @@ function zabilo_crm_render_tab_automations() {
 function zabilo_crm_render_tab_winback() {
   $camps = zabilo_crm_get_winback_campaigns(false);
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">ایجاد کمپین بازگشت مشتری (Win-Back)</h3>
+  <div class="zabilo-crm-card">
+    <h3>ایجاد کمپین بازگشت مشتری</h3>
     <form method="post" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end;">
       <?php wp_nonce_field('zabilo_crm_wb_nonce'); ?>
-      <label>نام کمپین<br><input type="text" name="name" required style="width:100%;"></label>
-      <label>گروه هدف (slug)<br><input type="text" name="target_segment_slug" value="churn_risk" style="width:100%;"></label>
-      <label>حداقل عدم خرید (روز)<br><input type="number" name="inactivity_days" value="60" min="7" style="width:100%;"></label>
+      <label><span class="zabilo-crm-field-label">نام کمپین</span><input type="text" name="name" required style="width:100%;"></label>
+      <label><span class="zabilo-crm-field-label">گروه هدف</span><input type="text" name="target_segment_slug" value="churn_risk" style="width:100%;"></label>
+      <label><span class="zabilo-crm-field-label">حداقل عدم خرید (روز)</span><input type="number" name="inactivity_days" value="60" min="7" style="width:100%;"></label>
       <label>نوع پاداش<br><select name="reward_type" style="width:100%;"><option value="coupon_percent">تخفیف درصدی</option><option value="coupon_fixed">تخفیف مبلغی</option><option value="bonus_points">امتیاز هدیه</option><option value="notification_only">فقط اعلان</option></select></label>
       <label>مقدار تخفیف<br><input type="number" name="reward_value" value="10" min="0" style="width:100%;"></label>
       <label>امتیاز تشویقی<br><input type="number" name="bonus_points" value="0" min="0" style="width:100%;"></label>
@@ -398,17 +401,17 @@ function zabilo_crm_render_tab_winback() {
 
 function zabilo_crm_render_tab_recommendations($settings) {
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-    <h3 style="margin-top:0;">مدیریت محل نمایش پیشنهادهای هوشمند محصول</h3>
-    <p style="color:#475569;font-size:13px;">پیشنهادها فقط از محصولات واقعی، منتشرشده و <strong>موجود</strong> ووکامرس محاسبه می‌شوند (بدون ادعای AI خارجی).</p>
-    <form method="post" style="display:grid;gap:10px;max-width:360px;">
+  <div class="zabilo-crm-card">
+    <h3>محل نمایش پیشنهادهای هوشمند محصول</h3>
+    <p class="zabilo-crm-card-sub">محصولات پیشنهادی فقط از کالاهای موجود فروشگاه انتخاب می‌شوند.</p>
+    <form method="post" style="display:grid;gap:10px;max-width:420px;">
       <?php wp_nonce_field('zabilo_crm_rec_nonce'); ?>
-      <label><input type="checkbox" name="rec_home" value="1" <?php checked(!empty($settings['rec_home'])); ?>> صفحه اصلی (Home)</label>
-      <label><input type="checkbox" name="rec_product" value="1" <?php checked(!empty($settings['rec_product'])); ?>> صفحه محصول (محصولات مشابه)</label>
-      <label><input type="checkbox" name="rec_cart" value="1" <?php checked(!empty($settings['rec_cart'])); ?>> سبد خرید (پیشنهاد مکمل/پرتکرار)</label>
-      <label><input type="checkbox" name="rec_loyalty" value="1" <?php checked(!empty($settings['rec_loyalty'])); ?>> باشگاه مشتریان</label>
-      <label><input type="checkbox" name="rec_notifications" value="1" <?php checked(!empty($settings['rec_notifications'])); ?>> اعلان‌ها و کمپین‌ها</label>
-      <button type="submit" name="zabilo_crm_save_rec_placements" class="button button-primary">ذخیره محل‌های نمایش</button>
+      <label class="zabilo-crm-toggle"><input type="checkbox" name="rec_home" value="1" <?php checked(!empty($settings['rec_home'])); ?>> صفحه اصلی</label>
+      <label class="zabilo-crm-toggle"><input type="checkbox" name="rec_product" value="1" <?php checked(!empty($settings['rec_product'])); ?>> صفحه محصول (محصولات مشابه)</label>
+      <label class="zabilo-crm-toggle"><input type="checkbox" name="rec_cart" value="1" <?php checked(!empty($settings['rec_cart'])); ?>> سبد خرید (پیشنهاد مکمل)</label>
+      <label class="zabilo-crm-toggle"><input type="checkbox" name="rec_loyalty" value="1" <?php checked(!empty($settings['rec_loyalty'])); ?>> باشگاه مشتریان</label>
+      <label class="zabilo-crm-toggle"><input type="checkbox" name="rec_notifications" value="1" <?php checked(!empty($settings['rec_notifications'])); ?>> اعلان‌ها و کمپین‌ها</label>
+      <div><button type="submit" name="zabilo_crm_save_rec_placements" class="button button-primary">ذخیره محل‌های نمایش</button></div>
     </form>
   </div>
   <?php
@@ -419,44 +422,29 @@ function zabilo_crm_render_tab_reports() {
   $tables = zabilo_crm_tables();
   $test_profiles = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$tables['profiles']} WHERE is_test = 1");
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">محیط تست ایزوله (Sandbox) — داده‌های آزمایشی</h3>
-    <p style="font-size:13px;color:#475569;">این ابزار پروفایل‌های آزمایشی با پرچم <code>is_test = 1</code> در بازه شناسه رزروشده <code>90000000+</code> می‌سازد تا RFM، گروه‌بندی و تشخیص ریزش را بدون هیچ تماسی با سفارش‌ها، کیف پول یا امتیاز واقعی بررسی کنید.</p>
-    <p>تعداد پروفایل‌های تستی فعلی: <strong><?php echo (int) $test_profiles; ?></strong></p>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;">
-      <form method="post">
-        <?php wp_nonce_field('zabilo_crm_sandbox_nonce'); ?>
-        <button type="submit" name="zabilo_crm_generate_sandbox" class="button button-primary">تولید ۳۰ پروفایل آزمایشی ایزوله</button>
-      </form>
-      <form method="post" onsubmit="return confirm('آیا تمام داده‌های آزمایشی (is_test=1) پاک‌سازی شوند؟');">
-        <?php wp_nonce_field('zabilo_crm_sandbox_nonce'); ?>
-        <button type="submit" name="zabilo_crm_purge_sandbox" class="button">پاک‌سازی کامل داده‌های تست</button>
-      </form>
-    </div>
-  </div>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
-    <h3 style="margin-top:0;">ارسال اعلان دستی درون‌برنامه‌ای</h3>
+  <div class="zabilo-crm-card">
+    <h3>ارسال اعلان دستی</h3>
     <?php
       $crm_cfg = function_exists('zabilo_get_crm_settings') ? zabilo_get_crm_settings() : array();
       $inbox_ready = !empty($crm_cfg['enabled']) && !empty($crm_cfg['notifications_enabled']);
       if (!$inbox_ready) :
     ?>
-      <div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;padding:10px 12px;margin-bottom:12px;color:#92400e;font-size:13px;">
+      <div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;padding:10px 12px;margin-bottom:14px;color:#92400e;font-size:13px;">
         <strong>توجه:</strong>
         <?php if (empty($crm_cfg['enabled'])) : ?>
-          ماژول اصلی «بازاریابی هوشمند (CRM)» در تب <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=dashboard')); ?>">داشبورد</a> غیرفعال است.
+          بخش «بازاریابی هوشمند» در تب <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=dashboard')); ?>">داشبورد</a> غیرفعال است.
         <?php else : ?>
           گزینه «اعلان‌های درون‌برنامه‌ای» در تب <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=dashboard')); ?>">داشبورد</a> غیرفعال است.
         <?php endif; ?>
-        تا وقتی فعال نشود، اعلان‌های ثبت‌شده در صندوق زنگ اپلیکیشن به کاربران نمایش داده نمی‌شوند.
+        تا وقتی فعال نشود، اعلان‌های ثبت‌شده در صندوق زنگ اپلیکیشن نمایش داده نمی‌شوند.
       </div>
     <?php endif; ?>
-    <form method="post" style="display:grid;gap:12px;max-width:520px;" id="zabilo-crm-notif-form">
+    <form method="post" style="display:grid;gap:14px;max-width:560px;" id="zabilo-crm-notif-form">
       <?php wp_nonce_field('zabilo_crm_notif_nonce'); ?>
       <input type="hidden" name="user_id" id="zabilo-crm-notif-user-id" value="">
       <div style="position:relative;">
-        <label for="zabilo-crm-notif-user-search" style="display:block;font-weight:600;margin-bottom:4px;">انتخاب کاربر (خالی = ارسال به همه/گروه)</label>
-        <div id="zabilo-crm-selected-user" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#eff7f1;border:1px solid #86efac;border-radius:6px;padding:8px 10px;margin-bottom:6px;font-size:13px;">
+        <label for="zabilo-crm-notif-user-search" class="zabilo-crm-field-label">انتخاب کاربر (خالی = ارسال به همه یا گروه)</label>
+        <div id="zabilo-crm-selected-user" style="display:none;align-items:center;justify-content:space-between;gap:8px;background:#eff7f1;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-bottom:6px;font-size:13px;">
           <span id="zabilo-crm-selected-user-label" style="font-weight:600;color:#0f7b33;"></span>
           <button type="button" id="zabilo-crm-clear-user" class="button button-small" style="min-height:26px;">حذف انتخاب</button>
         </div>
@@ -464,7 +452,7 @@ function zabilo_crm_render_tab_reports() {
           type="text"
           id="zabilo-crm-notif-user-search"
           autocomplete="off"
-          placeholder="شماره موبایل (نام کاربری)، نام یا شناسه کاربر را بنویسید..."
+          placeholder="شماره موبایل، نام یا شناسه کاربر را بنویسید..."
           style="width:100%;"
         >
         <div
@@ -473,31 +461,35 @@ function zabilo_crm_render_tab_reports() {
         ></div>
         <div
           id="zabilo-crm-user-search-results"
-          style="display:none;position:absolute;left:0;right:0;top:100%;z-index:50;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 24px rgba(15,23,42,0.12);max-height:240px;overflow-y:auto;margin-top:2px;"
+          style="display:none;position:absolute;left:0;right:0;top:100%;z-index:50;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,0.12);max-height:240px;overflow-y:auto;margin-top:2px;"
         ></div>
       </div>
-      <label>گروه هدف (slug، اختیاری)<br><input type="text" name="target_segment_slug" style="width:100%;"></label>
-      <label>نوع اعلان<br>
-        <select name="notif_type" style="width:100%;">
-          <?php foreach (zabilo_crm_notif_type_labels() as $k => $v) echo '<option value="' . esc_attr($k) . '">' . esc_html($v) . '</option>'; ?>
-        </select>
-      </label>
-      <label>عنوان<br><input type="text" name="title" required style="width:100%;"></label>
-      <label>متن پیام<br><textarea name="body" required rows="3" style="width:100%;"></textarea></label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+        <label><span class="zabilo-crm-field-label">گروه هدف (اختیاری)</span><input type="text" name="target_segment_slug" placeholder="مثلاً: vip" style="width:100%;"></label>
+        <label><span class="zabilo-crm-field-label">نوع اعلان</span>
+          <select name="notif_type" style="width:100%;">
+            <?php foreach (zabilo_crm_notif_type_labels() as $k => $v) echo '<option value="' . esc_attr($k) . '">' . esc_html($v) . '</option>'; ?>
+          </select>
+        </label>
+      </div>
+      <label><span class="zabilo-crm-field-label">عنوان</span><input type="text" name="title" required style="width:100%;"></label>
+      <label><span class="zabilo-crm-field-label">متن پیام</span><textarea name="body" required rows="3" style="width:100%;"></textarea></label>
       <?php $push_ready = function_exists('zabilo_crm_push_plugin_available') && zabilo_crm_push_plugin_available(); ?>
-      <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid <?php echo $push_ready ? '#86efac' : '#cbd5e1'; ?>;border-radius:6px;background:<?php echo $push_ready ? '#f0fdf4' : '#f8fafc'; ?>;">
+      <label style="display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid <?php echo $push_ready ? '#86efac' : '#cbd5e1'; ?>;border-radius:8px;background:<?php echo $push_ready ? '#f0fdf4' : '#f8fafc'; ?>;">
         <input type="hidden" name="zabilo_send_push_flag" id="zabilo-crm-send-push-flag" value="0">
         <input type="checkbox" name="send_push" id="zabilo-crm-send-push-cb" value="1" autocomplete="off" <?php disabled(!$push_ready); ?>>
         <span>
-          <strong>ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)</strong><br>
+          <strong style="font-size:13px;">ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)</strong><br>
           <small style="color:<?php echo $push_ready ? '#15803d' : '#64748b'; ?>;">
             <?php echo $push_ready
-              ? 'افزونه zabilo-push-notifications فعال است. در صورت خالی بودن کاربر و گروه، به همه دستگاه‌ها ارسال می‌شود.'
-              : 'افزونه zabilo-push-notifications نصب یا فعال نیست (فعلاً فقط اعلان درون‌برنامه‌ای ثبت می‌شود).'; ?>
+              ? 'در صورت خالی بودن کاربر و گروه، اعلان به همه دستگاه‌های فعال ارسال می‌شود.'
+              : 'افزونه پوش فعال نیست و فعلاً فقط داخل زنگ اپلیکیشن ثبت می‌شود.'; ?>
           </small>
         </span>
       </label>
-      <button type="submit" name="zabilo_crm_send_notif" class="button button-primary">ثبت و انتشار اعلان</button>
+      <div>
+        <button type="submit" name="zabilo_crm_send_notif" class="button button-primary">ارسال و انتشار اعلان</button>
+      </div>
     </form>
   </div>
   <?php
@@ -511,20 +503,20 @@ function zabilo_crm_render_tab_reports() {
     $push_logs = function_exists('zabilo_crm_get_push_log') ? zabilo_crm_get_push_log(0) : array();
     $type_labels = zabilo_crm_notif_type_labels();
   ?>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-    <h3 style="margin-top:0;">آخرین اعلان‌های ثبت‌شده (۱۵ مورد اخیر)</h3>
+  <div class="zabilo-crm-card">
+    <h3>آخرین اعلان‌های ثبت‌شده</h3>
     <?php if (empty($recent_notifs)) : ?>
       <p style="color:#64748b;font-size:13px;margin:0;">هنوز اعلانی ثبت نشده است.</p>
     <?php else : ?>
-      <div style="overflow-x:auto;">
-        <table class="widefat striped" style="font-size:12px;">
+      <div class="zabilo-crm-table-scroll">
+        <table class="widefat striped" style="font-size:12.5px;">
           <thead>
             <tr>
-              <th style="width:54px;">شناسه</th>
+              <th style="width:60px;">شناسه</th>
               <th>عنوان</th>
               <th>نوع</th>
               <th>گیرنده</th>
-              <th>وضعیت پوش اندروید (FCM)</th>
+              <th>وضعیت پوش اندروید</th>
               <th style="width:140px;">زمان ثبت</th>
             </tr>
           </thead>
@@ -543,21 +535,21 @@ function zabilo_crm_render_tab_reports() {
               } else {
                 $rtarget = 'همه کاربران';
               }
+              $badge_cls = 'zabilo-crm-badge';
               if (!$plog) {
-                $pstatus = 'ثبت نشده (ارسال قدیمی یا فقط درون‌برنامه‌ای)';
-                $pcolor = '#64748b';
+                $pstatus = 'فقط درون‌برنامه‌ای';
               } elseif (!empty($plog['success'])) {
                 $pstatus = sprintf('ارسال شد (%d موفق، %d ناموفق)', (int) ($plog['sent'] ?? 0), (int) ($plog['failed'] ?? 0));
-                $pcolor = '#15803d';
+                $badge_cls .= ' zabilo-crm-badge-ok';
               } elseif (($plog['skipped'] ?? '') === 'unchecked') {
-                $pstatus = 'تیک نخورده بود (فقط درون‌برنامه‌ای)';
-                $pcolor = '#b45309';
+                $pstatus = 'بدون پوش (تیک نخورده بود)';
+                $badge_cls .= ' zabilo-crm-badge-warn';
               } elseif (!empty($plog['skipped'])) {
                 $pstatus = 'ارسال نشد: ' . (string) ($plog['message'] ?? $plog['skipped']);
-                $pcolor = '#b45309';
+                $badge_cls .= ' zabilo-crm-badge-warn';
               } else {
                 $pstatus = 'ناموفق: ' . (string) ($plog['message'] ?? 'بدون دستگاه فعال');
-                $pcolor = '#b91c1c';
+                $badge_cls .= ' zabilo-crm-badge-err';
               }
               $rcreated = !empty($rn['created_at']) ? wp_date('Y/m/d H:i', strtotime((string) $rn['created_at'] . ' UTC')) : '—';
             ?>
@@ -566,12 +558,12 @@ function zabilo_crm_render_tab_reports() {
                 <td>
                   <strong><?php echo esc_html((string) ($rn['title'] ?? '')); ?></strong>
                   <?php if (!empty($rn['is_test'])) : ?>
-                    <span style="background:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10px;margin-right:4px;">تست</span>
+                    <span class="zabilo-crm-badge zabilo-crm-badge-warn" style="margin-right:4px;">آزمایشی</span>
                   <?php endif; ?>
                 </td>
                 <td><?php echo esc_html($type_labels[$rtype] ?? $rtype); ?></td>
                 <td><?php echo esc_html($rtarget); ?></td>
-                <td style="color:<?php echo esc_attr($pcolor); ?>;"><?php echo esc_html($pstatus); ?></td>
+                <td><span class="<?php echo esc_attr($badge_cls); ?>"><?php echo esc_html($pstatus); ?></span></td>
                 <td dir="ltr" style="text-align:right;"><?php echo esc_html($rcreated); ?></td>
               </tr>
             <?php endforeach; ?>
@@ -579,6 +571,21 @@ function zabilo_crm_render_tab_reports() {
         </table>
       </div>
     <?php endif; ?>
+  </div>
+  <div class="zabilo-crm-card">
+    <h3>داده‌های آزمایشی</h3>
+    <p class="zabilo-crm-card-sub">برای بررسی گروه‌بندی و گزارش‌ها می‌توانید پروفایل آزمایشی بسازید و پس از بررسی پاک کنید. هیچ تغییری روی اطلاعات واقعی مشتریان اعمال نمی‌شود.</p>
+    <p style="font-size:13px;margin:0 0 12px;">تعداد پروفایل‌های آزمایشی فعلی: <strong><?php echo (int) $test_profiles; ?></strong></p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <form method="post">
+        <?php wp_nonce_field('zabilo_crm_sandbox_nonce'); ?>
+        <button type="submit" name="zabilo_crm_generate_sandbox" class="button">ساخت ۳۰ پروفایل آزمایشی</button>
+      </form>
+      <form method="post" onsubmit="return confirm('آیا تمام داده‌های آزمایشی پاک‌سازی شوند؟');">
+        <?php wp_nonce_field('zabilo_crm_sandbox_nonce'); ?>
+        <button type="submit" name="zabilo_crm_purge_sandbox" class="button">پاک‌سازی داده‌های آزمایشی</button>
+      </form>
+    </div>
   </div>
   <script>
   (function () {

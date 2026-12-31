@@ -108,6 +108,10 @@ import {
 import {
   addItemsToActiveOrder,
   cancelPendingOrder,
+  clearAllCrmNotificationsLocal,
+  clearAllPushNotificationsLocal,
+  deleteCrmNotificationLocal,
+  deletePushNotificationLocal,
   fetchProductsByIds,
   fetchPushNotifications,
   fetchStoreProductsByFilter,
@@ -116,6 +120,7 @@ import {
   getCachedPushNotifications,
   getCrmNotifications,
   getCustomerAddresses,
+  getDismissedCrmNotificationIds,
   getLoyaltySummary,
   getPushConsent,
   getRemoteConfig,
@@ -783,22 +788,25 @@ export default function App() {
         setPushNotifications(pushRes.value);
       }
       if (crmRes.status === 'fulfilled' && crmRes.value.ok && crmRes.value.enabled) {
-        const mappedCrm: PushNotificationItem[] = (crmRes.value.items || []).map((c) => ({
-          id: -Math.abs(c.id),
-          crmId: c.id,
-          source: 'crm',
-          title: c.title,
-          body: c.body,
-          image: c.imageUrl || undefined,
-          created_at: c.createdAt,
-          read: Boolean(c.isRead),
-          data: {
+        const dismissedCrm = new Set(getDismissedCrmNotificationIds());
+        const mappedCrm: PushNotificationItem[] = (crmRes.value.items || [])
+          .filter((c) => !dismissedCrm.has(c.id))
+          .map((c) => ({
+            id: -Math.abs(c.id),
+            crmId: c.id,
+            source: 'crm',
             title: c.title,
             body: c.body,
-            type: c.type || 'offer',
-            url: c.targetUrl || undefined,
-          },
-        }));
+            image: c.imageUrl || undefined,
+            created_at: c.createdAt,
+            read: Boolean(c.isRead),
+            data: {
+              title: c.title,
+              body: c.body,
+              type: c.type || 'offer',
+              url: c.targetUrl || undefined,
+            },
+          }));
         setCrmNotifications(mappedCrm);
       } else if (crmRes.status === 'fulfilled') {
         setCrmNotifications([]);
@@ -2822,6 +2830,26 @@ export default function App() {
             title: item.title,
             body: item.body,
           });
+        }}
+        onDeleteNotification={(item) => {
+          if (item.source === 'crm' && item.crmId) {
+            const targetCrmId = item.crmId;
+            deleteCrmNotificationLocal(targetCrmId);
+            setCrmNotifications((prev) => prev.filter((n) => n.crmId !== targetCrmId));
+            return;
+          }
+          setPushNotifications(deletePushNotificationLocal(item.id));
+        }}
+        onClearAllNotifications={() => {
+          const crmIds = crmNotifications
+            .map((n) => Number(n.crmId || 0))
+            .filter((x) => x > 0);
+          const pushIds = pushNotifications
+            .map((n) => Number(n.id || 0))
+            .filter((x) => x > 0);
+          clearAllCrmNotificationsLocal(crmIds);
+          setCrmNotifications([]);
+          setPushNotifications(clearAllPushNotificationsLocal(pushIds));
         }}
       />
 
