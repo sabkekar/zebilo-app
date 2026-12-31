@@ -486,7 +486,8 @@ function zabilo_crm_render_tab_reports() {
       <label>متن پیام<br><textarea name="body" required rows="3" style="width:100%;"></textarea></label>
       <?php $push_ready = function_exists('zabilo_crm_push_plugin_available') && zabilo_crm_push_plugin_available(); ?>
       <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid <?php echo $push_ready ? '#86efac' : '#cbd5e1'; ?>;border-radius:6px;background:<?php echo $push_ready ? '#f0fdf4' : '#f8fafc'; ?>;">
-        <input type="checkbox" name="send_push" value="1" <?php disabled(!$push_ready); ?>>
+        <input type="hidden" name="zabilo_send_push_flag" id="zabilo-crm-send-push-flag" value="0">
+        <input type="checkbox" name="send_push" id="zabilo-crm-send-push-cb" value="1" autocomplete="off" <?php disabled(!$push_ready); ?>>
         <span>
           <strong>ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)</strong><br>
           <small style="color:<?php echo $push_ready ? '#15803d' : '#64748b'; ?>;">
@@ -723,9 +724,22 @@ function zabilo_crm_render_tab_reports() {
       if (resultsEl.childNodes.length > 0) resultsEl.style.display = 'block';
     });
 
+    var pushCb = document.getElementById('zabilo-crm-send-push-cb');
+    var pushFlag = document.getElementById('zabilo-crm-send-push-flag');
+    function syncPushFlag() {
+      if (pushFlag && pushCb) {
+        pushFlag.value = (pushCb.checked && !pushCb.disabled) ? '1' : '0';
+      }
+    }
+    if (pushCb) {
+      pushCb.addEventListener('change', syncPushFlag);
+      syncPushFlag();
+    }
+
     var formEl = document.getElementById('zabilo-crm-notif-form');
     if (formEl) {
       formEl.addEventListener('submit', function (ev) {
+        syncPushFlag();
         if (!hiddenId.value && searchInput.value.trim() !== '') {
           ev.preventDefault();
           statusEl.style.color = '#b91c1c';

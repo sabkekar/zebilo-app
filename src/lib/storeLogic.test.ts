@@ -5713,10 +5713,15 @@ test('CRM manual notification diagnostics harden FCM user_login phone fallback, 
   const admin = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin.php'), 'utf-8');
   assert.ok(admin.includes('تیک نخورده بود'));
   assert.ok(admin.includes("empty($crm_cfg_now['enabled']) || empty($crm_cfg_now['notifications_enabled'])"));
+  assert.ok(admin.includes('zabilo_send_push_flag'));
+  assert.ok(admin.includes('if ($want_push_post && !is_array($pr) && function_exists(\'zabilo_crm_dispatch_fcm_push\'))'));
+  assert.ok(admin.includes('send_push: %s | flag: %s'));
 
   const tabs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin-tabs.php'), 'utf-8');
   assert.ok(tabs.includes('آخرین اعلان‌های ثبت‌شده'));
   assert.ok(tabs.includes('zabilo_crm_get_push_log'));
   assert.ok(tabs.includes("empty($crm_cfg['notifications_enabled'])"));
   assert.ok(tabs.includes("tab=dashboard"));
+  assert.ok(tabs.includes('name="zabilo_send_push_flag"'));
+  assert.ok(tabs.includes('function syncPushFlag()'));
 });

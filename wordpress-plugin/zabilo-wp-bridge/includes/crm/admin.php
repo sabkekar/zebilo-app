@@ -240,12 +240,38 @@ function zabilo_render_smart_crm_admin_page() {
       $notice = sprintf('%d رکورد آزمایشی پاک‌سازی شد.', (int) $rem);
     } elseif (isset($_POST['zabilo_crm_send_notif'])) {
       check_admin_referer('zabilo_crm_notif_nonce');
+      $want_push_post = !empty($_POST['send_push']) || ((string) ($_POST['zabilo_send_push_flag'] ?? '') === '1');
+      $post_uid = !empty($_POST['user_id']) ? absint($_POST['user_id']) : 0;
       $res = zabilo_crm_create_notification($_POST);
       if (is_wp_error($res)) { $notice = $res->get_error_message(); $notice_type = 'error'; }
       elseif (is_array($res) && !empty($res['skipped'])) { $notice = 'کاربر دریافت اعلان تبلیغاتی را غیرفعال کرده است.'; $notice_type = 'warning'; }
       else {
+        $nid_int = is_numeric($res) ? (int) $res : 0;
         $notice = 'اعلان درون‌برنامه‌ای ثبت و منتشر شد.';
         $pr = function_exists('zabilo_crm_get_last_push_result') ? zabilo_crm_get_last_push_result() : null;
+
+        // Safety fallback: if checkbox was sent in POST but create_notification left last_push_result null
+        // (e.g. stale notifications.php / OPcache mismatch), dispatch FCM directly once here.
+        if ($want_push_post && !is_array($pr) && function_exists('zabilo_crm_dispatch_fcm_push')) {
+          $notif_type_post = sanitize_key((string) ($_POST['notif_type'] ?? 'offer'));
+          $essential_types = function_exists('zabilo_crm_essential_notif_types') ? zabilo_crm_essential_notif_types() : array('order', 'security');
+          $pr = zabilo_crm_dispatch_fcm_push($post_uid, array(
+            'id'          => $nid_int,
+            'type'        => $notif_type_post,
+            'title'       => sanitize_text_field((string) wp_unslash($_POST['title'] ?? '')),
+            'body'        => sanitize_textarea_field((string) wp_unslash($_POST['body'] ?? '')),
+            'imageUrl'    => esc_url_raw((string) ($_POST['image_url'] ?? '')),
+            'targetUrl'   => esc_url_raw((string) ($_POST['target_url'] ?? '')),
+            'targetSeg'   => sanitize_key((string) ($_POST['target_segment_slug'] ?? '')),
+            'isEssential' => in_array($notif_type_post, $essential_types, true),
+            'isTest'      => !empty($_POST['is_test']),
+            'sendPush'    => true,
+          ));
+          if (function_exists('zabilo_crm_record_push_log') && $nid_int > 0) {
+            zabilo_crm_record_push_log($nid_int, $pr);
+          }
+        }
+
         if (is_array($pr)) {
           if (!empty($pr['skipped'])) {
             $notice .= ' پوش ارسال نشد: ' . ($pr['message'] ?? '');
@@ -256,6 +282,9 @@ function zabilo_render_smart_crm_admin_page() {
             $notice .= ' خطا در ارسال پوش: ' . ($pr['message'] ?? 'نامشخص');
             $notice_type = 'warning';
           }
+        } elseif ($want_push_post) {
+          $notice .= ' خطا: تیک پوش ارسال شد اما تابع ارسال پوش (zabilo_crm_dispatch_fcm_push) در فایل includes/crm/notifications.php در دسترس نیست. لطفاً کش PHP/OPcache هاست را خالی کرده و افزونه را مجدداً جایگزین کنید.';
+          $notice_type = 'error';
         } else {
           $push_ready_now = function_exists('zabilo_crm_push_plugin_available') && zabilo_crm_push_plugin_available();
           $notice .= $push_ready_now
@@ -263,6 +292,13 @@ function zabilo_render_smart_crm_admin_page() {
             : ' توجه: افزونه zabilo-push-notifications فعال نیست؛ بنابراین پوش اندروید ارسال نشد.';
           $notice_type = 'warning';
         }
+        $notice .= sprintf(
+          ' [شناسه: #%d | کاربر: %s | send_push: %s | flag: %s]',
+          $nid_int,
+          $post_uid > 0 ? ('#' . $post_uid) : 'همه/گروه',
+          !empty($_POST['send_push']) ? '1' : '0',
+          ((string) ($_POST['zabilo_send_push_flag'] ?? '') === '1') ? '1' : '0'
+        );
         $crm_cfg_now = zabilo_get_crm_settings();
         if (empty($crm_cfg_now['enabled']) || empty($crm_cfg_now['notifications_enabled'])) {
           $notice .= ' هشدار مهم: ماژول «بازاریابی هوشمند» یا «اعلان‌های درون‌برنامه‌ای» در تب داشبورد غیرفعال است؛ تا وقتی فعال نشوند، این اعلان در صندوق زنگ اپلیکیشن هم نمایش داده نمی‌شود.';

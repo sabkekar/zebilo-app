@@ -105,7 +105,7 @@ function zabilo_crm_create_notification($raw) {
   $nid = (int) $wpdb->insert_id;
 
   // Graceful bridge to optional zabilo-push-notifications plugin (FCM HTTP v1)
-  $send_push = !empty($raw['send_push']);
+  $send_push = !empty($raw['send_push']) || ((string) ($raw['zabilo_send_push_flag'] ?? '') === '1');
   $is_test_flag = !empty($raw['is_test']);
   $target_seg = sanitize_key((string) ($raw['target_segment_slug'] ?? ''));
   $push_payload = array(
