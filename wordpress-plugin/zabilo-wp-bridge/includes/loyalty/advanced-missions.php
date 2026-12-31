@@ -98,88 +98,99 @@ function zabilo_loyalty_advance_chain_missions($user_id, $event_type, $amount = 
   $advanced = 0;
   foreach ((array) $chains as $chain) {
     $cid = (int) $chain['id'];
-    $prog = $wpdb->get_row($wpdb->prepare(
-      "SELECT * FROM {$t['chain_progress']} WHERE chain_id = %d AND user_id = %d LIMIT 1",
-      $cid, $uid
-    ), ARRAY_A);
-    if (is_array($prog) && !empty($prog['is_completed'])) continue;
+    $lock = zabilo_loyalty_acquire_named_lock('chain_' . $cid . '_' . $uid, 5);
+    if ($lock === false) continue;
 
-    $curr_order = is_array($prog) ? max(1, (int) $prog['current_step_order']) : 1;
-    $curr_val = is_array($prog) ? max(0, (int) $prog['step_progress_value']) : 0;
-    $done_steps = is_array($prog) ? (json_decode((string) ($prog['completed_steps_json'] ?? '[]'), true) ?: array()) : array();
+    try {
+      $prog = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM {$t['chain_progress']} WHERE chain_id = %d AND user_id = %d LIMIT 1",
+        $cid, $uid
+      ), ARRAY_A);
+      if (is_array($prog) && !empty($prog['is_completed'])) continue;
 
-    $step = $wpdb->get_row($wpdb->prepare(
-      "SELECT * FROM {$t['chain_steps']} WHERE chain_id = %d AND step_order = %d LIMIT 1",
-      $cid, $curr_order
-    ), ARRAY_A);
-    if (!is_array($step) || (string) $step['step_type'] !== (string) $event_type) continue;
+      $curr_order = is_array($prog) ? max(1, (int) $prog['current_step_order']) : 1;
+      $curr_val = is_array($prog) ? max(0, (int) $prog['step_progress_value']) : 0;
+      $done_steps = is_array($prog) ? (json_decode((string) ($prog['completed_steps_json'] ?? '[]'), true) ?: array()) : array();
 
-    $new_val = $curr_val + $delta;
-    $is_done = 0;
-    $reward_paid = 0;
+      $step = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM {$t['chain_steps']} WHERE chain_id = %d AND step_order = %d LIMIT 1",
+        $cid, $curr_order
+      ), ARRAY_A);
+      if (!is_array($step) || (string) $step['step_type'] !== (string) $event_type) continue;
 
-    if ($new_val >= (int) $step['target_value']) {
-      $done_steps[] = $curr_order;
-      if ((int) $step['step_points'] > 0) {
-        zabilo_loyalty_credit_points($uid, (int) $step['step_points'], sprintf('تکمیل مرحله %d مأموریت %s', $curr_order, $chain['title']), 'mission', array(
-          'source'          => 'chain_mission',
-          'reference_type'  => 'chain_step',
-          'reference_id'    => (int) $step['id'],
-          'idempotency_key' => 'chain_' . $cid . '_s' . $curr_order . '_u' . $uid,
-        ));
-      }
-      $next_step = $wpdb->get_var($wpdb->prepare(
-        "SELECT id FROM {$t['chain_steps']} WHERE chain_id = %d AND step_order = %d LIMIT 1",
-        $cid, $curr_order + 1
-      ));
-      if ($next_step) {
-        $curr_order++;
-        $new_val = 0;
-      } else {
-        $is_done = 1;
-        $reward_paid = 1;
-        $fv = max(0, (int) $chain['final_reward_value']);
-        if ($chain['final_reward_type'] === 'points' && $fv > 0) {
-          zabilo_loyalty_credit_points($uid, $fv, 'پاداش نهایی مأموریت زنجیره‌ای: ' . $chain['title'], 'mission', array(
+      $new_val = $curr_val + $delta;
+      $is_done = 0;
+      $reward_paid = 0;
+
+      if ($new_val >= (int) $step['target_value']) {
+        $done_steps[] = $curr_order;
+        if ((int) $step['step_points'] > 0) {
+          zabilo_loyalty_credit_points($uid, (int) $step['step_points'], sprintf('تکمیل مرحله %d مأموریت %s', $curr_order, $chain['title']), 'mission', array(
             'source'          => 'chain_mission',
-            'reference_type'  => 'chain_final',
-            'reference_id'    => $cid,
-            'idempotency_key' => 'chain_final_' . $cid . '_u' . $uid,
+            'reference_type'  => 'chain_step',
+            'reference_id'    => (int) $step['id'],
+            'idempotency_key' => 'chain_' . $cid . '_s' . $curr_order . '_u' . $uid,
           ));
-        } elseif ($chain['final_reward_type'] === 'free_spin') {
-          $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
-          if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
-            zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'mission', 'chain_final_' . $cid, 1);
+        }
+        $next_step = $wpdb->get_var($wpdb->prepare(
+          "SELECT id FROM {$t['chain_steps']} WHERE chain_id = %d AND step_order = %d LIMIT 1",
+          $cid, $curr_order + 1
+        ));
+        if ($next_step) {
+          $curr_order++;
+          $new_val = 0;
+        } else {
+          $is_done = 1;
+          $reward_paid = 1;
+          $fv = max(0, (int) $chain['final_reward_value']);
+          if ($chain['final_reward_type'] === 'points' && $fv > 0) {
+            zabilo_loyalty_credit_points($uid, $fv, 'پاداش نهایی مأموریت زنجیره‌ای: ' . $chain['title'], 'mission', array(
+              'source'          => 'chain_mission',
+              'reference_type'  => 'chain_final',
+              'reference_id'    => $cid,
+              'idempotency_key' => 'chain_final_' . $cid . '_u' . $uid,
+            ));
+          } elseif ($chain['final_reward_type'] === 'free_spin') {
+            $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+            if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
+              zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'mission', 'chain_final_' . $cid, 1);
+            }
+          } elseif ($chain['final_reward_type'] === 'coupon_fixed' && $fv > 0 && empty($chain['is_test'])) {
+            zabilo_loyalty_p3_issue_wc_coupon('CHN', 'coupon_fixed', $fv, 21, 0, 'پاداش نهایی مأموریت: ' . $chain['title']);
           }
         }
       }
-    }
 
-    if (is_array($prog)) {
-      $wpdb->update($t['chain_progress'], array(
-        'current_step_order'   => $curr_order,
-        'step_progress_value'  => $new_val,
-        'completed_steps_json' => wp_json_encode(array_values(array_unique($done_steps))),
-        'is_completed'         => $is_done,
-        'reward_paid'          => $reward_paid,
-        'completed_at'         => $is_done ? $now : null,
-        'updated_at'           => $now,
-      ), array('id' => (int) $prog['id']));
-    } else {
-      $wpdb->insert($t['chain_progress'], array(
-        'chain_id'             => $cid,
-        'user_id'              => $uid,
-        'current_step_order'   => $curr_order,
-        'step_progress_value'  => $new_val,
-        'completed_steps_json' => wp_json_encode(array_values(array_unique($done_steps))),
-        'is_completed'         => $is_done,
-        'reward_paid'          => $reward_paid,
-        'completed_at'         => $is_done ? $now : null,
-        'is_test'              => !empty($chain['is_test']) ? 1 : 0,
-        'updated_at'           => $now,
-      ));
+      if (is_array($prog)) {
+        $wpdb->update($t['chain_progress'], array(
+          'current_step_order'   => $curr_order,
+          'step_progress_value'  => $new_val,
+          'completed_steps_json' => wp_json_encode(array_values(array_unique($done_steps))),
+          'is_completed'         => $is_done,
+          'reward_paid'          => $reward_paid,
+          'completed_at'         => $is_done ? $now : null,
+          'updated_at'           => $now,
+        ), array('id' => (int) $prog['id']));
+      } else {
+        $wpdb->query($wpdb->prepare(
+          "INSERT IGNORE INTO {$t['chain_progress']} (chain_id, user_id, current_step_order, step_progress_value, completed_steps_json, is_completed, reward_paid, completed_at, is_test, updated_at)
+           VALUES (%d, %d, %d, %d, %s, %d, %d, %s, %d, %s)",
+          $cid,
+          $uid,
+          $curr_order,
+          $new_val,
+          wp_json_encode(array_values(array_unique($done_steps))),
+          $is_done,
+          $reward_paid,
+          $is_done ? $now : null,
+          !empty($chain['is_test']) ? 1 : 0,
+          $now
+        ));
+      }
+      $advanced++;
+    } finally {
+      zabilo_loyalty_release_lock($lock);
     }
-    $advanced++;
   }
   return $advanced;
 }

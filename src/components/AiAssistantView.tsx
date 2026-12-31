@@ -13,20 +13,25 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  buildAiChatStorageKey,
   findCheaperInStockAlternative,
   formatToman,
+  pruneAiChatHistory,
+  rehydrateAiChatMessages,
   toPersianDigits,
   type AiAssistantChatMessage,
   type AiAssistantSuggestedItem,
   type AppProduct,
 } from '../lib/storeLogic';
-import { askZebiloAiAssistant } from '../lib/zabiloApi';
+import { askZebiloAiAssistant, getAiAssistantStatus } from '../lib/zabiloApi';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import { ProductVisual, ZabiloBasketBadgeIcon } from './ZabiloVisuals';
 
 interface AiAssistantViewProps {
   products: AppProduct[];
   cartUnits: number;
+  userPhone?: string;
+  aiDailyLimitHint?: number;
   onBack: () => void;
   onOpenCart: () => void;
   onOpenProduct: (product: AppProduct) => void;
@@ -40,20 +45,51 @@ const STARTER_PROMPTS = [
   'اقلام ضروری شوینده و بهداشتی خونه زیر ۸۰۰ هزار تومان',
 ];
 
+function loadSavedAiChat(storageKey: string): AiAssistantChatMessage[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? pruneAiChatHistory(parsed as AiAssistantChatMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   products,
   cartUnits,
+  userPhone,
+  aiDailyLimitHint,
   onBack,
   onOpenCart,
   onOpenProduct,
   onAddSuggestedItemsToCart,
 }) => {
-  const [messages, setMessages] = useState<AiAssistantChatMessage[]>([]);
+  const storageKey = useMemo(() => buildAiChatStorageKey(userPhone), [userPhone]);
+  const [messages, setMessages] = useState<AiAssistantChatMessage[]>(() =>
+    loadSavedAiChat(buildAiChatStorageKey(userPhone))
+  );
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [addedMessageId, setAddedMessageId] = useState<string | null>(null);
+  const [quota, setQuota] = useState<{
+    dailyLimit: number;
+    usedToday: number;
+    remainingDailyQuota: number;
+  } | null>(() =>
+    typeof aiDailyLimitHint === 'number' && aiDailyLimitHint > 0
+      ? {
+          dailyLimit: aiDailyLimitHint,
+          usedToday: 0,
+          remainingDailyQuota: aiDailyLimitHint,
+        }
+      : null
+  );
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastStorageKeyRef = useRef<string>(storageKey);
 
   const { isListening, voiceError, startListening, stopListening } = useVoiceSearch(
     (spokenText) => {
@@ -67,9 +103,115 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     [products]
   );
 
+  // Reload conversation when active user account changes
+  useEffect(() => {
+    if (lastStorageKeyRef.current !== storageKey) {
+      lastStorageKeyRef.current = storageKey;
+      setMessages(rehydrateAiChatMessages(loadSavedAiChat(storageKey), products));
+    }
+  }, [storageKey, products]);
+
+  // Rehydrate saved product snapshots once catalog finishes loading
+  useEffect(() => {
+    if (products.length === 0) return;
+    setMessages((prev) => (prev.length > 0 ? rehydrateAiChatMessages(prev, products) : prev));
+  }, [products.length]);
+
+  // Persist conversation history per user
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const pruned = pruneAiChatHistory(messages, 40);
+      if (pruned.length === 0) {
+        window.localStorage.removeItem(storageKey);
+      } else {
+        window.localStorage.setItem(storageKey, JSON.stringify(pruned));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [messages, storageKey]);
+
+  // Fetch real daily usage quota from backend on mount / account change
+  useEffect(() => {
+    let active = true;
+    void getAiAssistantStatus().then((st) => {
+      if (!active) return;
+      if (typeof st.dailyLimit === 'number' && st.dailyLimit > 0) {
+        const used = typeof st.usedToday === 'number' ? Math.max(0, st.usedToday) : 0;
+        const remaining =
+          typeof st.remainingDailyQuota === 'number'
+            ? Math.max(0, st.remainingDailyQuota)
+            : Math.max(0, st.dailyLimit - used);
+        setQuota({
+          dailyLimit: st.dailyLimit,
+          usedToday: used,
+          remainingDailyQuota: remaining,
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [storageKey]);
+
+  // Auto-grow composer textarea cleanly while staying readable
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(176, Math.max(82, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [input]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, isSending]);
+
+  const applyQuotaFromResponse = (res: {
+    dailyLimit?: number;
+    usedToday?: number;
+    remainingDailyQuota?: number;
+  }) => {
+    if (
+      typeof res.dailyLimit === 'number' &&
+      res.dailyLimit > 0 &&
+      typeof res.remainingDailyQuota === 'number'
+    ) {
+      const used =
+        typeof res.usedToday === 'number'
+          ? Math.max(0, res.usedToday)
+          : Math.max(0, res.dailyLimit - res.remainingDailyQuota);
+      setQuota({
+        dailyLimit: res.dailyLimit,
+        usedToday: used,
+        remainingDailyQuota: Math.max(0, res.remainingDailyQuota),
+      });
+    } else if (typeof res.remainingDailyQuota === 'number') {
+      setQuota((prev) => {
+        const limit = prev?.dailyLimit ?? aiDailyLimitHint ?? Math.max(1, res.remainingDailyQuota || 1);
+        return {
+          dailyLimit: limit,
+          usedToday: Math.max(0, limit - res.remainingDailyQuota!),
+          remainingDailyQuota: Math.max(0, res.remainingDailyQuota!),
+        };
+      });
+    }
+  };
+
+  const isQuotaExhausted = quota !== null && quota.remainingDailyQuota <= 0;
+
+  const handleClearHistory = () => {
+    setMessages([]);
+    setAddedMessageId(null);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(storageKey);
+      } catch {
+        // Ignore
+      }
+    }
+  };
 
   const recalcMessageTotals = (msg: AiAssistantChatMessage, nextItems: AiAssistantSuggestedItem[]): AiAssistantChatMessage => {
     const totalPrice = nextItems.reduce((sum, it) => sum + it.unitPrice * it.quantity, 0);
@@ -84,13 +226,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const handleSend = async (overrideText?: string) => {
     const clean = (overrideText ?? input).trim();
-    if (clean.length < 2 || isSending) return;
+    if (clean.length < 2 || isSending || isQuotaExhausted) return;
     if (isListening) stopListening();
 
     const userMsg: AiAssistantChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
       content: clean,
+      createdAt: Date.now(),
     };
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
@@ -109,6 +252,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         catalog: products,
       });
 
+      applyQuotaFromResponse(res);
+
       if (!res.ok) {
         setMessages((prev) => [
           ...prev,
@@ -119,6 +264,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               res.message ||
               'الان نتونستم به سرویس دستیار هوشمند وصل بشم. لطفاً چند لحظه دیگه دوباره امتحان کن.',
             isError: true,
+            createdAt: Date.now(),
           },
         ]);
         return;
@@ -134,6 +280,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           totalPrice: res.totalPrice,
           overBudget: res.overBudget,
           items: Array.isArray(res.items) ? res.items : [],
+          createdAt: Date.now(),
         },
       ]);
     } finally {
@@ -215,30 +362,68 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   return (
     <div
       data-testid="ai-assistant-view"
-      className="min-h-[calc(100vh-80px)] flex flex-col bg-[#F7FAF8] pb-28"
+      className="min-h-[calc(100vh-80px)] flex flex-col bg-[#F7FAF8] pb-40"
     >
       {/* Top Header */}
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-100 px-3 sm:px-4 h-16 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="بازگشت"
-          className="w-10 h-10 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center hover:bg-slate-200 transition shrink-0"
-        >
-          <ArrowRight className="w-5 h-5" />
-        </button>
+      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-100">
+        <div className="px-3 sm:px-4 h-16 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="بازگشت"
+            className="w-10 h-10 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center hover:bg-slate-200 transition shrink-0"
+          >
+            <ArrowRight className="w-5 h-5" />
+          </button>
 
-        <div className="min-w-0 text-center">
-          <h1 className="text-sm sm:text-base font-extrabold text-slate-900 inline-flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-[#0F7B33]" />
-            <span>دستیار خرید هوشمند</span>
-          </h1>
-          <p className="text-[11px] text-slate-500 truncate">
-            بر اساس {toPersianDigits(inStockCount)} کالای موجود فروشگاه
-          </p>
+          <div className="min-w-0 text-center">
+            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-[#0F7B33]" />
+              <span>دستیار خرید هوشمند</span>
+            </h1>
+            <p className="text-[11px] text-slate-500 truncate">
+              بر اساس {toPersianDigits(inStockCount)} کالای موجود فروشگاه
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                data-testid="ai-assistant-clear-history"
+                onClick={handleClearHistory}
+                aria-label="پاک‌کردن تاریخچه و گفتگوی جدید"
+                title="شروع گفتگوی جدید"
+                className="w-9 h-9 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center hover:bg-red-50 hover:text-red-600 transition shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <ZabiloBasketBadgeIcon count={cartUnits} onClick={onOpenCart} />
+          </div>
         </div>
 
-        <ZabiloBasketBadgeIcon count={cartUnits} onClick={onOpenCart} />
+        {quota && (
+          <div
+            data-testid="ai-assistant-quota-bar"
+            className={`px-3 sm:px-4 py-1.5 border-t flex items-center justify-between text-[11px] font-bold ${
+              isQuotaExhausted
+                ? 'bg-red-50 border-red-100 text-red-700'
+                : quota.remainingDailyQuota <= 2
+                  ? 'bg-amber-50 border-amber-100 text-amber-800'
+                  : 'bg-[#F3FAF5] border-[#DCEEE0] text-[#11642B]'
+            }`}
+          >
+            <span>
+              {isQuotaExhausted
+                ? `سقف روزانه (${toPersianDigits(quota.dailyLimit)} پیام) به پایان رسید — فردا دوباره امتحان کنید`
+                : `سهمیه امروز: ${toPersianDigits(quota.remainingDailyQuota)} از ${toPersianDigits(quota.dailyLimit)} پیام باقی‌مانده`}
+            </span>
+            <span className="text-[10px] opacity-80">
+              مصرف‌شده: {toPersianDigits(quota.usedToday)}
+            </span>
+          </div>
+        )}
       </header>
 
       {/* Messages Area */}
@@ -268,8 +453,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   <button
                     key={prompt}
                     type="button"
+                    disabled={isSending || isQuotaExhausted}
                     onClick={() => void handleSend(prompt)}
-                    className="w-full text-right rounded-2xl bg-white border border-slate-200/80 px-3.5 py-3 text-xs sm:text-[13px] font-medium text-slate-700 hover:border-[#0F7B33] hover:bg-[#F3FAF5] active:scale-[0.99] transition flex items-center justify-between gap-2"
+                    className="w-full text-right rounded-2xl bg-white border border-slate-200/80 px-3.5 py-3 text-xs sm:text-[13px] font-medium text-slate-700 hover:border-[#0F7B33] hover:bg-[#F3FAF5] active:scale-[0.99] disabled:opacity-50 transition flex items-center justify-between gap-2"
                   >
                     <span>{prompt}</span>
                     <ArrowDownLeft className="w-4 h-4 text-[#0F7B33] shrink-0" />
@@ -461,7 +647,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         <div ref={bottomRef} />
       </div>
 
-      {/* Bottom Sticky Composer */}
+      {/* Bottom Sticky Composer — Taller multi-line box with Mic & Send stacked on one side */}
       <div className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/80 px-3 sm:px-4 py-2.5">
         <div className="max-w-2xl mx-auto space-y-1.5">
           {voiceError && (
@@ -469,24 +655,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               {voiceError}
             </p>
           )}
-          <div className="flex items-end gap-2">
-            <button
-              type="button"
-              onClick={() => (isListening ? stopListening() : startListening())}
-              aria-label={isListening ? 'توقف ضبط صدا' : 'گفتن درخواست با صدا'}
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition ${
-                isListening
-                  ? 'bg-red-500 text-white animate-pulse'
-                  : 'bg-[#EFF7F1] text-[#0F7B33] border border-[#CFE6D5] hover:bg-[#E1F2E5]'
-              }`}
-            >
-              {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-            </button>
-
+          <div className="flex items-stretch gap-2">
             <textarea
               ref={inputRef}
               data-testid="ai-assistant-input"
-              rows={1}
+              rows={3}
+              disabled={isQuotaExhausted}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -495,24 +669,45 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                   void handleSend();
                 }
               }}
-              placeholder="مثلاً: خرید یک هفته برای ۴ نفر با بودجه ۲ میلیون..."
-              className="flex-1 min-h-[44px] max-h-28 rounded-2xl bg-slate-100 border border-slate-200/80 px-3.5 py-2.5 text-xs sm:text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33] focus:bg-white resize-none leading-5"
+              placeholder={
+                isQuotaExhausted
+                  ? 'سقف استفاده روزانه شما به پایان رسیده است...'
+                  : 'مثلاً: خرید یک هفته برای ۴ نفر با بودجه ۲ میلیون...'
+              }
+              className="flex-1 min-h-[82px] max-h-44 rounded-2xl bg-slate-100 border border-slate-200/80 px-3.5 py-2.5 text-xs sm:text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F7B33] focus:bg-white resize-none leading-6 disabled:opacity-60"
             />
 
-            <button
-              type="button"
-              data-testid="ai-assistant-send-btn"
-              disabled={isSending || input.trim().length < 2}
-              onClick={() => void handleSend()}
-              aria-label="ارسال درخواست"
-              className="w-11 h-11 rounded-2xl bg-[#0F7B33] text-white flex items-center justify-center shrink-0 hover:bg-[#0A5F26] disabled:opacity-40 transition"
-            >
-              {isSending ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : (
-                <Send className="w-5 h-5" />
-              )}
-            </button>
+            <div className="flex flex-col justify-between gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="ai-assistant-send-btn"
+                disabled={isSending || isQuotaExhausted || input.trim().length < 2}
+                onClick={() => void handleSend()}
+                aria-label="ارسال درخواست"
+                className="w-11 flex-1 min-h-[38px] rounded-2xl bg-[#0F7B33] text-white flex items-center justify-center hover:bg-[#0A5F26] disabled:opacity-40 transition"
+              >
+                {isSending ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Send className="w-5 h-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="ai-assistant-mic-btn"
+                disabled={isQuotaExhausted}
+                onClick={() => (isListening ? stopListening() : startListening())}
+                aria-label={isListening ? 'توقف ضبط صدا' : 'گفتن درخواست با صدا'}
+                className={`w-11 flex-1 min-h-[38px] rounded-2xl flex items-center justify-center transition disabled:opacity-40 ${
+                  isListening
+                    ? 'bg-red-500 text-white animate-pulse'
+                    : 'bg-[#EFF7F1] text-[#0F7B33] border border-[#CFE6D5] hover:bg-[#E1F2E5]'
+                }`}
+              >
+                {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+              </button>
+            </div>
           </div>
         </div>
       </div>

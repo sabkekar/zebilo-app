@@ -63,16 +63,19 @@ function zabilo_loyalty_register_referral($referrer_user_id, $referred_user_id, 
     return new WP_Error('referral_cap_reached', 'به سقف مجاز دریافت پاداش معرفی رسیده‌اید.', array('status' => 403));
   }
 
-  $wpdb->insert($t['referral_events'], array(
-    'referrer_user_id'    => $ref_uid,
-    'referred_user_id'    => $new_uid,
-    'referred_phone_hash' => $phone_hash,
-    'referral_code'       => $code !== '' ? sanitize_text_field($code) : zabilo_loyalty_get_user_referral_code($ref_uid),
-    'stage'               => 'registered',
-    'status'              => 'pending',
-    'is_test'             => $is_test ? 1 : 0,
-    'created_at'          => current_time('mysql', true),
+  $wpdb->query($wpdb->prepare(
+    "INSERT IGNORE INTO {$t['referral_events']} (referrer_user_id, referred_user_id, referred_phone_hash, referral_code, stage, status, is_test, created_at)
+     VALUES (%d, %d, %s, %s, 'registered', 'pending', %d, %s)",
+    $ref_uid,
+    $new_uid,
+    $phone_hash,
+    $code !== '' ? sanitize_text_field($code) : zabilo_loyalty_get_user_referral_code($ref_uid),
+    $is_test ? 1 : 0,
+    current_time('mysql', true)
   ));
+  if ((int) $wpdb->rows_affected !== 1) {
+    return new WP_Error('duplicate_referral', 'این کاربر یا شماره موبایل قبلاً با کد دعوت ثبت شده است.', array('status' => 409));
+  }
 
   if (($settings['ref_trigger_stage'] ?? 'completed') === 'registered') {
     return zabilo_loyalty_settle_referral_reward($new_uid, 0, 0, 'registered');
@@ -87,57 +90,72 @@ function zabilo_loyalty_settle_referral_reward($referred_user_id, $order_id = 0,
   zabilo_ensure_loyalty_phase3_tables();
   $t = zabilo_loyalty_p3_tables();
 
-  $row = $wpdb->get_row($wpdb->prepare(
-    "SELECT * FROM {$t['referral_events']} WHERE referred_user_id = %d LIMIT 1",
-    $new_uid
-  ), ARRAY_A);
-  if (!is_array($row)) return array('ok' => false, 'reason' => 'not_found');
-  if ((string) $row['status'] === 'rewarded') {
-    return array('ok' => true, 'duplicate' => true);
+  $lock = zabilo_loyalty_acquire_named_lock('ref_' . $new_uid, 5);
+  if ($lock === false) {
+    return array('ok' => false, 'reason' => 'busy');
   }
 
-  $req_stage = (string) ($settings['ref_trigger_stage'] ?? 'completed');
-  if ($req_stage === 'min_amount' && (int) $order_amount < (int) ($settings['ref_min_order_amount'] ?? 0)) {
-    return array('ok' => false, 'reason' => 'below_min_amount');
-  }
-  if ($req_stage === 'completed' && $event_stage !== 'completed') {
-    return array('ok' => false, 'reason' => 'waiting_completion');
-  }
+  try {
+    $row = $wpdb->get_row($wpdb->prepare(
+      "SELECT * FROM {$t['referral_events']} WHERE referred_user_id = %d LIMIT 1",
+      $new_uid
+    ), ARRAY_A);
+    if (!is_array($row)) return array('ok' => false, 'reason' => 'not_found');
+    if ((string) $row['status'] === 'rewarded') {
+      return array('ok' => true, 'duplicate' => true);
+    }
 
-  $ref_uid = (int) $row['referrer_user_id'];
-  $referrer_pts = max(0, (int) ($settings['ref_referrer_points'] ?? 150));
-  $referee_pts = max(0, (int) ($settings['ref_referee_points'] ?? 75));
+    $req_stage = (string) ($settings['ref_trigger_stage'] ?? 'completed');
+    if ($req_stage === 'min_amount' && (int) $order_amount < (int) ($settings['ref_min_order_amount'] ?? 0)) {
+      return array('ok' => false, 'reason' => 'below_min_amount');
+    }
+    if ($req_stage === 'completed' && $event_stage !== 'completed') {
+      return array('ok' => false, 'reason' => 'waiting_completion');
+    }
 
-  if ($referrer_pts > 0) {
-    zabilo_loyalty_credit_points($ref_uid, $referrer_pts, 'پاداش معرفی موفق دوست', 'campaign', array(
-      'source'          => 'referral_v2',
-      'reference_type'  => 'referral_event',
-      'reference_id'    => (int) $row['id'],
-      'idempotency_key' => 'ref_v2_owner_' . (int) $row['id'],
+    $ref_uid = (int) $row['referrer_user_id'];
+    $referrer_pts = max(0, (int) ($settings['ref_referrer_points'] ?? 150));
+    $referee_pts = max(0, (int) ($settings['ref_referee_points'] ?? 75));
+
+    $wpdb->query($wpdb->prepare(
+      "UPDATE {$t['referral_events']}
+       SET stage = %s, qualifying_order_id = %s, referrer_points_paid = %d, referee_points_paid = %d, status = 'rewarded', rewarded_at = %s
+       WHERE id = %d AND status <> 'rewarded'",
+      $event_stage,
+      $order_id > 0 ? (string) absint($order_id) : null,
+      $referrer_pts,
+      $referee_pts,
+      current_time('mysql', true),
+      (int) $row['id']
     ));
-  }
-  if ($referee_pts > 0) {
-    zabilo_loyalty_credit_points($new_uid, $referee_pts, 'پاداش خوشامدگویی معرفی دوست', 'campaign', array(
-      'source'          => 'referral_v2',
-      'reference_type'  => 'referral_event',
-      'reference_id'    => (int) $row['id'],
-      'idempotency_key' => 'ref_v2_new_' . (int) $row['id'],
-    ));
-  }
+    if ((int) $wpdb->rows_affected !== 1) {
+      return array('ok' => true, 'duplicate' => true);
+    }
 
-  $wpdb->update($t['referral_events'], array(
-    'stage'                => $event_stage,
-    'qualifying_order_id'  => $order_id > 0 ? absint($order_id) : null,
-    'referrer_points_paid' => $referrer_pts,
-    'referee_points_paid'  => $referee_pts,
-    'status'               => 'rewarded',
-    'rewarded_at'          => current_time('mysql', true),
-  ), array('id' => (int) $row['id']));
+    if ($referrer_pts > 0) {
+      zabilo_loyalty_credit_points($ref_uid, $referrer_pts, 'پاداش معرفی موفق دوست', 'campaign', array(
+        'source'          => 'referral_v2',
+        'reference_type'  => 'referral_event',
+        'reference_id'    => (int) $row['id'],
+        'idempotency_key' => 'ref_v2_owner_' . (int) $row['id'],
+      ));
+    }
+    if ($referee_pts > 0) {
+      zabilo_loyalty_credit_points($new_uid, $referee_pts, 'پاداش خوشامدگویی معرفی دوست', 'campaign', array(
+        'source'          => 'referral_v2',
+        'reference_type'  => 'referral_event',
+        'reference_id'    => (int) $row['id'],
+        'idempotency_key' => 'ref_v2_new_' . (int) $row['id'],
+      ));
+    }
 
-  if (function_exists('zabilo_loyalty_advance_chain_missions')) {
-    zabilo_loyalty_advance_chain_missions($ref_uid, 'refer_friends', 1);
+    if (function_exists('zabilo_loyalty_advance_chain_missions')) {
+      zabilo_loyalty_advance_chain_missions($ref_uid, 'refer_friends', 1);
+    }
+    return array('ok' => true, 'duplicate' => false, 'referrerPoints' => $referrer_pts, 'refereePoints' => $referee_pts);
+  } finally {
+    zabilo_loyalty_release_lock($lock);
   }
-  return array('ok' => true, 'duplicate' => false, 'referrerPoints' => $referrer_pts, 'refereePoints' => $referee_pts);
 }
 
 function zabilo_loyalty_get_user_referral_summary($user_id) {

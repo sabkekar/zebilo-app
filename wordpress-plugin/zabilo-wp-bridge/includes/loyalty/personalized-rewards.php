@@ -22,49 +22,67 @@ function zabilo_loyalty_issue_personalized_reward($user_id, $reward_type, $amoun
   $idem = mb_substr(sanitize_text_field((string) ($args['idempotency_key'] ?? ('pg_' . md5($uid . $reward_type . $val . $reason)))), 0, 96);
   $is_test = !empty($args['is_test']) ? 1 : 0;
 
-  $dup = $wpdb->get_var($wpdb->prepare(
-    "SELECT id FROM {$t['personalized_grants']} WHERE user_id = %d AND idempotency_key = %s LIMIT 1",
-    $uid, $idem
-  ));
-  if ($dup) {
-    return array('ok' => true, 'duplicate' => true);
+  $lock = zabilo_loyalty_acquire_named_lock('pg_' . $uid, 5);
+  if ($lock === false) {
+    return new WP_Error('busy', 'در حال پردازش درخواست دیگر برای این کاربر.', array('status' => 429));
   }
 
-  $rtype = in_array($reward_type, array('points', 'coupon_fixed', 'coupon_percent', 'free_spin'), true) ? $reward_type : 'points';
-  $pts = 0; $coupon = null; $disc_est = 0;
-
-  if ($rtype === 'points') {
-    $pts = $val;
-    zabilo_loyalty_credit_points($uid, $val, $reason, 'reward', array(
-      'source'          => 'personalized',
-      'idempotency_key' => $idem,
+  try {
+    $rtype = in_array($reward_type, array('points', 'coupon_fixed', 'coupon_percent', 'free_spin'), true) ? $reward_type : 'points';
+    $wpdb->query($wpdb->prepare(
+      "INSERT IGNORE INTO {$t['personalized_grants']} (target_mode, target_ref, user_id, rule_slug, reward_type, points_awarded, coupon_code, discount_estimate_toman, reason, idempotency_key, is_test, created_at)
+       VALUES (%s, %s, %d, %s, %s, 0, NULL, 0, %s, %s, %d, %s)",
+      sanitize_key((string) ($args['target_mode'] ?? 'user')),
+      mb_substr(sanitize_text_field((string) ($args['target_ref'] ?? '')), 0, 64),
+      $uid,
+      sanitize_key((string) ($args['rule_slug'] ?? 'manual')),
+      $rtype,
+      mb_substr(sanitize_text_field((string) $reason), 0, 250),
+      $idem,
+      $is_test,
+      current_time('mysql', true)
     ));
-  } elseif ($rtype === 'coupon_fixed' || $rtype === 'coupon_percent') {
-    $coupon = $is_test ? 'PR-TEST-' . strtoupper(wp_generate_password(5, false, false)) : zabilo_loyalty_p3_issue_wc_coupon('PR', $rtype, $val, 14, 0, $reason);
-    if ($rtype === 'coupon_fixed') $disc_est = $val;
-  } elseif ($rtype === 'free_spin') {
-    $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
-    if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
-      zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'personalized', $idem, $val, $is_test);
+    if ((int) $wpdb->rows_affected !== 1) {
+      return array('ok' => true, 'duplicate' => true);
     }
+
+    $grant_id = (int) $wpdb->insert_id;
+    $pts = 0; $coupon = null; $disc_est = 0;
+
+    if ($rtype === 'points') {
+      $c_res = zabilo_loyalty_credit_points($uid, $val, $reason, 'reward', array(
+        'source'          => 'personalized',
+        'idempotency_key' => $idem,
+      ));
+      if (is_wp_error($c_res)) {
+        $wpdb->delete($t['personalized_grants'], array('id' => $grant_id));
+        return $c_res;
+      }
+      $pts = $val;
+    } elseif ($rtype === 'coupon_fixed' || $rtype === 'coupon_percent') {
+      $coupon = $is_test ? 'PR-TEST-' . strtoupper(wp_generate_password(5, false, false)) : zabilo_loyalty_p3_issue_wc_coupon('PR', $rtype, $val, 14, 0, $reason);
+      if (!$coupon) {
+        $wpdb->delete($t['personalized_grants'], array('id' => $grant_id));
+        return new WP_Error('coupon_issue_failed', 'خطا در صدور کد تخفیف اختصاصی.');
+      }
+      if ($rtype === 'coupon_fixed') $disc_est = $val;
+    } elseif ($rtype === 'free_spin') {
+      $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+      if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
+        zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'personalized', $idem, $val, $is_test);
+      }
+    }
+
+    $wpdb->update($t['personalized_grants'], array(
+      'points_awarded'          => $pts,
+      'coupon_code'             => $coupon,
+      'discount_estimate_toman' => $disc_est,
+    ), array('id' => $grant_id));
+
+    return array('ok' => true, 'duplicate' => false, 'pointsAwarded' => $pts, 'couponCode' => $coupon);
+  } finally {
+    zabilo_loyalty_release_lock($lock);
   }
-
-  $wpdb->insert($t['personalized_grants'], array(
-    'target_mode'             => sanitize_key((string) ($args['target_mode'] ?? 'user')),
-    'target_ref'              => mb_substr(sanitize_text_field((string) ($args['target_ref'] ?? '')), 0, 64),
-    'user_id'                 => $uid,
-    'rule_slug'               => sanitize_key((string) ($args['rule_slug'] ?? 'manual')),
-    'reward_type'             => $rtype,
-    'points_awarded'          => $pts,
-    'coupon_code'             => $coupon,
-    'discount_estimate_toman' => $disc_est,
-    'reason'                  => mb_substr(sanitize_text_field((string) $reason), 0, 250),
-    'idempotency_key'         => $idem,
-    'is_test'                 => $is_test,
-    'created_at'              => current_time('mysql', true),
-  ));
-
-  return array('ok' => true, 'duplicate' => false, 'pointsAwarded' => $pts, 'couponCode' => $coupon);
 }
 
 function zabilo_loyalty_grant_personalized_bulk($target_mode, $target_value, $reward_type, $amount, $reason) {

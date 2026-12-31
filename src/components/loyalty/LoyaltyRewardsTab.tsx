@@ -210,7 +210,7 @@ export const LoyaltyRewardsTab: React.FC<LoyaltyRewardsTabProps> = ({
                           : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                       }`}
                     >
-                      {affordable ? 'دریافت جایزه' : 'امتیاز ناکافی'}
+                      {!tierOk ? 'نیازمند سطح بالاتر' : !r.inStock ? 'ناموجود' : affordable ? 'دریافت جایزه' : 'امتیاز ناکافی'}
                     </button>
                   </div>
                 </div>

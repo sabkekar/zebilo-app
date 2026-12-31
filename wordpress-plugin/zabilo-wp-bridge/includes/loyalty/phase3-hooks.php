@@ -58,9 +58,12 @@ add_action('woocommerce_order_status_refunded', function ($order_id) {
   if (!function_exists('wc_get_order')) return;
   $order = wc_get_order(absint($order_id));
   if (!($order instanceof WC_Order)) return;
+  if ($order->get_meta('_zabilo_loyalty_p3_rolled_back') === '1') return;
   $uid = absint($order->get_customer_id());
   if ($uid > 0 && function_exists('zabilo_loyalty_rollback_chain_progress')) {
     zabilo_loyalty_rollback_chain_progress($uid, 1);
+    $order->update_meta_data('_zabilo_loyalty_p3_rolled_back', '1');
+    $order->save();
   }
 }, 40);
 
@@ -80,8 +83,21 @@ add_action('user_register', function ($user_id) {
 }, 40);
 
 add_action('zabilo_cron_loyalty_phase3', function () {
-  if (function_exists('zabilo_loyalty_run_birthday_cron')) {
-    zabilo_loyalty_run_birthday_cron();
+  $t0 = microtime(true);
+  $ok = true;
+  $processed = 0;
+  $err = '';
+  try {
+    if (function_exists('zabilo_loyalty_run_birthday_cron')) {
+      $processed = (int) zabilo_loyalty_run_birthday_cron();
+    }
+  } catch (Throwable $e) {
+    $ok = false;
+    $err = $e->getMessage();
+  }
+  $dur = (int) round((microtime(true) - $t0) * 1000);
+  if (function_exists('zabilo_loyalty_record_cron_run')) {
+    zabilo_loyalty_record_cron_run('zabilo_cron_loyalty_phase3', $ok, $processed, $err, $dur);
   }
 });
 

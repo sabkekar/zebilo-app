@@ -469,6 +469,18 @@ function zabilo_crm_render_tab_reports() {
       </label>
       <label>عنوان<br><input type="text" name="title" required style="width:100%;"></label>
       <label>متن پیام<br><textarea name="body" required rows="3" style="width:100%;"></textarea></label>
+      <?php $push_ready = function_exists('zabilo_crm_push_plugin_available') && zabilo_crm_push_plugin_available(); ?>
+      <label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid <?php echo $push_ready ? '#86efac' : '#cbd5e1'; ?>;border-radius:6px;background:<?php echo $push_ready ? '#f0fdf4' : '#f8fafc'; ?>;">
+        <input type="checkbox" name="send_push" value="1" <?php disabled(!$push_ready); ?>>
+        <span>
+          <strong>ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)</strong><br>
+          <small style="color:<?php echo $push_ready ? '#15803d' : '#64748b'; ?>;">
+            <?php echo $push_ready
+              ? 'افزونه zabilo-push-notifications فعال است. در صورت خالی بودن کاربر و گروه، به همه دستگاه‌ها ارسال می‌شود.'
+              : 'افزونه zabilo-push-notifications نصب یا فعال نیست (فعلاً فقط اعلان درون‌برنامه‌ای ثبت می‌شود).'; ?>
+          </small>
+        </span>
+      </label>
       <button type="submit" name="zabilo_crm_send_notif" class="button button-primary">ثبت و انتشار اعلان</button>
     </form>
   </div>

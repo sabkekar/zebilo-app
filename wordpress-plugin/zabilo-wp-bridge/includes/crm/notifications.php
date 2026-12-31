@@ -104,18 +104,100 @@ function zabilo_crm_create_notification($raw) {
   }
   $nid = (int) $wpdb->insert_id;
 
-  // Graceful hook for optional external push service integration
+  // Graceful bridge to optional zabilo-push-notifications plugin (FCM HTTP v1)
+  $send_push = !empty($raw['send_push']);
+  $is_test_flag = !empty($raw['is_test']);
+  $target_seg = sanitize_key((string) ($raw['target_segment_slug'] ?? ''));
+  $push_payload = array(
+    'id'          => $nid,
+    'type'        => $type,
+    'title'       => $title,
+    'body'        => $body,
+    'imageUrl'    => esc_url_raw((string) ($raw['image_url'] ?? '')),
+    'targetUrl'   => esc_url_raw((string) ($raw['target_url'] ?? '')),
+    'targetSeg'   => $target_seg,
+    'isEssential' => (bool) $is_essential,
+    'isTest'      => $is_test_flag,
+    'sendPush'    => $send_push,
+  );
+
+  zabilo_crm_set_last_push_result(null);
+  if ($status === 'published' && $send_push) {
+    $push_res = zabilo_crm_dispatch_fcm_push($user_id ? (int) $user_id : 0, $push_payload);
+    zabilo_crm_set_last_push_result($push_res);
+  }
   if ($status === 'published' && $user_id) {
-    do_action('zabilo_crm_dispatch_push', $user_id, array(
-      'id'        => $nid,
-      'type'      => $type,
-      'title'     => $title,
-      'body'      => $body,
-      'targetUrl' => (string) ($raw['target_url'] ?? ''),
-    ));
+    do_action('zabilo_crm_dispatch_push', $user_id, $push_payload);
   }
 
   return $nid;
+}
+
+function zabilo_crm_push_plugin_available() {
+  return class_exists('Zabilo_Push_FCM') && method_exists('Zabilo_Push_FCM', 'send');
+}
+
+function zabilo_crm_set_last_push_result($result) {
+  $GLOBALS['zabilo_crm_last_push_result'] = $result;
+}
+
+function zabilo_crm_get_last_push_result() {
+  return $GLOBALS['zabilo_crm_last_push_result'] ?? null;
+}
+
+/**
+ * Safely send a real Android FCM push via the companion zabilo-push-notifications plugin.
+ * Never sends for test records, respects marketing opt-in, and avoids segment->all accidental spam.
+ */
+function zabilo_crm_dispatch_fcm_push($user_id, $payload) {
+  $uid = absint($user_id);
+  $is_test = !empty($payload['isTest']);
+  $is_essential = !empty($payload['isEssential']);
+  $target_seg = sanitize_key((string) ($payload['targetSeg'] ?? ''));
+
+  if ($is_test) {
+    return array('success' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 'test_mode', 'message' => 'در حالت آزمایشی (is_test=1) پوش واقعی ارسال نمی‌شود.');
+  }
+  if (!zabilo_crm_push_plugin_available()) {
+    return array('success' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 'plugin_inactive', 'message' => 'افزونه zabilo-push-notifications نصب یا فعال نیست.');
+  }
+  if ($uid > 0 && !$is_essential && !zabilo_crm_get_marketing_opt_in($uid)) {
+    return array('success' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 'marketing_opt_out', 'message' => 'کاربر اعلان‌های تبلیغاتی را غیرفعال کرده است.');
+  }
+  if ($uid <= 0 && $target_seg !== '') {
+    return array('success' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 'segment_broadcast', 'message' => 'ارسال پوش همگانی به یک گروه خاص (slug) هنوز پشتیبانی نمی‌شود؛ برای جلوگیری از ارسال اشتباه به همه کاربران متوقف شد.');
+  }
+
+  $args = array(
+    'title'       => (string) ($payload['title'] ?? ''),
+    'body'        => (string) ($payload['body'] ?? ''),
+    'image'       => (string) ($payload['imageUrl'] ?? ''),
+    'target_type' => $uid > 0 ? 'user' : 'all',
+    'data'        => array(
+      'type'      => (string) ($payload['type'] ?? 'offer'),
+      'target_id' => (string) ((int) ($payload['id'] ?? 0)),
+      'url'       => (string) ($payload['targetUrl'] ?? ''),
+    ),
+  );
+  if ($uid > 0) {
+    $args['target_value'] = (string) $uid;
+  }
+
+  try {
+    $res = Zabilo_Push_FCM::send($args);
+    if (!is_array($res)) {
+      return array('success' => false, 'sent' => 0, 'failed' => 1, 'skipped' => '', 'message' => 'پاسخ نامعتبر از افزونه پوش.');
+    }
+    return array(
+      'success' => !empty($res['success']),
+      'sent'    => max(0, (int) ($res['sent'] ?? 0)),
+      'failed'  => max(0, (int) ($res['failed'] ?? 0)),
+      'skipped' => '',
+      'message' => (string) ($res['message'] ?? ''),
+    );
+  } catch (Throwable $e) {
+    return array('success' => false, 'sent' => 0, 'failed' => 1, 'skipped' => '', 'message' => $e->getMessage());
+  }
 }
 
 function zabilo_crm_get_user_notifications($user_id, $limit = 40) {

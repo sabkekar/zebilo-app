@@ -26,14 +26,18 @@ function zabilo_loyalty_save_user_birthday($user_id, $year, $month, $day, $calen
     return new WP_Error('invalid_user', 'کاربر نامعتبر است.', array('status' => 400));
   }
   if ($cal === 'jalali') {
-    $cur_j = zabilo_gregorian_to_jalali((int) gmdate('Y'), (int) gmdate('n'), (int) gmdate('j'));
+    $local_y = function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y');
+    $local_m = function_exists('wp_date') ? (int) wp_date('n') : (int) gmdate('n');
+    $local_d = function_exists('wp_date') ? (int) wp_date('j') : (int) gmdate('j');
+    $cur_j = zabilo_gregorian_to_jalali($local_y, $local_m, $local_d);
     $cur_jy = (int) ($cur_j['year'] ?? 1405);
     $max_day = $m <= 6 ? 31 : ($m <= 11 ? 30 : (zabilo_is_jalali_leap_year($y) ? 30 : 29));
     if ($y < 1300 || $y > ($cur_jy - 5) || $m < 1 || $m > 12 || $d < 1 || $d > $max_day) {
       return new WP_Error('invalid_dob', 'تاریخ تولد شمسی نامعتبر است (اسفند کبیسه بررسی می‌شود).', array('status' => 400));
     }
   } else {
-    if ($y < 1920 || $y > (int) gmdate('Y') - 5 || !checkdate($m, $d, $y)) {
+    $local_y = function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y');
+    if ($y < 1920 || $y > $local_y - 5 || !checkdate($m, $d, $y)) {
       return new WP_Error('invalid_dob', 'تاریخ تولد میلادی نامعتبر است.', array('status' => 400));
     }
   }
@@ -83,7 +87,8 @@ function zabilo_loyalty_save_user_birthday($user_id, $year, $month, $day, $calen
 function zabilo_loyalty_grant_birthday_reward($user_id, $grant_year = 0, $is_test = 0) {
   global $wpdb;
   $uid = absint($user_id);
-  $year = $grant_year > 0 ? (int) $grant_year : (int) gmdate('Y');
+  $local_y = function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y');
+  $year = $grant_year > 0 ? (int) $grant_year : $local_y;
   $settings = zabilo_get_loyalty_p3_settings();
   if (empty($settings['birthday_enabled']) && !$is_test) {
     return array('ok' => false, 'reason' => 'disabled');
@@ -98,50 +103,67 @@ function zabilo_loyalty_grant_birthday_reward($user_id, $grant_year = 0, $is_tes
     return array('ok' => false, 'reason' => 'tier_too_low');
   }
 
-  $exists = $wpdb->get_var($wpdb->prepare(
-    "SELECT id FROM {$t['birthday_grants']} WHERE user_id = %d AND grant_year = %d LIMIT 1",
-    $uid, $year
-  ));
-  if ($exists) {
-    return array('ok' => true, 'duplicate' => true);
+  $lock = zabilo_loyalty_acquire_named_lock('bday_' . $uid . '_' . $year, 5);
+  if ($lock === false) {
+    return array('ok' => false, 'reason' => 'busy');
   }
 
-  $rtype = (string) ($settings['birthday_reward_type'] ?? 'points');
-  $pts = 0;
-  $coupon = null;
-  $disc_est = 0;
-  $tier_map = is_array($settings['birthday_tier_map'] ?? null) ? $settings['birthday_tier_map'] : array();
-
-  if ($rtype === 'points' || $rtype === 'tier_special') {
-    $pts = (int) ($tier_map[$slug] ?? ($settings['birthday_bonus_points'] ?? 100));
-    if ($pts > 0) {
-      zabilo_loyalty_credit_points($uid, $pts, sprintf('هدیه تولد باشگاه مشتریان (%d)', $year), 'tier_bonus', array(
-        'source'          => 'birthday',
-        'idempotency_key' => 'bday_' . $uid . '_' . $year,
-      ));
+  try {
+    $rtype = (string) ($settings['birthday_reward_type'] ?? 'points');
+    $wpdb->query($wpdb->prepare(
+      "INSERT IGNORE INTO {$t['birthday_grants']} (user_id, grant_year, reward_type, points_awarded, coupon_code, discount_estimate_toman, is_test, created_at)
+       VALUES (%d, %d, %s, 0, NULL, 0, %d, %s)",
+      $uid, $year, $rtype, $is_test ? 1 : 0, current_time('mysql', true)
+    ));
+    if ((int) $wpdb->rows_affected !== 1) {
+      return array('ok' => true, 'duplicate' => true);
     }
-  } elseif (in_array($rtype, array('coupon_percent', 'coupon_fixed', 'free_shipping'), true)) {
-    $val = (int) ($settings['birthday_coupon_value'] ?? 10);
-    $coupon = $is_test
-      ? 'BDAY-TEST-' . $year
-      : zabilo_loyalty_p3_issue_wc_coupon('BDAY', $rtype, $val, (int) ($settings['birthday_expiry_days'] ?? 14), 0, 'کد هدیه تولد زبیلو');
-    if ($rtype === 'coupon_fixed') $disc_est = $val;
-  } elseif ($rtype === 'free_spin') {
-    $w = $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
-    if ($w && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
-      zabilo_loyalty_grant_wheel_ticket($uid, (int) $w, 'birthday', 'bday_' . $year, 1, $is_test);
-    }
-  }
 
-  $wpdb->query($wpdb->prepare(
-    "INSERT IGNORE INTO {$t['birthday_grants']} (user_id, grant_year, reward_type, points_awarded, coupon_code, discount_estimate_toman, is_test, created_at)
-     VALUES (%d, %d, %s, %d, %s, %d, %d, %s)",
-    $uid, $year, $rtype, $pts, $coupon, $disc_est, $is_test ? 1 : 0, current_time('mysql', true)
-  ));
-  if ((int) $wpdb->rows_affected !== 1) {
-    return array('ok' => true, 'duplicate' => true);
+    $grant_id = (int) $wpdb->insert_id;
+    $pts = 0;
+    $coupon = null;
+    $disc_est = 0;
+    $tier_map = is_array($settings['birthday_tier_map'] ?? null) ? $settings['birthday_tier_map'] : array();
+
+    if ($rtype === 'points' || $rtype === 'tier_special') {
+      $pts = (int) ($tier_map[$slug] ?? ($settings['birthday_bonus_points'] ?? 100));
+      if ($pts > 0) {
+        $credit_res = zabilo_loyalty_credit_points($uid, $pts, sprintf('هدیه تولد باشگاه مشتریان (%d)', $year), 'tier_bonus', array(
+          'source'          => 'birthday',
+          'idempotency_key' => 'bday_' . $uid . '_' . $year,
+        ));
+        if (is_wp_error($credit_res)) {
+          $wpdb->delete($t['birthday_grants'], array('id' => $grant_id));
+          return array('ok' => false, 'reason' => $credit_res->get_error_message());
+        }
+      }
+    } elseif (in_array($rtype, array('coupon_percent', 'coupon_fixed', 'free_shipping'), true)) {
+      $val = (int) ($settings['birthday_coupon_value'] ?? 10);
+      $coupon = $is_test
+        ? 'BDAY-TEST-' . $year
+        : zabilo_loyalty_p3_issue_wc_coupon('BDAY', $rtype, $val, (int) ($settings['birthday_expiry_days'] ?? 14), 0, 'کد هدیه تولد زبیلو');
+      if (!$coupon) {
+        $wpdb->delete($t['birthday_grants'], array('id' => $grant_id));
+        return array('ok' => false, 'reason' => 'coupon_issue_failed');
+      }
+      if ($rtype === 'coupon_fixed') $disc_est = $val;
+    } elseif ($rtype === 'free_spin') {
+      $w = $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+      if ($w && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
+        zabilo_loyalty_grant_wheel_ticket($uid, (int) $w, 'birthday', 'bday_' . $year, 1, $is_test);
+      }
+    }
+
+    $wpdb->update($t['birthday_grants'], array(
+      'points_awarded'          => $pts,
+      'coupon_code'             => $coupon,
+      'discount_estimate_toman' => $disc_est,
+    ), array('id' => $grant_id));
+
+    return array('ok' => true, 'duplicate' => false, 'pointsAwarded' => $pts, 'couponCode' => $coupon);
+  } finally {
+    zabilo_loyalty_release_lock($lock);
   }
-  return array('ok' => true, 'duplicate' => false, 'pointsAwarded' => $pts, 'couponCode' => $coupon);
 }
 
 function zabilo_loyalty_run_birthday_cron() {
@@ -150,9 +172,9 @@ function zabilo_loyalty_run_birthday_cron() {
   if (empty($settings['birthday_enabled'])) return 0;
   zabilo_ensure_loyalty_phase3_tables();
   $t = zabilo_loyalty_p3_tables();
-  $m = (int) gmdate('n');
-  $d = (int) gmdate('j');
-  $y = (int) gmdate('Y');
+  $m = function_exists('wp_date') ? (int) wp_date('n') : (int) gmdate('n');
+  $d = function_exists('wp_date') ? (int) wp_date('j') : (int) gmdate('j');
+  $y = function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y');
   $j_today = zabilo_gregorian_to_jalali($y, $m, $d);
   $jy = (int) ($j_today['year'] ?? 1405);
   $jm = (int) ($j_today['month'] ?? 1);

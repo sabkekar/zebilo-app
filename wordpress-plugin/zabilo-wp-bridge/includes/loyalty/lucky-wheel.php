@@ -445,7 +445,7 @@ function zabilo_loyalty_spin_wheel($user_id, $wheel_id, $idempotency_key = '', $
       zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'free_spin', 'respin_' . $spin_uid, 1, $is_test);
     }
 
-    $wpdb->insert($t['wheel_spins'], array(
+    $spin_inserted = $wpdb->insert($t['wheel_spins'], array(
       'spin_uid'                => $spin_uid,
       'wheel_id'                => $wid,
       'user_id'                 => $uid,
@@ -464,6 +464,23 @@ function zabilo_loyalty_spin_wheel($user_id, $wheel_id, $idempotency_key = '', $
       'is_test'                 => $is_test,
       'created_at'              => $now,
     ));
+    if ($spin_inserted === false) {
+      if ($consumed_ticket_id > 0) {
+        $wpdb->query($wpdb->prepare("UPDATE {$t['wheel_tickets']} SET tickets_remaining = tickets_remaining + 1 WHERE id = %d", $consumed_ticket_id));
+      }
+      if ($debited_points > 0) {
+        zabilo_loyalty_credit_points($uid, $debited_points, 'بازگشت امتیاز به دلیل خطا در ثبت نتیجه گردونه', 'restore', array(
+          'source'          => 'lucky_wheel',
+          'reference_type'  => 'wheel',
+          'reference_id'    => $wid,
+          'idempotency_key' => 'wheel_refund_' . $spin_uid,
+        ));
+      }
+      if ((int) $winner['stock_remaining'] > 0) {
+        $wpdb->query($wpdb->prepare("UPDATE {$t['wheel_prizes']} SET stock_remaining = stock_remaining + 1 WHERE id = %d", (int) $winner['id']));
+      }
+      return new WP_Error('spin_record_failed', 'خطا در ثبت نتیجه گردونه. امتیاز یا شانس شما بازگردانده شد.', array('status' => 500));
+    }
 
     if (function_exists('zabilo_loyalty_advance_chain_missions')) {
       zabilo_loyalty_advance_chain_missions($uid, 'spin_wheel', 1);

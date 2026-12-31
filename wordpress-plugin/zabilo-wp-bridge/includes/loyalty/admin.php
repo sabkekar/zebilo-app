@@ -136,6 +136,69 @@ function zabilo_render_loyalty_club_admin_page() {
         if (is_wp_error($res)) { $notice = $res->get_error_message(); $notice_type = 'error'; }
         else { $notice = sprintf('تعداد %s امتیاز از حساب کاربر #%d کسر شد.', number_format((int) ($res['revoked'] ?? 0)), $target_uid); }
       }
+    } elseif (isset($_POST['zabilo_loyalty_run_cron_now'])) {
+      check_admin_referer('zabilo_loyalty_cron_nonce');
+      $allowed_hooks = array(
+        'expiry' => 'zabilo_cron_loyalty_expiry',
+        'tiers'  => 'zabilo_cron_loyalty_tiers',
+        'phase3' => 'zabilo_cron_loyalty_phase3',
+      );
+      $target_key = sanitize_key((string) ($_POST['cron_target'] ?? ''));
+      if (!isset($allowed_hooks[$target_key])) {
+        $notice = 'وظیفه زمان‌بندی‌شده نامعتبر است.';
+        $notice_type = 'error';
+      } else {
+        do_action($allowed_hooks[$target_key]);
+        $notice = sprintf('وظیفه %s با موفقیت اجرا و در گزارش کرون ثبت شد.', $allowed_hooks[$target_key]);
+      }
+    } elseif (isset($_POST['zabilo_loyalty_fulfill_redemption'])) {
+      check_admin_referer('zabilo_loyalty_fulfill_nonce');
+      $red_id = absint($_POST['redemption_id'] ?? 0);
+      $note = sanitize_text_field((string) wp_unslash($_POST['fulfillment_note'] ?? ''));
+      if ($red_id <= 0) {
+        $notice = 'شناسه جایزه نامعتبر است.';
+        $notice_type = 'error';
+      } else {
+        global $wpdb;
+        $tables = zabilo_loyalty_tables();
+        $row = $wpdb->get_row($wpdb->prepare(
+          "SELECT id, status, meta_json FROM {$tables['redemptions']} WHERE id = %d LIMIT 1",
+          $red_id
+        ), ARRAY_A);
+        if (!is_array($row)) {
+          $notice = 'رکورد جایزه یافت نشد.';
+          $notice_type = 'error';
+        } elseif ((string) ($row['status'] ?? '') !== 'pending_fulfillment') {
+          $notice = 'این جایزه قبلاً تحویل شده یا در وضعیت انتظار نیست.';
+          $notice_type = 'warning';
+        } else {
+          $meta = json_decode((string) ($row['meta_json'] ?? '{}'), true);
+          if (!is_array($meta)) {
+            $meta = array();
+          }
+          $meta['fulfilledAt'] = current_time('mysql', true);
+          $meta['fulfilledBy'] = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+          if ($note !== '') {
+            $meta['fulfillmentNote'] = $note;
+          }
+          $updated = $wpdb->update(
+            $tables['redemptions'],
+            array(
+              'status'    => 'fulfilled',
+              'meta_json' => wp_json_encode($meta, JSON_UNESCAPED_UNICODE),
+            ),
+            array('id' => $red_id, 'status' => 'pending_fulfillment'),
+            array('%s', '%s'),
+            array('%d', '%s')
+          );
+          if ($updated === false || (int) $updated !== 1) {
+            $notice = 'تغییر وضعیت تحویل جایزه انجام نشد.';
+            $notice_type = 'error';
+          } else {
+            $notice = sprintf('تحویل جایزه #%d با موفقیت ثبت شد (بدون تغییر در دفتر کل امتیاز).', $red_id);
+          }
+        }
+      }
     }
   }
 

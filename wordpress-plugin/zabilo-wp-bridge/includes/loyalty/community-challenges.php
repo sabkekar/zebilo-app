@@ -62,46 +62,64 @@ function zabilo_loyalty_record_challenge_contribution($user_id, $metric_type, $a
   $updated = 0;
   foreach ((array) $challenges as $ch) {
     $cid = (int) $ch['id'];
-    $member = $wpdb->get_row($wpdb->prepare(
-      "SELECT * FROM {$t['challenge_members']} WHERE challenge_id = %d AND user_id = %d LIMIT 1",
-      $cid, $uid
-    ), ARRAY_A);
-    if (!is_array($member)) {
-      if ((int) $ch['max_participants'] > 0 && (int) $ch['participants_count'] >= (int) $ch['max_participants']) {
-        continue;
-      }
-      $wpdb->insert($t['challenge_members'], array(
-        'challenge_id'       => $cid,
-        'user_id'            => $uid,
-        'contribution_value' => $delta,
-        'reward_claimed'     => 0,
-        'is_test'            => !empty($ch['is_test']) ? 1 : 0,
-        'joined_at'          => $now,
-      ));
-      $wpdb->query($wpdb->prepare(
-        "UPDATE {$t['challenges']} SET participants_count = participants_count + 1 WHERE id = %d",
-        $cid
-      ));
-    } else {
-      $wpdb->query($wpdb->prepare(
-        "UPDATE {$t['challenge_members']} SET contribution_value = contribution_value + %d WHERE id = %d",
-        $delta, (int) $member['id']
-      ));
-    }
+    $lock = zabilo_loyalty_acquire_named_lock('ch_c_' . $cid . '_' . $uid, 5);
+    if ($lock === false) continue;
 
-    $next_val = (int) $ch['current_value'] + $delta;
-    $done = $next_val >= (int) $ch['goal_value'] ? 1 : 0;
-    $wpdb->query($wpdb->prepare(
-      "UPDATE {$t['challenges']} SET current_value = current_value + %d, is_completed = GREATEST(is_completed, %d) WHERE id = %d",
-      $delta, $done, $cid
-    ));
-    $updated++;
+    try {
+      $fresh_ch = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$t['challenges']} WHERE id = %d LIMIT 1", $cid), ARRAY_A);
+      if (!is_array($fresh_ch)) continue;
+
+      $member = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM {$t['challenge_members']} WHERE challenge_id = %d AND user_id = %d LIMIT 1",
+        $cid, $uid
+      ), ARRAY_A);
+      if (!is_array($member)) {
+        if ((int) $fresh_ch['max_participants'] > 0 && (int) $fresh_ch['participants_count'] >= (int) $fresh_ch['max_participants']) {
+          continue;
+        }
+        $wpdb->query($wpdb->prepare(
+          "INSERT IGNORE INTO {$t['challenge_members']} (challenge_id, user_id, contribution_value, reward_claimed, is_test, joined_at)
+           VALUES (%d, %d, %d, 0, %d, %s)",
+          $cid, $uid, $delta, !empty($fresh_ch['is_test']) ? 1 : 0, $now
+        ));
+        if ((int) $wpdb->rows_affected === 1) {
+          $wpdb->query($wpdb->prepare(
+            "UPDATE {$t['challenges']} SET participants_count = participants_count + 1 WHERE id = %d",
+            $cid
+          ));
+        } else {
+          $wpdb->query($wpdb->prepare(
+            "UPDATE {$t['challenge_members']} SET contribution_value = contribution_value + %d WHERE challenge_id = %d AND user_id = %d",
+            $delta, $cid, $uid
+          ));
+        }
+      } else {
+        $wpdb->query($wpdb->prepare(
+          "UPDATE {$t['challenge_members']} SET contribution_value = contribution_value + %d WHERE id = %d",
+          $delta, (int) $member['id']
+        ));
+      }
+
+      $next_val = (int) $fresh_ch['current_value'] + $delta;
+      $done = $next_val >= (int) $fresh_ch['goal_value'] ? 1 : 0;
+      $wpdb->query($wpdb->prepare(
+        "UPDATE {$t['challenges']} SET current_value = current_value + %d, is_completed = GREATEST(is_completed, %d) WHERE id = %d",
+        $delta, $done, $cid
+      ));
+      $updated++;
+    } finally {
+      zabilo_loyalty_release_lock($lock);
+    }
   }
   return $updated;
 }
 
 function zabilo_loyalty_claim_challenge_reward($user_id, $challenge_id) {
   global $wpdb;
+  $settings = zabilo_get_loyalty_p3_settings();
+  if (empty($settings['challenges_enabled'])) {
+    return new WP_Error('challenges_disabled', 'چالش‌های گروهی غیرفعال است.', array('status' => 403));
+  }
   $uid = absint($user_id);
   $cid = absint($challenge_id);
   zabilo_ensure_loyalty_phase3_tables();
@@ -126,24 +144,40 @@ function zabilo_loyalty_claim_challenge_reward($user_id, $challenge_id) {
     }
 
     $val = max(0, (int) $ch['reward_value']);
+    $coupon = null;
     if ($ch['reward_type'] === 'points' && $val > 0) {
-      zabilo_loyalty_credit_points($uid, $val, 'پاداش چالش گروهی: ' . $ch['title'], 'campaign', array(
+      $c_res = zabilo_loyalty_credit_points($uid, $val, 'پاداش چالش گروهی: ' . $ch['title'], 'campaign', array(
         'source'          => 'challenge',
         'reference_type'  => 'challenge',
         'reference_id'    => $cid,
         'idempotency_key' => 'ch_claim_' . $cid . '_u' . $uid,
       ));
+      if (is_wp_error($c_res)) {
+        return $c_res;
+      }
     } elseif ($ch['reward_type'] === 'free_spin') {
       $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
       if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
         zabilo_loyalty_grant_wheel_ticket($uid, $wid, 'mission', 'ch_claim_' . $cid, 1);
+      }
+    } elseif ($ch['reward_type'] === 'coupon_fixed' && $val > 0) {
+      $coupon = !empty($ch['is_test'])
+        ? ('CH-TEST-' . $cid)
+        : zabilo_loyalty_p3_issue_wc_coupon('CHG', 'coupon_fixed', $val, 21, 0, 'پاداش چالش گروهی: ' . $ch['title']);
+      if (!$coupon) {
+        return new WP_Error('coupon_issue_failed', 'خطا در صدور کد تخفیف چالش گروهی.', array('status' => 500));
       }
     }
     $wpdb->update($t['challenge_members'], array(
       'reward_claimed' => 1,
       'claimed_at'     => current_time('mysql', true),
     ), array('id' => (int) $mem['id']));
-    return array('ok' => true, 'duplicate' => false, 'pointsAwarded' => $ch['reward_type'] === 'points' ? $val : 0);
+    return array(
+      'ok'            => true,
+      'duplicate'     => false,
+      'pointsAwarded' => $ch['reward_type'] === 'points' ? $val : 0,
+      'couponCode'    => $coupon,
+    );
   } finally {
     zabilo_loyalty_release_lock($lock);
   }

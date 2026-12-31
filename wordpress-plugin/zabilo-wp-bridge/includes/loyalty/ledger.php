@@ -904,11 +904,15 @@ function zabilo_loyalty_expire_due_points($limit = 100) {
       $reason = $oid > 0
         ? sprintf('انقضای مهلت اعتبار امتیاز سفارش #%d', $oid)
         : 'انقضای مهلت اعتبار امتیاز باشگاه مشتریان';
-      zabilo_loyalty_revoke_points($uid, $to_expire, $reason, 'expire', array(
+      $exp_res = zabilo_loyalty_revoke_points($uid, $to_expire, $reason, 'expire', array(
         'source'          => 'expiry',
         'order_id'        => $oid,
         'idempotency_key' => 'expire_tx_' . $tx_id,
       ));
+      if (is_wp_error($exp_res)) {
+        $wpdb->update($tables['txs'], array('expired_flag' => 0), array('id' => $tx_id), array('%d'), array('%d'));
+        continue;
+      }
     }
     $processed++;
   }

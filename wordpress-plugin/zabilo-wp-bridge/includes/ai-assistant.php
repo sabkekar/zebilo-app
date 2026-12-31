@@ -910,15 +910,61 @@ function zabilo_verify_and_enrich_ai_cart($ai_plan, array $by_id, array $all_pro
   );
 }
 
-function zabilo_check_ai_daily_rate_limit($identifier, $limit) {
-  $day = gmdate('Y-m-d');
+function zabilo_ai_local_day() {
+  return function_exists('wp_date') ? (string) wp_date('Y-m-d') : gmdate('Y-m-d');
+}
+
+function zabilo_get_ai_daily_rate_limit_status($identifier, $limit) {
+  $safe_limit = max(1, (int) $limit);
+  $day = zabilo_ai_local_day();
   $key = 'zabilo_ai_rl_' . md5($identifier . '|' . $day);
-  $used = (int) get_transient($key);
-  if ($used >= $limit) {
-    return array('allowed' => false, 'remaining' => 0, 'key' => $key, 'used' => $used);
+  $used = max(0, (int) get_transient($key));
+  return array(
+    'day'       => $day,
+    'key'       => $key,
+    'limit'     => $safe_limit,
+    'used'      => $used,
+    'remaining' => max(0, $safe_limit - $used),
+  );
+}
+
+function zabilo_check_ai_daily_rate_limit($identifier, $limit) {
+  $status = zabilo_get_ai_daily_rate_limit_status($identifier, $limit);
+  if ($status['used'] >= $status['limit']) {
+    return array(
+      'allowed'   => false,
+      'remaining' => 0,
+      'key'       => $status['key'],
+      'used'      => $status['used'],
+      'limit'     => $status['limit'],
+    );
   }
-  set_transient($key, $used + 1, DAY_IN_SECONDS);
-  return array('allowed' => true, 'remaining' => max(0, $limit - ($used + 1)), 'key' => $key, 'used' => $used + 1);
+  $next_used = $status['used'] + 1;
+  set_transient($status['key'], $next_used, DAY_IN_SECONDS);
+  return array(
+    'allowed'   => true,
+    'remaining' => max(0, $status['limit'] - $next_used),
+    'key'       => $status['key'],
+    'used'      => $next_used,
+    'limit'     => $status['limit'],
+  );
+}
+
+function zabilo_handle_ai_quota_request(WP_REST_Request $req) {
+  $cfg = zabilo_get_ai_settings();
+  $ready = zabilo_is_ai_assistant_ready($cfg);
+  $verified_phone = zabilo_verify_customer_token_from_request($req);
+  $ip = isset($_SERVER['REMOTE_ADDR']) ? (string) wp_unslash($_SERVER['REMOTE_ADDR']) : 'unknown';
+  $rl_id = $verified_phone ? ('u:' . $verified_phone) : ('ip:' . $ip);
+  $status = zabilo_get_ai_daily_rate_limit_status($rl_id, (int) $cfg['daily_limit']);
+  return new WP_REST_Response(array(
+    'ok'                  => true,
+    'enabled'             => $ready,
+    'dailyLimit'          => $status['limit'],
+    'usedToday'           => $status['used'],
+    'remainingDailyQuota' => $status['remaining'],
+    'date'                => $status['day'],
+  ), 200);
 }
 
 function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
@@ -948,9 +994,12 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
   $rl = zabilo_check_ai_daily_rate_limit($rl_id, (int) $cfg['daily_limit']);
   if (!$rl['allowed']) {
     return new WP_REST_Response(array(
-      'ok'      => false,
-      'code'    => 'rate_limited',
-      'message' => 'سقف استفاده روزانه شما از دستیار هوشمند به پایان رسیده است. فردا دوباره امتحان کنید.',
+      'ok'                  => false,
+      'code'                => 'rate_limited',
+      'dailyLimit'          => $rl['limit'],
+      'usedToday'           => $rl['used'],
+      'remainingDailyQuota' => 0,
+      'message'             => sprintf('سقف استفاده روزانه شما (%d پیام) به پایان رسیده است. فردا دوباره امتحان کنید.', $rl['limit']),
     ), 429);
   }
 
@@ -973,9 +1022,13 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
   // Load full in-stock catalog (snapshot-first ~5ms, WC fallback up to 4000 items)
   $loaded_catalog = zabilo_ai_load_full_instock_catalog();
   if (empty($loaded_catalog['all'])) {
+    set_transient($rl['key'], max(0, (int) $rl['used'] - 1), DAY_IN_SECONDS);
     return new WP_REST_Response(array(
-      'ok'      => false,
-      'message' => 'در حال حاضر کالای موجودی برای پیشنهاد یافت نشد.',
+      'ok'                  => false,
+      'dailyLimit'          => $rl['limit'],
+      'usedToday'           => max(0, (int) $rl['used'] - 1),
+      'remainingDailyQuota' => min($rl['limit'], $rl['remaining'] + 1),
+      'message'             => 'در حال حاضر کالای موجودی برای پیشنهاد یافت نشد.',
     ), 422);
   }
 
@@ -989,8 +1042,8 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     if (is_array($cached_plan) && isset($cached_plan['items'])) {
       $verified_cached = zabilo_verify_and_enrich_ai_cart($cached_plan, $loaded_catalog['by_id'], $loaded_catalog['all'], $budget_toman);
       if (!empty($verified_cached['items'])) {
-        // Refund quota on cache hit (zero upstream API cost!)
-        set_transient($rl['key'], max(0, (int) $rl['used'] - 1), DAY_IN_SECONDS);
+        $refunded_used = max(0, (int) $rl['used'] - 1);
+        set_transient($rl['key'], $refunded_used, DAY_IN_SECONDS);
         return new WP_REST_Response(array(
           'ok'                  => true,
           'reply'               => $verified_cached['reply'],
@@ -998,7 +1051,9 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
           'totalPrice'          => $verified_cached['totalPrice'],
           'overBudget'          => $verified_cached['overBudget'],
           'items'               => $verified_cached['items'],
-          'remainingDailyQuota' => $rl['remaining'] + 1,
+          'dailyLimit'          => $rl['limit'],
+          'usedToday'           => $refunded_used,
+          'remainingDailyQuota' => max(0, $rl['limit'] - $refunded_used),
           'model'               => (string) ($cfg['model'] ?? 'gpt-4o-mini'),
           'cached'              => true,
         ), 200);
@@ -1032,6 +1087,8 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
       'totalPrice'          => 0,
       'overBudget'          => false,
       'items'               => array(),
+      'dailyLimit'          => $rl['limit'],
+      'usedToday'           => $rl['used'],
       'remainingDailyQuota' => $rl['remaining'],
       'model'               => (string) ($cfg['model'] ?? 'gpt-4o-mini'),
     ), 200);
@@ -1042,9 +1099,14 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     ? $pre_retrieval
     : zabilo_ai_select_catalog_by_plan($loaded_catalog['all'], $search_plan, $message, $max_items);
   if (empty($retrieval['compact'])) {
+    $refunded_used = max(0, (int) $rl['used'] - 1);
+    set_transient($rl['key'], $refunded_used, DAY_IN_SECONDS);
     return new WP_REST_Response(array(
-      'ok'      => false,
-      'message' => 'در حال حاضر کالای مرتبط موجودی برای پیشنهاد یافت نشد.',
+      'ok'                  => false,
+      'dailyLimit'          => $rl['limit'],
+      'usedToday'           => $refunded_used,
+      'remainingDailyQuota' => max(0, $rl['limit'] - $refunded_used),
+      'message'             => 'در حال حاضر کالای مرتبط موجودی برای پیشنهاد یافت نشد.',
     ), 422);
   }
 
@@ -1079,12 +1141,16 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
   ));
   if (is_wp_error($chat_res)) {
     // Refund quota on upstream failure
-    set_transient($rl['key'], max(0, (int) $rl['used'] - 1), DAY_IN_SECONDS);
+    $refunded_used = max(0, (int) $rl['used'] - 1);
+    set_transient($rl['key'], $refunded_used, DAY_IN_SECONDS);
     $err_data = $chat_res->get_error_data();
     $status = (is_array($err_data) && !empty($err_data['status'])) ? (int) $err_data['status'] : 502;
     return new WP_REST_Response(array(
-      'ok'      => false,
-      'message' => $chat_res->get_error_message(),
+      'ok'                  => false,
+      'dailyLimit'          => $rl['limit'],
+      'usedToday'           => $refunded_used,
+      'remainingDailyQuota' => max(0, $rl['limit'] - $refunded_used),
+      'message'             => $chat_res->get_error_message(),
     ), $status);
   }
 
@@ -1108,6 +1174,8 @@ function zabilo_handle_ai_assistant_request(WP_REST_Request $req) {
     'totalPrice'          => $verified['totalPrice'],
     'overBudget'          => $verified['overBudget'],
     'items'               => $verified['items'],
+    'dailyLimit'          => $rl['limit'],
+    'usedToday'           => $rl['used'],
     'remainingDailyQuota' => $rl['remaining'],
     'model'               => $chat_res['model'],
   ), 200);

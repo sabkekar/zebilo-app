@@ -3550,15 +3550,59 @@ export async function cancelPendingOrder(orderIdOrWpId: {
   return { ok: false, message: 'سفارش در انتظار پرداخت یافت نشد.' };
 }
 
-export async function getAiAssistantStatus(): Promise<{ configured: boolean }> {
-  if (typeof window === 'undefined' || isNativeCapacitorRuntime()) {
+export async function getAiAssistantStatus(): Promise<{
+  configured: boolean;
+  dailyLimit?: number;
+  usedToday?: number;
+  remainingDailyQuota?: number;
+}> {
+  if (typeof window === 'undefined') {
     return { configured: false };
+  }
+  if (isNativeCapacitorRuntime()) {
+    try {
+      const token = await ensureNativeTokenLoaded();
+      const headers = token
+        ? buildWpCustomerHeaders(token, { Accept: 'application/json' })
+        : { Accept: 'application/json' };
+      const res = await fetch(`${DEFAULT_WP_SITE_URL}/wp-json/zabilo/v1/ai/quota`, {
+        method: 'GET',
+        headers,
+      });
+      if (!res.ok) return { configured: false };
+      const data = (await res.json().catch(() => ({}))) as {
+        enabled?: boolean;
+        dailyLimit?: number;
+        usedToday?: number;
+        remainingDailyQuota?: number;
+      };
+      return {
+        configured: Boolean(data?.enabled),
+        dailyLimit: typeof data?.dailyLimit === 'number' ? data.dailyLimit : undefined,
+        usedToday: typeof data?.usedToday === 'number' ? data.usedToday : undefined,
+        remainingDailyQuota:
+          typeof data?.remainingDailyQuota === 'number' ? data.remainingDailyQuota : undefined,
+      };
+    } catch {
+      return { configured: false };
+    }
   }
   try {
     const res = await fetch('/api/ai/status', { method: 'GET' });
     if (!res.ok) return { configured: false };
-    const data = (await res.json()) as { configured?: boolean };
-    return { configured: Boolean(data?.configured) };
+    const data = (await res.json().catch(() => ({}))) as {
+      configured?: boolean;
+      dailyLimit?: number;
+      usedToday?: number;
+      remainingDailyQuota?: number;
+    };
+    return {
+      configured: Boolean(data?.configured),
+      dailyLimit: typeof data?.dailyLimit === 'number' ? data.dailyLimit : undefined,
+      usedToday: typeof data?.usedToday === 'number' ? data.usedToday : undefined,
+      remainingDailyQuota:
+        typeof data?.remainingDailyQuota === 'number' ? data.remainingDailyQuota : undefined,
+    };
   } catch {
     return { configured: false };
   }
@@ -3634,6 +3678,10 @@ export async function askZebiloAiAssistant(params: {
         return {
           ok: false,
           code: data.code,
+          dailyLimit: typeof data.dailyLimit === 'number' ? data.dailyLimit : undefined,
+          usedToday: typeof data.usedToday === 'number' ? data.usedToday : undefined,
+          remainingDailyQuota:
+            typeof data.remainingDailyQuota === 'number' ? data.remainingDailyQuota : undefined,
           message: data.message || 'پاسخ معتبری از دستیار هوشمند دریافت نشد.',
         };
       }
@@ -3664,6 +3712,10 @@ export async function askZebiloAiAssistant(params: {
     return {
       ok: false,
       code: data.code,
+      dailyLimit: typeof data.dailyLimit === 'number' ? data.dailyLimit : undefined,
+      usedToday: typeof data.usedToday === 'number' ? data.usedToday : undefined,
+      remainingDailyQuota:
+        typeof data.remainingDailyQuota === 'number' ? data.remainingDailyQuota : undefined,
       message: data.message || 'دستیار هوشمند در حال حاضر در دسترس نیست.',
     };
   } catch {

@@ -41,7 +41,7 @@ function zabilo_loyalty_get_order_refund_denominator(WC_Order $order) {
   }
   $total = max(0.0, (float) $order->get_total());
   $wallet_used = max(0.0, (float) $order->get_meta('_zabilo_wallet_used'));
-  $loyalty_discount = max(0.0, (float) $order->get_meta('_zabilo_loyalty_discount_toman'));
+  $loyalty_discount = max(0.0, (float) $order->get_meta('_zabilo_loyalty_redeemed_discount'));
   $combined = $total + $wallet_used + $loyalty_discount;
   if ($combined > 0.0) {
     return $combined;
@@ -195,9 +195,10 @@ function zabilo_loyalty_award_on_completed($order_or_id) {
     }
 
     // Credit tier bonus separately for transparent ledger history
+    $credited_tier_bonus = 0;
     if ($tier_bonus > 0) {
       $tier_name = $tier_row ? (string) $tier_row['name'] : $tier_slug;
-      zabilo_loyalty_credit_points(
+      $t_res = zabilo_loyalty_credit_points(
         $uid,
         $tier_bonus,
         sprintf('امتیاز ویژه سطح %s برای سفارش #%s', $tier_name, $order->get_order_number()),
@@ -211,9 +212,14 @@ function zabilo_loyalty_award_on_completed($order_or_id) {
           'expiry_days'     => $expiry_days,
         )
       );
+      if (!is_wp_error($t_res)) {
+        $credited_tier_bonus = $tier_bonus;
+      }
     }
+    $tier_bonus = $credited_tier_bonus;
 
     // Credit campaign bonus separately for transparent ledger & accurate reporting
+    $credited_campaign_bonus = 0;
     if ($campaign_bonus > 0) {
       $camp_names = array();
       foreach ((array) ($camp_result['appliedCampaigns'] ?? array()) as $ac) {
@@ -237,10 +243,15 @@ function zabilo_loyalty_award_on_completed($order_or_id) {
           'meta'            => array('campaignIds' => $applied_campaign_ids),
         )
       );
-      if (!is_wp_error($c_res) && function_exists('zabilo_loyalty_increment_campaign_usage')) {
-        zabilo_loyalty_increment_campaign_usage($applied_campaign_ids);
+      if (!is_wp_error($c_res)) {
+        $credited_campaign_bonus = $campaign_bonus;
+        if (function_exists('zabilo_loyalty_increment_campaign_usage')) {
+          zabilo_loyalty_increment_campaign_usage($applied_campaign_ids);
+        }
       }
     }
+    $campaign_bonus = $credited_campaign_bonus;
+    $total_earned = $base_points + $tier_bonus + $campaign_bonus;
 
     // Save rule snapshot so future rule changes never affect this historical order
     $snapshot = array(
@@ -326,7 +337,12 @@ function zabilo_loyalty_revoke_remaining_earned(WC_Order $order, $reason_label, 
       'qualifying_orders_sub' => $order_sub_flag,
     )
   );
-  if (is_wp_error($res) || !empty($res['duplicate'])) {
+  if (is_wp_error($res)) {
+    zabilo_loyalty_record_ops_event('failure', 'revoke_failed_order_' . $oid);
+    return false;
+  }
+  if (!empty($res['duplicate'])) {
+    zabilo_loyalty_record_ops_event('duplicate', 'revoke_dup_' . $idem_suffix . '_order_' . $oid);
     return false;
   }
 
@@ -448,6 +464,7 @@ function zabilo_loyalty_handle_partial_refund($order_id, $refund_id) {
     $processed_raw = json_decode((string) $order->get_meta('_zabilo_loyalty_processed_refund_ids'), true);
     $processed_ids = is_array($processed_raw) ? array_map('absint', $processed_raw) : array();
     if (in_array($rid, $processed_ids, true)) {
+      zabilo_loyalty_record_ops_event('duplicate', 'partial_refund_' . $rid . '_order_' . $oid);
       return;
     }
 
@@ -491,7 +508,12 @@ function zabilo_loyalty_handle_partial_refund($order_id, $refund_id) {
         'qualifying_spent_sub' => $spent_sub,
       )
     );
-    if (is_wp_error($res) || !empty($res['duplicate'])) {
+    if (is_wp_error($res)) {
+      zabilo_loyalty_record_ops_event('failure', 'partial_refund_failed_' . $rid);
+      return;
+    }
+    if (!empty($res['duplicate'])) {
+      zabilo_loyalty_record_ops_event('duplicate', 'partial_refund_dup_' . $rid);
       return;
     }
 
@@ -514,12 +536,128 @@ add_action('zabilo_referral_rewarded', function ($referrer_uid, $referral_order_
   }
 }, 15, 2);
 
+function zabilo_loyalty_get_ops_log_raw() {
+  $default = array(
+    'cron_runs'          => 0,
+    'cron_errors'        => 0,
+    'failed_operations'  => 0,
+    'duplicate_requests' => 0,
+    'recent_cron'        => array(),
+    'recent_events'      => array(),
+  );
+  $raw = function_exists('get_option') ? get_option('zabilo_loyalty_ops_log_v1', array()) : array();
+  if (!is_array($raw)) {
+    return $default;
+  }
+  return array(
+    'cron_runs'          => max(0, (int) ($raw['cron_runs'] ?? 0)),
+    'cron_errors'        => max(0, (int) ($raw['cron_errors'] ?? 0)),
+    'failed_operations'  => max(0, (int) ($raw['failed_operations'] ?? 0)),
+    'duplicate_requests' => max(0, (int) ($raw['duplicate_requests'] ?? 0)),
+    'recent_cron'        => is_array($raw['recent_cron'] ?? null) ? $raw['recent_cron'] : array(),
+    'recent_events'      => is_array($raw['recent_events'] ?? null) ? $raw['recent_events'] : array(),
+  );
+}
+
+function zabilo_loyalty_record_cron_run($hook, $ok, $processed = 0, $error_msg = '', $duration_ms = 0) {
+  if (!function_exists('update_option')) {
+    return;
+  }
+  $log = zabilo_loyalty_get_ops_log_raw();
+  $now_local = function_exists('wp_date') ? wp_date('Y-m-d H:i:s') : gmdate('Y-m-d H:i:s');
+  $log['cron_runs']++;
+  if (!$ok) {
+    $log['cron_errors']++;
+    $log['failed_operations']++;
+  }
+  array_unshift($log['recent_cron'], array(
+    'hook'       => sanitize_key((string) $hook),
+    'ok'         => (bool) $ok,
+    'processed'  => max(0, (int) $processed),
+    'error'      => substr(sanitize_text_field((string) $error_msg), 0, 240),
+    'durationMs' => max(0, (int) $duration_ms),
+    'ranAt'      => $now_local,
+  ));
+  if (count($log['recent_cron']) > 30) {
+    $log['recent_cron'] = array_slice($log['recent_cron'], 0, 30);
+  }
+  update_option('zabilo_loyalty_ops_log_v1', $log, false);
+}
+
+function zabilo_loyalty_record_ops_event($kind, $detail = '') {
+  if (!function_exists('update_option')) {
+    return;
+  }
+  $k = sanitize_key((string) $kind);
+  $log = zabilo_loyalty_get_ops_log_raw();
+  $now_local = function_exists('wp_date') ? wp_date('Y-m-d H:i:s') : gmdate('Y-m-d H:i:s');
+  if ($k === 'duplicate') {
+    $log['duplicate_requests']++;
+  } elseif ($k === 'failure') {
+    $log['failed_operations']++;
+  } else {
+    return;
+  }
+  array_unshift($log['recent_events'], array(
+    'kind'   => $k,
+    'detail' => substr(sanitize_text_field((string) $detail), 0, 140),
+    'at'     => $now_local,
+  ));
+  if (count($log['recent_events']) > 25) {
+    $log['recent_events'] = array_slice($log['recent_events'], 0, 25);
+  }
+  update_option('zabilo_loyalty_ops_log_v1', $log, false);
+}
+
+function zabilo_loyalty_get_ops_summary() {
+  $log = zabilo_loyalty_get_ops_log_raw();
+  $hooks = array('zabilo_cron_loyalty_expiry', 'zabilo_cron_loyalty_tiers', 'zabilo_cron_loyalty_phase3');
+  $schedule = array();
+  foreach ($hooks as $h) {
+    $next_ts = function_exists('wp_next_scheduled') ? wp_next_scheduled($h) : false;
+    $schedule[$h] = $next_ts
+      ? (function_exists('wp_date') ? wp_date('Y-m-d H:i:s', (int) $next_ts) : gmdate('Y-m-d H:i:s', (int) $next_ts))
+      : null;
+  }
+  $tz = function_exists('wp_timezone_string') ? wp_timezone_string() : 'UTC';
+  return array(
+    'cronRuns'          => $log['cron_runs'],
+    'cronErrors'        => $log['cron_errors'],
+    'failedOperations'  => $log['failed_operations'],
+    'duplicateRequests' => $log['duplicate_requests'],
+    'recentCron'        => $log['recent_cron'],
+    'recentEvents'      => $log['recent_events'],
+    'nextScheduled'     => $schedule,
+    'wpTimezone'        => $tz !== '' ? $tz : 'UTC',
+  );
+}
+
 add_action('zabilo_cron_loyalty_expiry', function () {
-  zabilo_loyalty_expire_due_points(100);
+  $t0 = microtime(true);
+  $ok = true;
+  $processed = 0;
+  $err = '';
+  try {
+    $processed = (int) zabilo_loyalty_expire_due_points(100);
+  } catch (Throwable $e) {
+    $ok = false;
+    $err = $e->getMessage();
+  }
+  zabilo_loyalty_record_cron_run('zabilo_cron_loyalty_expiry', $ok, $processed, $err, (int) round((microtime(true) - $t0) * 1000));
 });
 
 add_action('zabilo_cron_loyalty_tiers', function () {
-  if (function_exists('zabilo_loyalty_process_expired_tiers')) {
-    zabilo_loyalty_process_expired_tiers(100);
+  $t0 = microtime(true);
+  $ok = true;
+  $processed = 0;
+  $err = '';
+  try {
+    if (function_exists('zabilo_loyalty_process_expired_tiers')) {
+      $processed = (int) zabilo_loyalty_process_expired_tiers(100);
+    }
+  } catch (Throwable $e) {
+    $ok = false;
+    $err = $e->getMessage();
   }
+  zabilo_loyalty_record_cron_run('zabilo_cron_loyalty_tiers', $ok, $processed, $err, (int) round((microtime(true) - $t0) * 1000));
 });

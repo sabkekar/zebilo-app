@@ -302,6 +302,51 @@ function zabilo_loyalty_render_tab_rewards($base_url) {
       </tbody>
     </table>
   </div>
+
+  <?php
+  global $wpdb;
+  $tables = zabilo_loyalty_tables();
+  $pending_reds = $wpdb->get_results(
+    "SELECT id, redemption_uid, user_id, reward_title, reward_type, points_spent, meta_json, created_at
+     FROM {$tables['redemptions']}
+     WHERE status = 'pending_fulfillment'
+     ORDER BY id DESC
+     LIMIT 50",
+    ARRAY_A
+  );
+  ?>
+  <div style="background:#fff;padding:18px;border:1px solid #cbd5e1;border-radius:10px;margin-top:16px;">
+    <h3 style="margin-top:0;">صف تحویل دستی جوایز کالایی و VIP (در انتظار تحویل)</h3>
+    <table class="widefat striped">
+      <thead><tr><th>شناسه</th><th>کاربر</th><th>عنوان جایزه</th><th>نوع</th><th>امتیاز کسرشده</th><th>تاریخ درخواست</th><th>تأیید تحویل</th></tr></thead>
+      <tbody>
+      <?php if (empty($pending_reds)): ?>
+        <tr><td colspan="7" style="text-align:center;color:#64748b;padding:16px;">جایزه‌ای در صف تحویل دستی وجود ندارد.</td></tr>
+      <?php else: foreach ($pending_reds as $pr):
+        $pm = json_decode((string) ($pr['meta_json'] ?? '{}'), true);
+        $gift_pid = is_array($pm) ? absint($pm['giftProductId'] ?? 0) : 0;
+        ?>
+        <tr>
+          <td>#<?php echo (int) $pr['id']; ?></td>
+          <td>کاربر #<?php echo (int) $pr['user_id']; ?></td>
+          <td><strong><?php echo esc_html((string) $pr['reward_title']); ?></strong><?php if ($gift_pid > 0): ?><br/><small style="color:#64748b;">شناسه محصول هدیه: #<?php echo $gift_pid; ?></small><?php endif; ?></td>
+          <td><?php echo esc_html($type_labels[$pr['reward_type']] ?? (string) $pr['reward_type']); ?></td>
+          <td><?php echo esc_html(number_format((int) $pr['points_spent'])); ?></td>
+          <td dir="ltr"><?php echo esc_html((string) $pr['created_at']); ?></td>
+          <td>
+            <form method="post" style="display:flex;gap:6px;align-items:center;">
+              <?php wp_nonce_field('zabilo_loyalty_fulfill_nonce'); ?>
+              <input type="hidden" name="zabilo_loyalty_fulfill_redemption" value="1" />
+              <input type="hidden" name="redemption_id" value="<?php echo (int) $pr['id']; ?>" />
+              <input type="text" name="fulfillment_note" placeholder="یادداشت ارسال/کد رهگیری" style="width:160px;" />
+              <button type="submit" class="button button-primary button-small" style="background:#059669;border-color:#047857;">تأیید تحویل</button>
+            </form>
+          </td>
+        </tr>
+      <?php endforeach; endif; ?>
+      </tbody>
+    </table>
+  </div>
   <?php
 }
 
@@ -383,6 +428,18 @@ function zabilo_loyalty_render_tab_reports($base_url) {
   $date_from = sanitize_text_field((string) ($_GET['date_from'] ?? ''));
   $date_to = sanitize_text_field((string) ($_GET['date_to'] ?? ''));
   $summary = zabilo_loyalty_get_reports_summary($date_from, $date_to);
+  $p3_rep = function_exists('zabilo_loyalty_p3_get_reports')
+    ? zabilo_loyalty_p3_get_reports($date_from, $date_to, '')
+    : array();
+  $ops = function_exists('zabilo_loyalty_get_ops_summary')
+    ? zabilo_loyalty_get_ops_summary()
+    : array('cronRuns' => 0, 'cronErrors' => 0, 'failedOperations' => 0, 'duplicateRequests' => 0, 'recentCron' => array(), 'nextScheduled' => array(), 'wpTimezone' => 'UTC');
+
+  global $wpdb;
+  $tables = zabilo_loyalty_tables();
+  $acct_sum = (int) $wpdb->get_var("SELECT COALESCE(SUM(points_balance), 0) FROM {$tables['accounts']}");
+  $tx_sum = (int) $wpdb->get_var("SELECT COALESCE(SUM(points), 0) FROM {$tables['txs']}");
+  $ledger_diff = $acct_sum - $tx_sum;
   ?>
   <div style="background:#fff;padding:16px;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:16px;">
     <form method="get" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
@@ -395,7 +452,11 @@ function zabilo_loyalty_render_tab_reports($base_url) {
     </form>
   </div>
 
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:18px;">
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:18px;">
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">اعضای باشگاه مشتریان</div>
+      <div style="font-size:22px;font-weight:700;color:#0f172a;"><?php echo esc_html(number_format($summary['totalMembers'])); ?></div>
+    </div>
     <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
       <div style="color:#64748b;font-size:12px;">امتیاز صادرشده (بازه)</div>
       <div style="font-size:22px;font-weight:700;color:#059669;"><?php echo esc_html(number_format($summary['periodEarned'])); ?></div>
@@ -405,21 +466,97 @@ function zabilo_loyalty_render_tab_reports($base_url) {
       <div style="font-size:22px;font-weight:700;color:#0284c7;"><?php echo esc_html(number_format($summary['periodSpent'])); ?></div>
     </div>
     <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
-      <div style="color:#64748b;font-size:12px;">امتیاز کمپین / شرکت‌کنندگان</div>
-      <div style="font-size:20px;font-weight:700;color:#7c3aed;"><?php echo esc_html(number_format($summary['campaignPointsIssued'])); ?> / <?php echo esc_html(number_format($summary['campaignParticipants'])); ?></div>
+      <div style="color:#64748b;font-size:12px;">امتیاز منقضی‌شده (بازه)</div>
+      <div style="font-size:22px;font-weight:700;color:#b45309;"><?php echo esc_html(number_format($summary['totalExpired'])); ?></div>
     </div>
     <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
-      <div style="color:#64748b;font-size:12px;">مأموریت تکمیل‌شده</div>
-      <div style="font-size:22px;font-weight:700;color:#0f172a;"><?php echo esc_html(number_format($summary['missionsCompletedCount'])); ?></div>
-    </div>
-    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
-      <div style="color:#64748b;font-size:12px;">جوایز دریافت‌شده</div>
+      <div style="color:#64748b;font-size:12px;">جوایز بازخریدشده</div>
       <div style="font-size:22px;font-weight:700;color:#d97706;"><?php echo esc_html(number_format($summary['rewardsRedeemedCount'])); ?></div>
     </div>
     <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
-      <div style="color:#64748b;font-size:12px;">تخفیف‌های مصرف‌شده</div>
-      <div style="font-size:20px;font-weight:700;color:#0f172a;"><?php echo esc_html(number_format($summary['totalDiscountToman'])); ?> <small>تومان</small></div>
+      <div style="color:#64748b;font-size:12px;">دستاوردهای کسب‌شده</div>
+      <div style="font-size:22px;font-weight:700;color:#4f46e5;"><?php echo esc_html(number_format((int) ($p3_rep['achievementsUnlocked'] ?? 0))); ?></div>
     </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">نشان‌های دریافت‌شده</div>
+      <div style="font-size:22px;font-weight:700;color:#7c3aed;"><?php echo esc_html(number_format((int) ($p3_rep['badgesEarned'] ?? 0))); ?></div>
+    </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">چرخش‌های گردونه</div>
+      <div style="font-size:22px;font-weight:700;color:#0f766e;"><?php echo esc_html(number_format((int) ($p3_rep['totalSpins'] ?? 0))); ?></div>
+    </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">خطاهای Cron</div>
+      <div style="font-size:22px;font-weight:700;color:<?php echo (int) $ops['cronErrors'] > 0 ? '#dc2626' : '#059669'; ?>;"><?php echo esc_html(number_format((int) $ops['cronErrors'])); ?></div>
+    </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">عملیات ناموفق</div>
+      <div style="font-size:22px;font-weight:700;color:<?php echo (int) $ops['failedOperations'] > 0 ? '#dc2626' : '#059669'; ?>;"><?php echo esc_html(number_format((int) $ops['failedOperations'])); ?></div>
+    </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">درخواست‌های تکراری مهارشده</div>
+      <div style="font-size:22px;font-weight:700;color:#0284c7;"><?php echo esc_html(number_format((int) $ops['duplicateRequests'])); ?></div>
+    </div>
+    <div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:14px;">
+      <div style="color:#64748b;font-size:12px;">مأموریت تکمیل‌شده / تخفیف</div>
+      <div style="font-size:16px;font-weight:700;color:#0f172a;"><?php echo esc_html(number_format($summary['missionsCompletedCount'])); ?> | <?php echo esc_html(number_format($summary['totalDiscountToman'])); ?> ت</div>
+    </div>
+  </div>
+
+  <div style="background:#fff;padding:16px;border:1px solid <?php echo $ledger_diff === 0 ? '#86efac' : '#fca5a5'; ?>;border-radius:10px;margin-bottom:16px;">
+    <h3 style="margin-top:0;">تطبیق سریع دفتر کل مرکزی (فقط خواندنی)</h3>
+    <p style="margin:0;">
+      مجموع موجودی حساب‌ها: <strong><?php echo esc_html(number_format($acct_sum)); ?></strong> |
+      مجموع تراکنش‌های دفتر کل: <strong><?php echo esc_html(number_format($tx_sum)); ?></strong> |
+      اختلاف: <strong style="color:<?php echo $ledger_diff === 0 ? '#059669' : '#dc2626'; ?>;"><?php echo esc_html(number_format($ledger_diff)); ?></strong>
+      <?php if ($ledger_diff === 0): ?> — دفتر کل هم‌تراز است.<?php else: ?> — نیازمند بررسی مغایرت!<?php endif; ?>
+    </p>
+  </div>
+
+  <div style="background:#fff;padding:18px;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:16px;">
+    <h3 style="margin-top:0;">سلامت زمان‌بندی (Cron) و اجرای آزمایشی ایمن (منطقه زمانی: <?php echo esc_html((string) $ops['wpTimezone']); ?>)</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <?php foreach (array('expiry' => 'اجرای آزمایشی انقضا', 'tiers' => 'اجرای آزمایشی سطوح', 'phase3' => 'اجرای آزمایشی فاز ۳ (تولد)') as $ck => $clabel): ?>
+        <form method="post">
+          <?php wp_nonce_field('zabilo_loyalty_cron_nonce'); ?>
+          <input type="hidden" name="zabilo_loyalty_run_cron_now" value="1" />
+          <input type="hidden" name="cron_target" value="<?php echo esc_attr($ck); ?>" />
+          <button type="submit" class="button"><?php echo esc_html($clabel); ?></button>
+        </form>
+      <?php endforeach; ?>
+    </div>
+    <table class="widefat striped" style="margin-bottom:12px;">
+      <thead><tr><th>هوک Cron</th><th>اجرای بعدی زمان‌بندی‌شده</th></tr></thead>
+      <tbody>
+      <?php foreach ((array) ($ops['nextScheduled'] ?? array()) as $hk => $nxt): ?>
+        <tr>
+          <td dir="ltr"><code><?php echo esc_html((string) $hk); ?></code></td>
+          <td dir="ltr"><?php echo $nxt ? esc_html((string) $nxt) : 'زمان‌بندی نشده'; ?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+    <table class="widefat striped">
+      <thead><tr><th>زمان اجرا</th><th>هوک</th><th>وضعیت</th><th>تعداد پردازش</th><th>مدت (ms)</th><th>خطا</th></tr></thead>
+      <tbody>
+      <?php if (empty($ops['recentCron'])): ?>
+        <tr><td colspan="6" style="text-align:center;color:#64748b;padding:12px;">هنوز گزارشی از اجرای Cron ثبت نشده است.</td></tr>
+      <?php else: foreach (array_slice((array) $ops['recentCron'], 0, 15) as $cr): ?>
+        <tr>
+          <td dir="ltr"><?php echo esc_html((string) ($cr['ranAt'] ?? '')); ?></td>
+          <td dir="ltr"><code><?php echo esc_html((string) ($cr['hook'] ?? '')); ?></code></td>
+          <td><?php echo !empty($cr['ok']) ? '<strong style="color:#059669;">موفق</strong>' : '<strong style="color:#dc2626;">خطا</strong>'; ?></td>
+          <td><?php echo (int) ($cr['processed'] ?? 0); ?></td>
+          <td><?php echo (int) ($cr['durationMs'] ?? 0); ?></td>
+          <td><?php echo esc_html((string) ($cr['error'] ?? '')); ?></td>
+        </tr>
+      <?php endforeach; endif; ?>
+      </tbody>
+    </table>
+    <p style="color:#475569;font-size:12px;margin-bottom:0;">
+      پیشنهاد کرون واقعی سرور (در صورت غیرفعال‌کردن <code>DISABLE_WP_CRON</code>):
+      <code dir="ltr">*/5 * * * * curl -fsS "<?php echo esc_url(site_url('/wp-cron.php?doing_wp_cron')); ?>" &gt;/dev/null 2&gt;&amp;1</code>
+    </p>
   </div>
 
   <div style="background:#fff;padding:18px;border:1px solid #cbd5e1;border-radius:10px;">

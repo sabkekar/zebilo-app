@@ -2319,6 +2319,8 @@ export default function App() {
           <AiAssistantView
             products={products}
             cartUnits={cartSummary.totalUnits}
+            userPhone={userPhone}
+            aiDailyLimitHint={remoteConfig.aiAssistant?.dailyLimit}
             onBack={() => handleBackStep('ui')}
             onOpenCart={() => navigateTo('cart')}
             onOpenProduct={handleOpenProduct}

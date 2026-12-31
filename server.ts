@@ -4305,19 +4305,92 @@ async function startServer() {
     res.send(zipBuffer);
   });
 
-  // In-memory rate limit for preview AI assistant endpoint (20 req / 10 min per IP)
-  const aiRateWindow = new Map<string, number[]>();
-  const checkServerAiRateLimit = (ipKey: string): boolean => {
-    const now = Date.now();
-    const cutoff = now - 10 * 60 * 1000;
-    const prev = (aiRateWindow.get(ipKey) || []).filter((t) => t > cutoff);
-    if (prev.length >= 20) {
-      aiRateWindow.set(ipKey, prev);
-      return false;
+  // In-memory daily quota tracking synced with WordPress AI daily_limit (Asia/Tehran date)
+  const aiDailyUsage = new Map<string, number>();
+  let wpAiDailyLimitCache: { value: number; expiresAt: number } | null = null;
+  const getTehranDateKey = (): string => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
     }
-    prev.push(now);
-    aiRateWindow.set(ipKey, prev);
-    return true;
+  };
+  const resolveAiDailyLimit = async (): Promise<number> => {
+    const envLimit = Number(process.env.AI_DAILY_LIMIT || 0);
+    if (Number.isFinite(envLimit) && envLimit >= 1 && envLimit <= 200) {
+      return Math.round(envLimit);
+    }
+    if (wpAiDailyLimitCache && wpAiDailyLimitCache.expiresAt > Date.now()) {
+      return wpAiDailyLimitCache.value;
+    }
+    let resolved = 15;
+    const siteUrl = sanitizeSiteUrl(wpConfig.siteUrl || process.env.VITE_WP_SITE_URL || '');
+    if (siteUrl) {
+      try {
+        const cfgRes = await fetch(`${siteUrl}/wp-json/zabilo/v1/config`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (cfgRes.ok) {
+          const cfgData = (await cfgRes.json().catch(() => ({}))) as {
+            aiAssistant?: { dailyLimit?: number };
+          };
+          const rawLimit = Number(cfgData?.aiAssistant?.dailyLimit || 0);
+          if (Number.isFinite(rawLimit) && rawLimit >= 1 && rawLimit <= 200) {
+            resolved = Math.round(rawLimit);
+          }
+        }
+      } catch {
+        // Keep previous cached value or default 15
+        if (wpAiDailyLimitCache) resolved = wpAiDailyLimitCache.value;
+      }
+    }
+    wpAiDailyLimitCache = { value: resolved, expiresAt: Date.now() + 60_000 };
+    return resolved;
+  };
+  const getAiQuotaKey = (req: Request): string => {
+    const session = readVerifiedSession(req);
+    const id = session?.phone ? `u:${session.phone}` : `ip:${String(req.ip || req.socket.remoteAddress || 'unknown')}`;
+    return `${getTehranDateKey()}|${id}`;
+  };
+  const peekServerAiQuota = (key: string, dailyLimit: number) => {
+    const todayPrefix = `${getTehranDateKey()}|`;
+    if (aiDailyUsage.size > 500) {
+      for (const k of aiDailyUsage.keys()) {
+        if (!k.startsWith(todayPrefix)) aiDailyUsage.delete(k);
+      }
+    }
+    const used = Math.max(0, aiDailyUsage.get(key) || 0);
+    return {
+      dailyLimit,
+      usedToday: used,
+      remainingDailyQuota: Math.max(0, dailyLimit - used),
+    };
+  };
+  const consumeServerAiQuota = (key: string, dailyLimit: number) => {
+    const cur = peekServerAiQuota(key, dailyLimit);
+    if (cur.usedToday >= dailyLimit) {
+      return { allowed: false, key, ...cur };
+    }
+    const nextUsed = cur.usedToday + 1;
+    aiDailyUsage.set(key, nextUsed);
+    return {
+      allowed: true,
+      key,
+      dailyLimit,
+      usedToday: nextUsed,
+      remainingDailyQuota: Math.max(0, dailyLimit - nextUsed),
+    };
+  };
+  const refundServerAiQuota = (key: string, dailyLimit: number) => {
+    const cur = Math.max(0, aiDailyUsage.get(key) || 0);
+    const nextUsed = Math.max(0, cur - 1);
+    aiDailyUsage.set(key, nextUsed);
+    return {
+      dailyLimit,
+      usedToday: nextUsed,
+      remainingDailyQuota: Math.max(0, dailyLimit - nextUsed),
+    };
   };
 
   // 30-minute cache for single-turn AI responses (starter buttons & repeated queries cost 0 tokens)
@@ -4374,12 +4447,15 @@ async function startServer() {
     return { enabled: false, kind: 'none', model: '', apiKey: '', baseUrl: '' };
   };
 
-  app.get('/api/ai/status', (_req, res) => {
+  app.get('/api/ai/status', async (req, res) => {
     const provider = resolveServerAiProvider();
+    const dailyLimit = await resolveAiDailyLimit();
+    const quota = peekServerAiQuota(getAiQuotaKey(req), dailyLimit);
     res.json({
       configured: provider.enabled,
       enabled: provider.enabled,
       provider: provider.kind === 'none' ? undefined : provider.kind,
+      ...quota,
     });
   });
 
@@ -4400,12 +4476,17 @@ async function startServer() {
       return;
     }
 
-    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-    if (!checkServerAiRateLimit(clientIp)) {
+    const dailyLimit = await resolveAiDailyLimit();
+    const quotaKey = getAiQuotaKey(req);
+    const rl = consumeServerAiQuota(quotaKey, dailyLimit);
+    if (!rl.allowed) {
       res.status(429).json({
         ok: false,
         code: 'rate_limited',
-        message: 'تعداد درخواست‌ها زیاد است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+        dailyLimit: rl.dailyLimit,
+        usedToday: rl.usedToday,
+        remainingDailyQuota: 0,
+        message: `سقف استفاده روزانه شما (${dailyLimit} پیام) به پایان رسیده است. فردا دوباره امتحان کنید.`,
       });
       return;
     }
@@ -4746,7 +4827,8 @@ async function startServer() {
     if (cacheKey) {
       const hit = aiResponseCache.get(cacheKey);
       if (hit && hit.expiresAt > Date.now()) {
-        res.json({ ...hit.payload, cached: true });
+        const refunded = refundServerAiQuota(quotaKey, dailyLimit);
+        res.json({ ...hit.payload, ...refunded, cached: true });
         return;
       }
       if (hit) aiResponseCache.delete(cacheKey);
@@ -4805,6 +4887,9 @@ async function startServer() {
           totalPrice: 0,
           overBudget: false,
           items: [],
+          dailyLimit: rl.dailyLimit,
+          usedToday: rl.usedToday,
+          remainingDailyQuota: rl.remainingDailyQuota,
           model,
         };
         res.json(directPayload);
@@ -4845,8 +4930,10 @@ async function startServer() {
       );
 
       if (!builderRes.ok) {
+        const refunded = refundServerAiQuota(quotaKey, dailyLimit);
         res.status(builderRes.status).json({
           ok: false,
+          ...refunded,
           message: builderRes.message,
         });
         return;
@@ -4860,6 +4947,9 @@ async function startServer() {
       const responsePayload = {
         ok: true,
         ...verified,
+        dailyLimit: rl.dailyLimit,
+        usedToday: rl.usedToday,
+        remainingDailyQuota: rl.remainingDailyQuota,
         model: builderRes.model,
       };
       if (cacheKey && verified.items.length > 0) {
@@ -4874,8 +4964,10 @@ async function startServer() {
       }
       res.json(responsePayload);
     } catch {
+      const refunded = refundServerAiQuota(quotaKey, dailyLimit);
       res.status(502).json({
         ok: false,
+        ...refunded,
         message: 'ارتباط با سرویس هوش مصنوعی برقرار نشد. لطفاً دوباره تلاش کنید.',
       });
     }

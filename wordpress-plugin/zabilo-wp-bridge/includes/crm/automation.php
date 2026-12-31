@@ -223,12 +223,14 @@ function zabilo_crm_execute_automation_log($log_id) {
     $is_test = !empty($log['is_test']) ? 1 : 0;
 
     if ($action === 'in_app_notification' || $action === 'push_notification') {
+      $want_push = ($action === 'push_notification');
       $notif_res = zabilo_crm_create_notification(array(
         'user_id'    => $uid,
         'notif_type' => ($log['trigger_event'] === 'inactivity' ? 'winback' : ($log['trigger_event'] === 'tier_upgrade' ? 'tier_upgrade' : 'offer')),
         'title'      => (string) ($cfg['title'] ?? $auto['name']),
         'body'       => (string) ($cfg['body'] ?? 'پیشنهاد ویژه زبیلو برای شما آماده است.'),
         'target_url' => (string) ($cfg['target_url'] ?? ''),
+        'send_push'  => $want_push,
         'is_test'    => $is_test,
       ));
       if (is_array($notif_res) && ($notif_res['skipped'] ?? '') === 'marketing_opt_out') {
@@ -237,6 +239,17 @@ function zabilo_crm_execute_automation_log($log_id) {
       } elseif (is_wp_error($notif_res)) {
         $status = 'failed';
         $note = $notif_res->get_error_message();
+      } elseif ($want_push && function_exists('zabilo_crm_get_last_push_result')) {
+        $pr = zabilo_crm_get_last_push_result();
+        if (is_array($pr)) {
+          if (!empty($pr['skipped'])) {
+            $note = 'اعلان درون‌برنامه‌ای ثبت شد؛ پوش ارسال نشد: ' . ($pr['message'] ?? $pr['skipped']);
+          } elseif (!empty($pr['success'])) {
+            $note = sprintf('اجرا شد (پوش FCM: %d موفق / %d ناموفق)', (int) ($pr['sent'] ?? 0), (int) ($pr['failed'] ?? 0));
+          } else {
+            $note = 'اعلان درون‌برنامه‌ای ثبت شد؛ خطای پوش: ' . ($pr['message'] ?? 'نامشخص');
+          }
+        }
       }
     } elseif ($action === 'email') {
       $user = get_userdata($uid);

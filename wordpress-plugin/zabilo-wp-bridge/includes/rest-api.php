@@ -127,7 +127,8 @@ add_action('rest_api_init', function () {
         'loyalty'               => function_exists('zabilo_build_loyalty_public_config') ? zabilo_build_loyalty_public_config() : array('enabled' => false),
         'crm'                   => function_exists('zabilo_build_crm_public_config') ? zabilo_build_crm_public_config() : array('enabled' => false),
         'aiAssistant'           => array(
-          'enabled' => function_exists('zabilo_is_ai_assistant_ready') && zabilo_is_ai_assistant_ready(),
+          'enabled'    => function_exists('zabilo_is_ai_assistant_ready') && zabilo_is_ai_assistant_ready(),
+          'dailyLimit' => function_exists('zabilo_get_ai_settings') ? (int) (zabilo_get_ai_settings()['daily_limit'] ?? 15) : 15,
         ),
         'staticCatalogUrl'      => $static_catalog_url,
         'updatedAt'             => gmdate('c'),
@@ -2269,6 +2270,12 @@ add_action('rest_api_init', function () {
         ),
       ));
     },
+  ));
+
+  register_rest_route('zabilo/v1', '/ai/quota', array(
+    'methods'             => 'GET',
+    'permission_callback' => '__return_true',
+    'callback'            => 'zabilo_handle_ai_quota_request',
   ));
 
   register_rest_route('zabilo/v1', '/ai/assistant', array(

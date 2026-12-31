@@ -70,7 +70,7 @@ function zabilo_loyalty_claim_occasion_reward($user_id, $occasion_id, $grant_yea
   }
   $uid = absint($user_id);
   $oid = absint($occasion_id);
-  $year = $grant_year > 0 ? (int) $grant_year : (int) gmdate('Y');
+  $year = $grant_year > 0 ? (int) $grant_year : (function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y'));
   zabilo_ensure_loyalty_phase3_tables();
   $t = zabilo_loyalty_p3_tables();
 
@@ -88,33 +88,55 @@ function zabilo_loyalty_claim_occasion_reward($user_id, $occasion_id, $grant_yea
     if ((int) ($tier_info['currentTier']['rankOrder'] ?? 1) < (int) $occ['min_tier_rank']) {
       return new WP_Error('tier_required', 'سطح عضویت شما مشمول این جایزه مناسبتی نیست.', array('status' => 403));
     }
+    $target_seg = sanitize_key((string) ($occ['target_segment_slug'] ?? ''));
+    if ($target_seg !== '' && function_exists('zabilo_crm_get_segment_member_ids')) {
+      $seg_ids = array_map('absint', (array) zabilo_crm_get_segment_member_ids($target_seg, 5000));
+      if (!in_array($uid, $seg_ids, true)) {
+        return new WP_Error('segment_required', 'شما مشمول گروه هدف این مناسبت نیستید.', array('status' => 403));
+      }
+    }
     if ((int) $occ['max_claims'] > 0 && (int) $occ['claims_count'] >= (int) $occ['max_claims']) {
       return new WP_Error('cap_reached', 'سقف تعداد دریافت این مناسبت تکمیل شده است.', array('status' => 409));
-    }
-    $dup = $wpdb->get_var($wpdb->prepare(
-      "SELECT id FROM {$t['occasion_grants']} WHERE occasion_id = %d AND user_id = %d AND grant_year = %d LIMIT 1",
-      $oid, $uid, $year
-    ));
-    if ($dup) {
-      return array('ok' => true, 'duplicate' => true);
     }
 
     $rtype = (string) $occ['reward_type'];
     $val = max(0, (int) $occ['reward_value']);
-    $pts = 0; $coupon = null; $disc_est = 0;
+    $disc_est = ($rtype === 'coupon_fixed') ? $val : 0;
+    if ((int) $occ['budget_toman'] > 0 && $disc_est > 0 && ((int) $occ['spent_toman'] + $disc_est) > (int) $occ['budget_toman']) {
+      return new WP_Error('budget_exhausted', 'بودجه تخصیص‌یافته برای این مناسبت به پایان رسیده است.', array('status' => 409));
+    }
+
     $is_test = !empty($occ['is_test']) ? 1 : 0;
+    $wpdb->query($wpdb->prepare(
+      "INSERT IGNORE INTO {$t['occasion_grants']} (occasion_id, user_id, grant_year, reward_type, points_awarded, coupon_code, discount_estimate_toman, is_test, created_at)
+       VALUES (%d, %d, %d, %s, 0, NULL, 0, %d, %s)",
+      $oid, $uid, $year, $rtype, $is_test, $now
+    ));
+    if ((int) $wpdb->rows_affected !== 1) {
+      return array('ok' => true, 'duplicate' => true);
+    }
+
+    $grant_id = (int) $wpdb->insert_id;
+    $pts = 0; $coupon = null;
 
     if ($rtype === 'points' && $val > 0) {
-      $pts = $val;
-      zabilo_loyalty_credit_points($uid, $val, 'جایزه مناسبتی: ' . $occ['title'], 'campaign', array(
+      $c_res = zabilo_loyalty_credit_points($uid, $val, 'جایزه مناسبتی: ' . $occ['title'], 'campaign', array(
         'source'          => 'occasion',
         'reference_type'  => 'occasion',
         'reference_id'    => $oid,
         'idempotency_key' => 'occ_' . $oid . '_' . $uid . '_' . $year,
       ));
+      if (is_wp_error($c_res)) {
+        $wpdb->delete($t['occasion_grants'], array('id' => $grant_id));
+        return $c_res;
+      }
+      $pts = $val;
     } elseif (in_array($rtype, array('coupon_percent', 'coupon_fixed', 'free_shipping'), true)) {
       $coupon = $is_test ? ('OCC-TEST-' . $oid) : zabilo_loyalty_p3_issue_wc_coupon('OCC', $rtype, $val, (int) $occ['coupon_expiry_days'], 0, $occ['title']);
-      if ($rtype === 'coupon_fixed') $disc_est = $val;
+      if (!$coupon) {
+        $wpdb->delete($t['occasion_grants'], array('id' => $grant_id));
+        return new WP_Error('coupon_issue_failed', 'خطا در صدور کد تخفیف مناسبتی.', array('status' => 500));
+      }
     } elseif ($rtype === 'free_spin') {
       $wid = (int) $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
       if ($wid > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
@@ -122,17 +144,11 @@ function zabilo_loyalty_claim_occasion_reward($user_id, $occasion_id, $grant_yea
       }
     }
 
-    $wpdb->insert($t['occasion_grants'], array(
-      'occasion_id'             => $oid,
-      'user_id'                 => $uid,
-      'grant_year'              => $year,
-      'reward_type'             => $rtype,
+    $wpdb->update($t['occasion_grants'], array(
       'points_awarded'          => $pts,
       'coupon_code'             => $coupon,
       'discount_estimate_toman' => $disc_est,
-      'is_test'                 => $is_test,
-      'created_at'              => $now,
-    ));
+    ), array('id' => $grant_id));
     $wpdb->query($wpdb->prepare(
       "UPDATE {$t['occasions']} SET claims_count = claims_count + 1, spent_toman = spent_toman + %d WHERE id = %d",
       $disc_est, $oid
@@ -148,7 +164,8 @@ function zabilo_loyalty_get_active_occasions_for_user($user_id) {
   zabilo_ensure_loyalty_phase3_tables();
   $t = zabilo_loyalty_p3_tables();
   $now = current_time('mysql', true);
-  $year = (int) gmdate('Y');
+  $year = function_exists('wp_date') ? (int) wp_date('Y') : (int) gmdate('Y');
+  $uid = absint($user_id);
   $rows = $wpdb->get_results($wpdb->prepare(
     "SELECT o.*, (CASE WHEN g.id IS NULL THEN 0 ELSE 1 END) AS claimed
      FROM {$t['occasions']} o
@@ -157,7 +174,17 @@ function zabilo_loyalty_get_active_occasions_for_user($user_id) {
        AND (o.starts_at IS NULL OR o.starts_at <= %s)
        AND (o.ends_at IS NULL OR o.ends_at >= %s)
      ORDER BY o.id DESC",
-    absint($user_id), $year, $now, $now
+    $uid, $year, $now, $now
   ), ARRAY_A);
-  return is_array($rows) ? $rows : array();
+  if (!is_array($rows)) return array();
+  $out = array();
+  foreach ($rows as $row) {
+    $seg = sanitize_key((string) ($row['target_segment_slug'] ?? ''));
+    if ($seg !== '' && function_exists('zabilo_crm_get_segment_member_ids')) {
+      $seg_ids = array_map('absint', (array) zabilo_crm_get_segment_member_ids($seg, 5000));
+      if (!in_array($uid, $seg_ids, true)) continue;
+    }
+    $out[] = $row;
+  }
+  return $out;
 }

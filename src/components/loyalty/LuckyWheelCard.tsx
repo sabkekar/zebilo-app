@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -104,6 +104,14 @@ export const LuckyWheelCard: React.FC<LuckyWheelCardProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const spinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
 
   const prizes: WheelPrizeSegment[] = wheel.prizes || [];
   const sliceCount = Math.max(2, prizes.length);

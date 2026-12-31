@@ -116,52 +116,68 @@ function zabilo_loyalty_evaluate_achievements($user_id, $is_test = 0) {
   $settings = zabilo_get_loyalty_p3_settings();
   if (empty($settings['achievements_enabled']) && !$is_test) return 0;
 
-  zabilo_ensure_loyalty_phase3_tables();
-  $t = zabilo_loyalty_p3_tables();
-  $metrics = zabilo_loyalty_compute_user_metrics($uid);
-  $rows = $wpdb->get_results("SELECT * FROM {$t['achievements']} WHERE is_active = 1 ORDER BY id ASC", ARRAY_A);
-  $unlocked = 0;
+  $lock = zabilo_loyalty_acquire_named_lock('ach_' . $uid, 5);
+  if ($lock === false) return 0;
 
-  foreach ((array) $rows as $ach) {
-    $aid = (int) $ach['id'];
-    $cond = (string) ($ach['condition_type'] ?? 'orders_count');
-    $target = max(1, (int) ($ach['target_value'] ?? 1));
-    $cur = (int) ($metrics[$cond] ?? 0);
-    if ($cur < $target) continue;
+  try {
+    zabilo_ensure_loyalty_phase3_tables();
+    $t = zabilo_loyalty_p3_tables();
+    $metrics = zabilo_loyalty_compute_user_metrics($uid);
+    $rows = $wpdb->get_results("SELECT * FROM {$t['achievements']} WHERE is_active = 1 ORDER BY id ASC", ARRAY_A);
+    $unlocked = 0;
 
-    $already = $wpdb->get_var($wpdb->prepare(
-      "SELECT id FROM {$t['user_achievements']} WHERE achievement_id = %d AND user_id = %d LIMIT 1",
-      $aid, $uid
-    ));
-    if ($already) continue;
+    foreach ((array) $rows as $ach) {
+      $aid = (int) $ach['id'];
+      $cond = (string) ($ach['condition_type'] ?? 'orders_count');
+      $target = max(1, (int) ($ach['target_value'] ?? 1));
+      $cur = (int) ($metrics[$cond] ?? 0);
+      if ($cur < $target) continue;
 
-    $pts = 0;
-    $coupon = null;
-    $rtype = (string) ($ach['reward_type'] ?? 'points');
-    $rval = (int) ($ach['reward_value'] ?? 0);
-    if ($rtype === 'points' && $rval > 0) {
-      zabilo_loyalty_credit_points($uid, $rval, 'دستاورد: ' . (string) $ach['title'], 'reward', array(
-        'source'          => 'achievement',
-        'idempotency_key' => 'ach_' . $aid . '_' . $uid,
+      $wpdb->query($wpdb->prepare(
+        "INSERT IGNORE INTO {$t['user_achievements']} (achievement_id, user_id, points_awarded, coupon_code, is_test, unlocked_at)
+         VALUES (%d, %d, 0, NULL, %d, %s)",
+        $aid, $uid, $is_test ? 1 : 0, current_time('mysql', true)
       ));
-      $pts = $rval;
-    } elseif (in_array($rtype, array('coupon_percent', 'coupon_fixed', 'free_shipping'), true) && !$is_test) {
-      $coupon = zabilo_loyalty_p3_issue_wc_coupon('ACH', $rtype, $rval, 21, 0, 'دستاورد: ' . (string) $ach['title']);
-    } elseif ($rtype === 'free_spin' && $rval > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
-      $w = $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
-      if ($w) zabilo_loyalty_grant_wheel_ticket($uid, (int) $w, 'achievement', 'ach_' . $aid . '_' . $uid, $rval, $is_test);
-    }
+      if ((int) $wpdb->rows_affected !== 1) continue;
 
-    $wpdb->query($wpdb->prepare(
-      "INSERT IGNORE INTO {$t['user_achievements']} (achievement_id, user_id, points_awarded, coupon_code, is_test, unlocked_at)
-       VALUES (%d, %d, %d, %s, %d, %s)",
-      $aid, $uid, $pts, $coupon, $is_test ? 1 : 0, current_time('mysql', true)
-    ));
-    if ((int) $wpdb->rows_affected === 1) {
+      $ua_id = (int) $wpdb->insert_id;
+      $pts = 0;
+      $coupon = null;
+      $rtype = (string) ($ach['reward_type'] ?? 'points');
+      $rval = (int) ($ach['reward_value'] ?? 0);
+      if ($rtype === 'points' && $rval > 0) {
+        $c_res = zabilo_loyalty_credit_points($uid, $rval, 'دستاورد: ' . (string) $ach['title'], 'reward', array(
+          'source'          => 'achievement',
+          'idempotency_key' => 'ach_' . $aid . '_' . $uid,
+        ));
+        if (is_wp_error($c_res)) {
+          $wpdb->delete($t['user_achievements'], array('id' => $ua_id));
+          continue;
+        }
+        $pts = $rval;
+      } elseif (in_array($rtype, array('coupon_percent', 'coupon_fixed', 'free_shipping'), true) && !$is_test) {
+        $coupon = zabilo_loyalty_p3_issue_wc_coupon('ACH', $rtype, $rval, 21, 0, 'دستاورد: ' . (string) $ach['title']);
+        if (!$coupon) {
+          $wpdb->delete($t['user_achievements'], array('id' => $ua_id));
+          continue;
+        }
+      } elseif ($rtype === 'free_spin' && $rval > 0 && function_exists('zabilo_loyalty_grant_wheel_ticket')) {
+        $w = $wpdb->get_var("SELECT id FROM {$t['wheels']} WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+        if ($w) zabilo_loyalty_grant_wheel_ticket($uid, (int) $w, 'achievement', 'ach_' . $aid . '_' . $uid, $rval, $is_test);
+      }
+
+      if ($pts > 0 || $coupon !== null) {
+        $wpdb->update($t['user_achievements'], array(
+          'points_awarded' => $pts,
+          'coupon_code'    => $coupon,
+        ), array('id' => $ua_id));
+      }
       $unlocked++;
     }
+    return $unlocked;
+  } finally {
+    zabilo_loyalty_release_lock($lock);
   }
-  return $unlocked;
 }
 
 function zabilo_loyalty_get_user_achievements($user_id) {

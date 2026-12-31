@@ -578,6 +578,7 @@ export interface LoyaltyRedemptionEvaluation {
 
 export interface AiAssistantConfig {
   enabled: boolean;
+  dailyLimit?: number;
 }
 
 export interface AiAssistantSuggestedItem {
@@ -596,6 +597,8 @@ export interface AiAssistantPlanResponse {
   totalPrice?: number;
   overBudget?: boolean;
   items?: AiAssistantSuggestedItem[];
+  dailyLimit?: number;
+  usedToday?: number;
   remainingDailyQuota?: number;
   model?: string;
   code?: string;
@@ -611,6 +614,7 @@ export interface AiAssistantChatMessage {
   overBudget?: boolean;
   items?: AiAssistantSuggestedItem[];
   isError?: boolean;
+  createdAt?: number;
 }
 
 export type PaymentMethodId = 'online' | 'wallet';
@@ -6372,3 +6376,50 @@ export function getLoyaltyTxTypeMeta(type: LoyaltyTxType): {
   }
 }
 
+export function buildAiChatStorageKey(userPhone?: string): string {
+  const digits = toEnglishDigits(String(userPhone || '')).replace(/\D+/g, '');
+  if (digits.length >= 10) {
+    return `zabilo_ai_chat_v1_${digits.slice(-11)}`;
+  }
+  return 'zabilo_ai_chat_v1_guest';
+}
+
+export function pruneAiChatHistory(
+  messages: AiAssistantChatMessage[],
+  maxMessages = 40
+): AiAssistantChatMessage[] {
+  if (!Array.isArray(messages)) return [];
+  const cap = Math.max(1, Math.min(100, Math.round(maxMessages)));
+  const cleaned = messages.filter(
+    (m) =>
+      m &&
+      typeof m.id === 'string' &&
+      (m.role === 'user' || m.role === 'assistant') &&
+      typeof m.content === 'string' &&
+      m.content.trim().length > 0
+  );
+  return cleaned.slice(-cap);
+}
+
+export function rehydrateAiChatMessages(
+  messages: AiAssistantChatMessage[],
+  catalog: AppProduct[]
+): AiAssistantChatMessage[] {
+  const byId = new Map<number, AppProduct>();
+  for (const p of catalog || []) {
+    if (p && p.id > 0) byId.set(p.id, p);
+  }
+  return pruneAiChatHistory(messages).map((msg) => {
+    if (!Array.isArray(msg.items) || msg.items.length === 0) return msg;
+    const nextItems = msg.items.map((it) => {
+      const liveProd = it?.product?.id ? byId.get(it.product.id) : undefined;
+      const liveAlt = it?.cheaperAlternative?.id ? byId.get(it.cheaperAlternative.id) : undefined;
+      return {
+        ...it,
+        product: liveProd || it.product,
+        cheaperAlternative: liveAlt || it.cheaperAlternative || null,
+      };
+    });
+    return { ...msg, items: nextItems };
+  });
+}

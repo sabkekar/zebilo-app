@@ -37,16 +37,19 @@ function zabilo_loyalty_format_mission_row($row) {
 
 function zabilo_loyalty_get_period_key($category, $timestamp = null) {
   $ts = $timestamp !== null ? (int) $timestamp : time();
+  $fmt = function ($pattern) use ($ts) {
+    return function_exists('wp_date') ? (string) wp_date($pattern, $ts) : gmdate($pattern, $ts);
+  };
   switch ((string) $category) {
     case 'daily':
-      return gmdate('Y-m-d', $ts);
+      return $fmt('Y-m-d');
     case 'weekly':
-      return gmdate('o-\WW', $ts);
+      return $fmt('o-\WW');
     case 'monthly':
-      return gmdate('Y-m', $ts);
+      return $fmt('Y-m');
     case 'seasonal':
-      $q = (int) ceil(((int) gmdate('n', $ts)) / 3);
-      return gmdate('Y', $ts) . '-Q' . $q;
+      $q = (int) ceil(((int) $fmt('n')) / 3);
+      return $fmt('Y') . '-Q' . $q;
     case 'exclusive':
     case 'once':
     default:

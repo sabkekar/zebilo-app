@@ -110,6 +110,9 @@ import {
   shouldRunAiSearchPlanner,
   summarizeCatalogCategoriesForAi,
   verifyAndBuildAiSuggestedCart,
+  buildAiChatStorageKey,
+  pruneAiChatHistory,
+  rehydrateAiChatMessages,
   type AppOrder,
   type AppProduct,
   type AppPromoBanner,
@@ -5277,5 +5280,296 @@ test('Loyalty Phase 3 extended modules (achievements, badges, calendar, history,
   }
 });
 
+test('Final Loyalty Club audit fixes enforce claim-first idempotency, concurrency locks, coupon payouts, rollback safety, and zero orphaned modules', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const loyaltyDir = path.join(pluginRoot, 'includes/loyalty');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  const loaderPhp = fs.readFileSync(path.join(pluginRoot, 'includes/loyalty.php'), 'utf-8');
 
+  assert.ok(mainPhp.includes('Version: 2.2.9'), 'Plugin version must remain 2.2.9');
+
+  const loyaltyFiles = fs.readdirSync(loyaltyDir).filter((f) => f.endsWith('.php'));
+  assert.equal(loyaltyFiles.length, 26);
+  for (const f of loyaltyFiles) {
+    assert.ok(loaderPhp.includes(f), `Orphan loyalty module not required in loader: ${f}`);
+  }
+
+  const readLoy = (name: string) => fs.readFileSync(path.join(loyaltyDir, name), 'utf-8');
+
+  const bday = readLoy('birthday-rewards.php');
+  assert.ok(bday.includes('wp_date'));
+  assert.ok(bday.includes('bday_'));
+  assert.ok(bday.includes('INSERT IGNORE'));
+  assert.ok(bday.indexOf('INSERT IGNORE') < bday.indexOf('zabilo_loyalty_p3_issue_wc_coupon'));
+
+  const ach = readLoy('achievements.php');
+  assert.ok(ach.includes('ach_'));
+  assert.ok(ach.includes('INSERT IGNORE'));
+  assert.ok(ach.indexOf('INSERT IGNORE') < ach.indexOf('zabilo_loyalty_p3_issue_wc_coupon'));
+
+  const occ = readLoy('occasions.php');
+  assert.ok(occ.includes('target_segment_slug'));
+  assert.ok(occ.includes('budget_exhausted'));
+  assert.ok(occ.includes('INSERT IGNORE'));
+  assert.ok(occ.indexOf('INSERT IGNORE') < occ.indexOf('claims_count = claims_count + 1'));
+
+  const pg = readLoy('personalized-rewards.php');
+  assert.ok(pg.includes('pg_'));
+  assert.ok(pg.includes('INSERT IGNORE'));
+  assert.ok(pg.indexOf('INSERT IGNORE') < pg.indexOf('zabilo_loyalty_credit_points'));
+
+  const ref = readLoy('advanced-referral.php');
+  assert.ok(ref.includes('INSERT IGNORE'));
+  assert.ok(ref.includes('ref_'));
+  assert.ok(ref.includes("status <> 'rewarded'"));
+  assert.ok(ref.indexOf("status <> 'rewarded'") < ref.indexOf('zabilo_loyalty_advance_chain_missions'));
+
+  const chain = readLoy('advanced-missions.php');
+  assert.ok(chain.includes('chain_'));
+  assert.ok(chain.includes('INSERT IGNORE'));
+  assert.ok(chain.includes('coupon_fixed'));
+
+  const chg = readLoy('community-challenges.php');
+  assert.ok(chg.includes('ch_c_'));
+  assert.ok(chg.includes('INSERT IGNORE'));
+  assert.ok(chg.includes('challenges_enabled'));
+  assert.ok(chg.includes('coupon_fixed'));
+  assert.ok(chg.indexOf('INSERT IGNORE') < chg.indexOf('participants_count = participants_count + 1'));
+
+  const hooks = readLoy('hooks.php');
+  assert.ok(hooks.includes('$credited_tier_bonus'));
+  assert.ok(hooks.includes('$credited_campaign_bonus'));
+  assert.ok(hooks.includes('$total_earned'));
+
+  const ledger = readLoy('ledger.php');
+  assert.ok(ledger.includes('$exp_res'));
+  assert.ok(ledger.includes("'expired_flag' => 0"));
+
+  const wheel = readLoy('lucky-wheel.php');
+  assert.ok(wheel.includes('$spin_inserted'));
+  assert.ok(wheel.includes('wheel_refund_'));
+  assert.ok(wheel.includes('spin_record_failed'));
+
+  const p3Hooks = readLoy('phase3-hooks.php');
+  assert.ok(p3Hooks.includes('_zabilo_loyalty_p3_rolled_back'));
+
+  const wheelUi = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LuckyWheelCard.tsx'),
+    'utf-8'
+  );
+  assert.ok(wheelUi.includes('useEffect'));
+  assert.ok(wheelUi.includes('clearTimeout(spinTimerRef.current)'));
+
+  const rewardsUi = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/loyalty/LoyaltyRewardsTab.tsx'),
+    'utf-8'
+  );
+  assert.ok(rewardsUi.includes('نیازمند سطح بالاتر'));
+  assert.ok(rewardsUi.includes('ناموجود'));
+});
+
+test('Phase 4 staging hardening fixes refund discount meta key, Tehran timezone resets, Cron telemetry, manual fulfillment queue, monitoring metrics, and runbook', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const loyaltyDir = path.join(pluginRoot, 'includes/loyalty');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+
+  const hooks = fs.readFileSync(path.join(loyaltyDir, 'hooks.php'), 'utf-8');
+  assert.ok(!hooks.includes('_zabilo_loyalty_discount_toman'));
+  assert.ok(hooks.includes('_zabilo_loyalty_redeemed_discount'));
+  assert.ok(hooks.includes('function zabilo_loyalty_record_cron_run'));
+  assert.ok(hooks.includes('function zabilo_loyalty_record_ops_event'));
+  assert.ok(hooks.includes('function zabilo_loyalty_get_ops_summary'));
+  assert.ok(hooks.includes('zabilo_loyalty_ops_log_v1'));
+
+  const p3Hooks = fs.readFileSync(path.join(loyaltyDir, 'phase3-hooks.php'), 'utf-8');
+  assert.ok(p3Hooks.includes('zabilo_loyalty_record_cron_run'));
+  assert.ok(p3Hooks.includes('catch (Throwable $e)'));
+
+  const occasions = fs.readFileSync(path.join(loyaltyDir, 'occasions.php'), 'utf-8');
+  assert.ok(occasions.includes("wp_date('Y')"));
+
+  const missions = fs.readFileSync(path.join(loyaltyDir, 'missions.php'), 'utf-8');
+  assert.ok(missions.includes('wp_date($pattern, $ts)'));
+
+  const admin = fs.readFileSync(path.join(loyaltyDir, 'admin.php'), 'utf-8');
+  assert.ok(admin.includes("check_admin_referer('zabilo_loyalty_cron_nonce')"));
+  assert.ok(admin.includes("check_admin_referer('zabilo_loyalty_fulfill_nonce')"));
+  assert.ok(admin.includes('zabilo_loyalty_fulfill_redemption'));
+  assert.ok(admin.includes("'pending_fulfillment'"));
+
+  const adminTabs = fs.readFileSync(path.join(loyaltyDir, 'admin-tabs.php'), 'utf-8');
+  for (const label of [
+    'اعضای باشگاه مشتریان',
+    'امتیاز صادرشده (بازه)',
+    'امتیاز مصرف‌شده (بازه)',
+    'امتیاز منقضی‌شده (بازه)',
+    'جوایز بازخریدشده',
+    'دستاوردهای کسب‌شده',
+    'نشان‌های دریافت‌شده',
+    'چرخش‌های گردونه',
+    'خطاهای Cron',
+    'عملیات ناموفق',
+    'درخواست‌های تکراری مهارشده',
+    'تطبیق سریع دفتر کل مرکزی',
+    'صف تحویل دستی جوایز کالایی و VIP',
+  ]) {
+    assert.ok(adminTabs.includes(label), `Admin reports/rewards missing: ${label}`);
+  }
+
+  const runbook = fs.readFileSync(path.resolve(process.cwd(), 'docs/LOYALTY_PHASE4_STAGING_RUNBOOK.md'), 'utf-8');
+  assert.ok(runbook.includes('Version: 2.2.9'));
+  assert.ok(runbook.includes('Safe Rollback Procedure'));
+  assert.ok(runbook.includes('Asia/Tehran'));
+});
+
+test('CRM and manual notifications bridge safely to zabilo-push-notifications (Zabilo_Push_FCM::send) with opt-in, test-mode, and segment guards', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+
+  const notifs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/notifications.php'), 'utf-8');
+  assert.ok(notifs.includes('function zabilo_crm_push_plugin_available'));
+  assert.ok(notifs.includes('function zabilo_crm_dispatch_fcm_push'));
+  assert.ok(notifs.includes("class_exists('Zabilo_Push_FCM')"));
+  assert.ok(notifs.includes('Zabilo_Push_FCM::send($args)'));
+  assert.ok(notifs.includes("'test_mode'"));
+  assert.ok(notifs.includes("'marketing_opt_out'"));
+  assert.ok(notifs.includes("'segment_broadcast'"));
+  assert.ok(notifs.includes('catch (Throwable $e)'));
+
+  const auto = fs.readFileSync(path.join(pluginRoot, 'includes/crm/automation.php'), 'utf-8');
+  assert.ok(auto.includes("$want_push = ($action === 'push_notification')"));
+  assert.ok(auto.includes("'send_push'  => $want_push"));
+  assert.ok(auto.includes('zabilo_crm_get_last_push_result'));
+
+  const admin = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin.php'), 'utf-8');
+  assert.ok(admin.includes('zabilo_crm_get_last_push_result'));
+
+  const tabs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin-tabs.php'), 'utf-8');
+  assert.ok(tabs.includes('name="send_push"'));
+  assert.ok(tabs.includes('zabilo_crm_push_plugin_available'));
+  assert.ok(tabs.includes('ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)'));
+});
+
+test('Smart Shopping Assistant persists per-user chat history, enforces WP daily_limit quota across WP and server proxy, and uses taller composer with stacked mic/send buttons', () => {
+  // 1) Pure chat history helpers
+  assert.equal(buildAiChatStorageKey('۰۹۱۲۳۴۵۶۷۸۹'), 'zabilo_ai_chat_v1_09123456789');
+  assert.equal(buildAiChatStorageKey('989123456789'), 'zabilo_ai_chat_v1_89123456789');
+  assert.equal(buildAiChatStorageKey(''), 'zabilo_ai_chat_v1_guest');
+  assert.equal(buildAiChatStorageKey('12345'), 'zabilo_ai_chat_v1_guest');
+
+  const rawMessages = [
+    { id: '', role: 'user' as const, content: 'hi' },
+    { id: 'bad-role', role: 'system' as unknown as 'user', content: 'nope' },
+    { id: 'empty', role: 'user' as const, content: '   ' },
+    ...Array.from({ length: 45 }, (_, idx) => ({
+      id: `m-${idx}`,
+      role: idx % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      content: `پیام ${idx}`,
+    })),
+  ];
+  const pruned = pruneAiChatHistory(rawMessages, 40);
+  assert.equal(pruned.length, 40);
+  assert.equal(pruned[0].id, 'm-5');
+  assert.equal(pruned[39].id, 'm-44');
+
+  const oldProd: AppProduct = {
+    id: 501,
+    name: 'برنج طارم',
+    subtitle: '۱ کیلوگرم',
+    categoryId: 'canned',
+    categoryName: 'کالاهای اساسی',
+    categoryIds: ['canned'],
+    price: 100000,
+    rating: 4.5,
+    reviewCount: 10,
+    salesCount: 25,
+    inStock: true,
+    stockQuantity: 3,
+    visualKey: 'canned',
+    description: '',
+    specs: {
+      brand: 'طارم',
+      productType: 'برنج',
+      weight: '۱ کیلوگرم',
+      origin: 'ایران',
+      expiry: '۱۴۰۶',
+      storage: 'جای خشک',
+    },
+  };
+  const liveProd: AppProduct = { ...oldProd, price: 125000, inStock: false, stockQuantity: 0 };
+  const missingProd: AppProduct = { ...oldProd, id: 999, name: 'کالای قدیمی', price: 50000 };
+  const rehydrated = rehydrateAiChatMessages(
+    [
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: 'پیشنهاد سبد',
+        items: [
+          {
+            quantity: 1,
+            unitPrice: 100000,
+            reason: 'مناسب',
+            lineTotal: 100000,
+            product: oldProd,
+            cheaperAlternative: missingProd,
+          },
+        ],
+      },
+    ],
+    [liveProd]
+  );
+  assert.equal(rehydrated[0].items?.[0].product.price, 125000);
+  assert.equal(rehydrated[0].items?.[0].product.inStock, false);
+  assert.equal(rehydrated[0].items?.[0].cheaperAlternative?.id, 999);
+  assert.equal(rehydrated[0].items?.[0].cheaperAlternative?.price, 50000);
+
+  // 2) WordPress plugin daily quota + Tehran date + refunds + version guard
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
+
+  const aiPhp = fs.readFileSync(path.join(pluginRoot, 'includes/ai-assistant.php'), 'utf-8');
+  assert.ok(aiPhp.includes("wp_date('Y-m-d')"));
+  assert.ok(aiPhp.includes('function zabilo_get_ai_daily_rate_limit_status'));
+  assert.ok(aiPhp.includes('function zabilo_handle_ai_quota_request'));
+  assert.ok(aiPhp.includes("'dailyLimit'"));
+  assert.ok(aiPhp.includes("'usedToday'"));
+  assert.ok(aiPhp.includes('سقف استفاده روزانه شما (%d پیام) به پایان رسیده است.'));
+  // Empty catalog & empty retrieval both refund the transient counter
+  const refundMatches = aiPhp.match(/max\(0,\s*\(int\)\s*\$rl\['used'\]\s*-\s*1\)/g) || [];
+  assert.ok(refundMatches.length >= 4, `expected >=4 quota refund sites, found ${refundMatches.length}`);
+
+  const restPhp = fs.readFileSync(path.join(pluginRoot, 'includes/rest-api.php'), 'utf-8');
+  assert.ok(restPhp.includes("'dailyLimit' => function_exists('zabilo_get_ai_settings')"));
+  assert.ok(restPhp.includes("'/ai/quota'"));
+  assert.ok(restPhp.includes('zabilo_handle_ai_quota_request'));
+
+  // 3) Web proxy server.ts synced with WP daily_limit (no legacy aiRateWindow)
+  const serverTs = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(!serverTs.includes('aiRateWindow'));
+  assert.ok(serverTs.includes('Asia/Tehran'));
+  assert.ok(serverTs.includes('resolveAiDailyLimit'));
+  assert.ok(serverTs.includes('consumeServerAiQuota'));
+  assert.ok(serverTs.includes('refundServerAiQuota'));
+
+  // 4) Client API + View + App wiring
+  const apiTs = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/zabiloApi.ts'), 'utf-8');
+  assert.ok(apiTs.includes('/wp-json/zabilo/v1/ai/quota'));
+  assert.ok(apiTs.includes('dailyLimit: typeof data?.dailyLimit ==='));
+
+  const viewTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AiAssistantView.tsx'), 'utf-8');
+  assert.ok(viewTsx.includes('localStorage'));
+  assert.ok(viewTsx.includes('buildAiChatStorageKey'));
+  assert.ok(viewTsx.includes('data-testid="ai-assistant-clear-history"'));
+  assert.ok(viewTsx.includes('data-testid="ai-assistant-quota-bar"'));
+  assert.ok(viewTsx.includes('min-h-[82px]'));
+  assert.ok(viewTsx.includes('data-testid="ai-assistant-send-btn"'));
+  assert.ok(viewTsx.includes('data-testid="ai-assistant-mic-btn"'));
+
+  const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(appTsx.includes('userPhone={userPhone}'));
+  assert.ok(appTsx.includes('aiDailyLimitHint={remoteConfig.aiAssistant?.dailyLimit}'));
+});
 

@@ -243,7 +243,21 @@ function zabilo_render_smart_crm_admin_page() {
       $res = zabilo_crm_create_notification($_POST);
       if (is_wp_error($res)) { $notice = $res->get_error_message(); $notice_type = 'error'; }
       elseif (is_array($res) && !empty($res['skipped'])) { $notice = 'کاربر دریافت اعلان تبلیغاتی را غیرفعال کرده است.'; $notice_type = 'warning'; }
-      else { $notice = 'اعلان درون‌برنامه‌ای ثبت و منتشر شد.'; }
+      else {
+        $notice = 'اعلان درون‌برنامه‌ای ثبت و منتشر شد.';
+        $pr = function_exists('zabilo_crm_get_last_push_result') ? zabilo_crm_get_last_push_result() : null;
+        if (is_array($pr)) {
+          if (!empty($pr['skipped'])) {
+            $notice .= ' پوش ارسال نشد: ' . ($pr['message'] ?? '');
+            $notice_type = 'warning';
+          } elseif (!empty($pr['success'])) {
+            $notice .= sprintf(' پوش اندروید ارسال شد (%d موفق، %d ناموفق).', (int) ($pr['sent'] ?? 0), (int) ($pr['failed'] ?? 0));
+          } else {
+            $notice .= ' خطا در ارسال پوش: ' . ($pr['message'] ?? 'نامشخص');
+            $notice_type = 'warning';
+          }
+        }
+      }
     }
   }
 
