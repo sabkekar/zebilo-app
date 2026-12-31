@@ -209,13 +209,123 @@ function zabilo_ota_validate_zip_file($zip_path) {
   $zip->close();
 
   if (!$has_root_index && !($has_nested_index && count($top_dirs) === 1)) {
-    return new WP_Error('missing_index', 'فایل index.html در ریشه بسته وب یافت نشد.');
+    $sample = array();
+    $zip2 = new ZipArchive();
+    if ($zip2->open($zip_path) === true) {
+      for ($j = 0; $j < min(5, (int) $zip2->numFiles); $j++) {
+        $st = $zip2->statIndex($j);
+        if (is_array($st) && !empty($st['name'])) {
+          $sample[] = sanitize_text_field((string) $st['name']);
+        }
+      }
+      $zip2->close();
+    }
+    $hint = !empty($sample) ? ' (محتویات پیدا شده: ' . implode('، ', $sample) . ')' : '';
+    return new WP_Error('missing_index', 'فایل index.html در ریشه بسته وب یافت نشد.' . $hint);
   }
   return array(
     'size_bytes' => $size,
     'sha256'     => strtolower((string) hash_file('sha256', $zip_path)),
     'entries'    => $num,
   );
+}
+
+/**
+ * GitHub Actions upload-artifact wraps files in an outer .zip archive.
+ * If the admin uploads that outer artifact zip directly, safely extract the single
+ * inner zabilo-ota-bundle-*.zip to a temporary file so normal validation runs on it.
+ */
+function zabilo_ota_unwrap_github_artifact_zip($outer_zip_path) {
+  if (!class_exists('ZipArchive')) {
+    return '';
+  }
+  $zip = new ZipArchive();
+  if ($zip->open($outer_zip_path) !== true) {
+    return '';
+  }
+  $num = (int) $zip->numFiles;
+  if ($num <= 0 || $num > 20) {
+    $zip->close();
+    return '';
+  }
+  $inner_zip_index = -1;
+  $inner_zip_count = 0;
+  $has_index_html = false;
+  for ($i = 0; $i < $num; $i++) {
+    $stat = $zip->statIndex($i);
+    if (!is_array($stat)) {
+      continue;
+    }
+    $name = str_replace('\\', '/', (string) ($stat['name'] ?? ''));
+    if ($name === '' || strpos($name, "\0") !== false || substr($name, 0, 1) === '/' || preg_match('#(^|/)\.\.(/|$)#', $name)) {
+      $zip->close();
+      return '';
+    }
+    $base = basename($name);
+    if (strtolower($base) === 'index.html' && strpos($name, '/') === false) {
+      $has_index_html = true;
+      break;
+    }
+    if (preg_match('/\.zip$/i', $base) && substr($name, -1) !== '/') {
+      $inner_zip_count++;
+      $inner_zip_index = $i;
+    }
+  }
+  if ($has_index_html || $inner_zip_count !== 1 || $inner_zip_index < 0) {
+    $zip->close();
+    return '';
+  }
+  $inner_stat = $zip->statIndex($inner_zip_index);
+  $inner_name = (string) ($inner_stat['name'] ?? '');
+  $inner_size = max(0, (int) ($inner_stat['size'] ?? 0));
+  if ($inner_size <= 0 || $inner_size > ZABILO_OTA_MAX_ZIP_BYTES) {
+    $zip->close();
+    return '';
+  }
+  $stream = $zip->getStream($inner_name);
+  if (!$stream) {
+    $zip->close();
+    return '';
+  }
+  $tmp_out = function_exists('wp_tempnam') ? wp_tempnam('zabilo_ota_inner') : tempnam(sys_get_temp_dir(), 'zabilo_ota_');
+  if (!$tmp_out) {
+    @fclose($stream);
+    $zip->close();
+    return '';
+  }
+  $out_fh = @fopen($tmp_out, 'wb');
+  if (!$out_fh) {
+    @fclose($stream);
+    @unlink($tmp_out);
+    $zip->close();
+    return '';
+  }
+  $written = 0;
+  $failed = false;
+  while (!feof($stream)) {
+    $chunk = @fread($stream, 16384);
+    if ($chunk === false) {
+      $failed = true;
+      break;
+    }
+    $written += strlen($chunk);
+    if ($written > ZABILO_OTA_MAX_ZIP_BYTES) {
+      $failed = true;
+      break;
+    }
+    if (@fwrite($out_fh, $chunk) === false) {
+      $failed = true;
+      break;
+    }
+  }
+  @fclose($stream);
+  @fclose($out_fh);
+  $zip->close();
+  if ($failed || $written <= 0) {
+    @unlink($tmp_out);
+    return '';
+  }
+  return $tmp_out;
 }
 
 function zabilo_ota_handle_admin_post() {
@@ -281,17 +391,31 @@ function zabilo_ota_handle_admin_post() {
     if (!is_uploaded_file($tmp)) {
       return new WP_Error('not_uploaded', 'فایل آپلودشده معتبر نیست.');
     }
-    $check = zabilo_ota_validate_zip_file($tmp);
+    $unwrapped_tmp = zabilo_ota_unwrap_github_artifact_zip($tmp);
+    $source_zip = $unwrapped_tmp !== '' ? $unwrapped_tmp : $tmp;
+    $check = zabilo_ota_validate_zip_file($source_zip);
     if (is_wp_error($check)) {
+      if ($unwrapped_tmp !== '') {
+        @unlink($unwrapped_tmp);
+      }
       return $check;
     }
     $storage = zabilo_ota_ensure_storage_dir();
     if (is_wp_error($storage)) {
+      if ($unwrapped_tmp !== '') {
+        @unlink($unwrapped_tmp);
+      }
       return $storage;
     }
     $filename = 'zabilo-ota-' . $version . '-' . substr($check['sha256'], 0, 12) . '.zip';
     $dest_path = rtrim($storage['dir'], '/\\') . '/' . $filename;
-    if (!@move_uploaded_file($tmp, $dest_path)) {
+    $saved_ok = $unwrapped_tmp !== ''
+      ? (@copy($unwrapped_tmp, $dest_path))
+      : (@move_uploaded_file($tmp, $dest_path));
+    if ($unwrapped_tmp !== '') {
+      @unlink($unwrapped_tmp);
+    }
+    if (!$saved_ok) {
       return new WP_Error('move_failed', 'ذخیره فایل بسته OTA روی هاست انجام نشد.');
     }
     @chmod($dest_path, 0644);

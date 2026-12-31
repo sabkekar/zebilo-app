@@ -5695,4 +5695,28 @@ test('Self-hosted Local-first OTA live update verifies HTTPS/SHA-256/zip-slip/ro
   assert.ok(appTsx.includes("window.removeEventListener('zabilo-ota-status', otaStatusHandler)"));
 });
 
+test('CRM manual notification diagnostics harden FCM user_login phone fallback, zero-token error copy, zero-date SQL guards, push history log, and unchecked/disabled warnings', () => {
+  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
+  assert.ok(mainPhp.includes('Version: 2.2.9'));
 
+  const notifs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/notifications.php'), 'utf-8');
+  assert.ok(notifs.includes('function zabilo_crm_record_push_log'));
+  assert.ok(notifs.includes('function zabilo_crm_get_push_log'));
+  assert.ok(notifs.includes('function zabilo_crm_resolve_user_push_phone'));
+  assert.ok(notifs.includes("zabilo_crm_notif_push_log"));
+  assert.ok(notifs.includes("$retry_args['target_type'] = 'phone';"));
+  assert.ok(notifs.includes("هیچ دستگاه فعالی (توکن FCM) برای این کاربر"));
+  assert.ok(notifs.includes("n.publish_at = '0000-00-00 00:00:00'"));
+  assert.ok(notifs.includes("n.expires_at = '0000-00-00 00:00:00'"));
+
+  const admin = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin.php'), 'utf-8');
+  assert.ok(admin.includes('تیک نخورده بود'));
+  assert.ok(admin.includes("empty($crm_cfg_now['enabled']) || empty($crm_cfg_now['notifications_enabled'])"));
+
+  const tabs = fs.readFileSync(path.join(pluginRoot, 'includes/crm/admin-tabs.php'), 'utf-8');
+  assert.ok(tabs.includes('آخرین اعلان‌های ثبت‌شده'));
+  assert.ok(tabs.includes('zabilo_crm_get_push_log'));
+  assert.ok(tabs.includes("empty($crm_cfg['notifications_enabled'])"));
+  assert.ok(tabs.includes("tab=dashboard"));
+});

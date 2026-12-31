@@ -434,8 +434,23 @@ function zabilo_crm_render_tab_reports() {
       </form>
     </div>
   </div>
-  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
+  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;">
     <h3 style="margin-top:0;">ارسال اعلان دستی درون‌برنامه‌ای</h3>
+    <?php
+      $crm_cfg = function_exists('zabilo_get_crm_settings') ? zabilo_get_crm_settings() : array();
+      $inbox_ready = !empty($crm_cfg['enabled']) && !empty($crm_cfg['notifications_enabled']);
+      if (!$inbox_ready) :
+    ?>
+      <div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;padding:10px 12px;margin-bottom:12px;color:#92400e;font-size:13px;">
+        <strong>توجه:</strong>
+        <?php if (empty($crm_cfg['enabled'])) : ?>
+          ماژول اصلی «بازاریابی هوشمند (CRM)» در تب <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=dashboard')); ?>">داشبورد</a> غیرفعال است.
+        <?php else : ?>
+          گزینه «اعلان‌های درون‌برنامه‌ای» در تب <a href="<?php echo esc_url(admin_url('admin.php?page=zabilo-smart-crm&tab=dashboard')); ?>">داشبورد</a> غیرفعال است.
+        <?php endif; ?>
+        تا وقتی فعال نشود، اعلان‌های ثبت‌شده در صندوق زنگ اپلیکیشن به کاربران نمایش داده نمی‌شوند.
+      </div>
+    <?php endif; ?>
     <form method="post" style="display:grid;gap:12px;max-width:520px;" id="zabilo-crm-notif-form">
       <?php wp_nonce_field('zabilo_crm_notif_nonce'); ?>
       <input type="hidden" name="user_id" id="zabilo-crm-notif-user-id" value="">
@@ -483,6 +498,86 @@ function zabilo_crm_render_tab_reports() {
       </label>
       <button type="submit" name="zabilo_crm_send_notif" class="button button-primary">ثبت و انتشار اعلان</button>
     </form>
+  </div>
+  <?php
+    $recent_notifs = $wpdb->get_results(
+      "SELECT id, user_id, notif_type, title, body, target_segment_slug, status, is_essential, is_test, created_at
+       FROM {$tables['notifications']}
+       ORDER BY id DESC
+       LIMIT 15",
+      ARRAY_A
+    );
+    $push_logs = function_exists('zabilo_crm_get_push_log') ? zabilo_crm_get_push_log(0) : array();
+    $type_labels = zabilo_crm_notif_type_labels();
+  ?>
+  <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
+    <h3 style="margin-top:0;">آخرین اعلان‌های ثبت‌شده (۱۵ مورد اخیر)</h3>
+    <?php if (empty($recent_notifs)) : ?>
+      <p style="color:#64748b;font-size:13px;margin:0;">هنوز اعلانی ثبت نشده است.</p>
+    <?php else : ?>
+      <div style="overflow-x:auto;">
+        <table class="widefat striped" style="font-size:12px;">
+          <thead>
+            <tr>
+              <th style="width:54px;">شناسه</th>
+              <th>عنوان</th>
+              <th>نوع</th>
+              <th>گیرنده</th>
+              <th>وضعیت پوش اندروید (FCM)</th>
+              <th style="width:140px;">زمان ثبت</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php foreach ($recent_notifs as $rn) :
+              $rid = (int) ($rn['id'] ?? 0);
+              $ruid = (int) ($rn['user_id'] ?? 0);
+              $rseg = (string) ($rn['target_segment_slug'] ?? '');
+              $rtype = (string) ($rn['notif_type'] ?? 'offer');
+              $plog = isset($push_logs[(string) $rid]) && is_array($push_logs[(string) $rid]) ? $push_logs[(string) $rid] : null;
+              if ($ruid > 0) {
+                $ruser = get_userdata($ruid);
+                $rtarget = 'کاربر #' . $ruid . ($ruser && !empty($ruser->user_login) ? ' (' . $ruser->user_login . ')' : '');
+              } elseif ($rseg !== '') {
+                $rtarget = 'گروه: ' . $rseg;
+              } else {
+                $rtarget = 'همه کاربران';
+              }
+              if (!$plog) {
+                $pstatus = 'ثبت نشده (ارسال قدیمی یا فقط درون‌برنامه‌ای)';
+                $pcolor = '#64748b';
+              } elseif (!empty($plog['success'])) {
+                $pstatus = sprintf('ارسال شد (%d موفق، %d ناموفق)', (int) ($plog['sent'] ?? 0), (int) ($plog['failed'] ?? 0));
+                $pcolor = '#15803d';
+              } elseif (($plog['skipped'] ?? '') === 'unchecked') {
+                $pstatus = 'تیک نخورده بود (فقط درون‌برنامه‌ای)';
+                $pcolor = '#b45309';
+              } elseif (!empty($plog['skipped'])) {
+                $pstatus = 'ارسال نشد: ' . (string) ($plog['message'] ?? $plog['skipped']);
+                $pcolor = '#b45309';
+              } else {
+                $pstatus = 'ناموفق: ' . (string) ($plog['message'] ?? 'بدون دستگاه فعال');
+                $pcolor = '#b91c1c';
+              }
+              $rcreated = !empty($rn['created_at']) ? wp_date('Y/m/d H:i', strtotime((string) $rn['created_at'] . ' UTC')) : '—';
+            ?>
+              <tr>
+                <td>#<?php echo (int) $rid; ?></td>
+                <td>
+                  <strong><?php echo esc_html((string) ($rn['title'] ?? '')); ?></strong>
+                  <?php if (!empty($rn['is_test'])) : ?>
+                    <span style="background:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10px;margin-right:4px;">تست</span>
+                  <?php endif; ?>
+                </td>
+                <td><?php echo esc_html($type_labels[$rtype] ?? $rtype); ?></td>
+                <td><?php echo esc_html($rtarget); ?></td>
+                <td style="color:<?php echo esc_attr($pcolor); ?>;"><?php echo esc_html($pstatus); ?></td>
+                <td dir="ltr" style="text-align:right;"><?php echo esc_html($rcreated); ?></td>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
   </div>
   <script>
   (function () {

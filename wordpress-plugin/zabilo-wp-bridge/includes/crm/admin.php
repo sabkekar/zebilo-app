@@ -256,6 +256,17 @@ function zabilo_render_smart_crm_admin_page() {
             $notice .= ' خطا در ارسال پوش: ' . ($pr['message'] ?? 'نامشخص');
             $notice_type = 'warning';
           }
+        } else {
+          $push_ready_now = function_exists('zabilo_crm_push_plugin_available') && zabilo_crm_push_plugin_available();
+          $notice .= $push_ready_now
+            ? ' توجه: گزینه «ارسال هم‌زمان به پوش نوتیفیکیشن اندروید (FCM)» تیک نخورده بود؛ بنابراین فقط در صندوق اعلان‌های داخل اپلیکیشن (آیکون زنگ) ثبت شد و پوش اندروید ارسال نشد.'
+            : ' توجه: افزونه zabilo-push-notifications فعال نیست؛ بنابراین پوش اندروید ارسال نشد.';
+          $notice_type = 'warning';
+        }
+        $crm_cfg_now = zabilo_get_crm_settings();
+        if (empty($crm_cfg_now['enabled']) || empty($crm_cfg_now['notifications_enabled'])) {
+          $notice .= ' هشدار مهم: ماژول «بازاریابی هوشمند» یا «اعلان‌های درون‌برنامه‌ای» در تب داشبورد غیرفعال است؛ تا وقتی فعال نشوند، این اعلان در صندوق زنگ اپلیکیشن هم نمایش داده نمی‌شود.';
+          $notice_type = 'warning';
         }
       }
     }

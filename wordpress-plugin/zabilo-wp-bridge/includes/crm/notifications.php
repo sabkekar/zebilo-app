@@ -125,6 +125,15 @@ function zabilo_crm_create_notification($raw) {
   if ($status === 'published' && $send_push) {
     $push_res = zabilo_crm_dispatch_fcm_push($user_id ? (int) $user_id : 0, $push_payload);
     zabilo_crm_set_last_push_result($push_res);
+    zabilo_crm_record_push_log($nid, $push_res);
+  } elseif ($status === 'published') {
+    zabilo_crm_record_push_log($nid, array(
+      'success' => false,
+      'sent'    => 0,
+      'failed'  => 0,
+      'skipped' => 'unchecked',
+      'message' => 'گزینه ارسال پوش اندروید (FCM) تیک نخورده بود (فقط درون‌برنامه‌ای).',
+    ));
   }
   if ($status === 'published' && $user_id) {
     do_action('zabilo_crm_dispatch_push', $user_id, $push_payload);
@@ -143,6 +152,72 @@ function zabilo_crm_set_last_push_result($result) {
 
 function zabilo_crm_get_last_push_result() {
   return $GLOBALS['zabilo_crm_last_push_result'] ?? null;
+}
+
+function zabilo_crm_record_push_log($notification_id, $result) {
+  $nid = absint($notification_id);
+  if ($nid <= 0 || !is_array($result)) {
+    return;
+  }
+  $logs = get_option('zabilo_crm_notif_push_log', array());
+  if (!is_array($logs)) {
+    $logs = array();
+  }
+  $logs[(string) $nid] = array(
+    'success' => !empty($result['success']),
+    'sent'    => max(0, (int) ($result['sent'] ?? 0)),
+    'failed'  => max(0, (int) ($result['failed'] ?? 0)),
+    'skipped' => sanitize_key((string) ($result['skipped'] ?? '')),
+    'message' => mb_substr(sanitize_text_field((string) ($result['message'] ?? '')), 0, 220),
+    'at'      => current_time('mysql', true),
+  );
+  if (count($logs) > 50) {
+    $logs = array_slice($logs, -50, 50, true);
+  }
+  update_option('zabilo_crm_notif_push_log', $logs, false);
+}
+
+function zabilo_crm_get_push_log($notification_id = 0) {
+  $logs = get_option('zabilo_crm_notif_push_log', array());
+  if (!is_array($logs)) {
+    return $notification_id > 0 ? null : array();
+  }
+  if ($notification_id > 0) {
+    $key = (string) absint($notification_id);
+    return isset($logs[$key]) && is_array($logs[$key]) ? $logs[$key] : null;
+  }
+  return $logs;
+}
+
+function zabilo_crm_resolve_user_push_phone($user_id) {
+  $uid = absint($user_id);
+  if ($uid <= 0) {
+    return '';
+  }
+  $candidates = array();
+  $billing = trim((string) get_user_meta($uid, 'billing_phone', true));
+  if ($billing !== '') {
+    $candidates[] = $billing;
+  }
+  $user = get_userdata($uid);
+  if ($user && !empty($user->user_login)) {
+    $candidates[] = trim((string) $user->user_login);
+  }
+  foreach ($candidates as $raw) {
+    if (class_exists('Zabilo_Push_Plugin') && method_exists('Zabilo_Push_Plugin', 'normalize_phone')) {
+      $norm = (string) Zabilo_Push_Plugin::normalize_phone($raw);
+      if ($norm !== '') {
+        return $norm;
+      }
+    }
+    if (function_exists('zabilo_normalize_iran_phone')) {
+      $norm = (string) zabilo_normalize_iran_phone($raw);
+      if ($norm !== '') {
+        return $norm;
+      }
+    }
+  }
+  return '';
 }
 
 /**
@@ -188,12 +263,41 @@ function zabilo_crm_dispatch_fcm_push($user_id, $payload) {
     if (!is_array($res)) {
       return array('success' => false, 'sent' => 0, 'failed' => 1, 'skipped' => '', 'message' => 'پاسخ نامعتبر از افزونه پوش.');
     }
+    $sent = max(0, (int) ($res['sent'] ?? 0));
+    $failed = max(0, (int) ($res['failed'] ?? 0));
+    $msg = trim((string) ($res['message'] ?? ''));
+
+    // Fallback: OTP users may have their mobile stored in user_login without billing_phone meta,
+    // while their device token was registered by phone (user_id = 0).
+    if ($uid > 0 && $sent === 0 && $failed === 0) {
+      $fallback_phone = zabilo_crm_resolve_user_push_phone($uid);
+      if ($fallback_phone !== '') {
+        $retry_args = $args;
+        $retry_args['target_type'] = 'phone';
+        $retry_args['target_value'] = $fallback_phone;
+        $retry_res = Zabilo_Push_FCM::send($retry_args);
+        if (is_array($retry_res)) {
+          $res = $retry_res;
+          $sent = max(0, (int) ($res['sent'] ?? 0));
+          $failed = max(0, (int) ($res['failed'] ?? 0));
+          $msg = trim((string) ($res['message'] ?? ''));
+        }
+      }
+    }
+
+    // Zabilo_Push_FCM returns "ارسال با موفقیت انجام شد." even when 0 tokens matched; make it honest.
+    if ($sent === 0 && $failed === 0) {
+      $msg = $uid > 0
+        ? 'هیچ دستگاه فعالی (توکن FCM) برای این کاربر در افزونه پوش ثبت نشده است.'
+        : 'هیچ دستگاه فعالی (توکن FCM) در افزونه پوش ثبت نشده است.';
+    }
+
     return array(
-      'success' => !empty($res['success']),
-      'sent'    => max(0, (int) ($res['sent'] ?? 0)),
-      'failed'  => max(0, (int) ($res['failed'] ?? 0)),
+      'success' => !empty($res['success']) && $sent > 0,
+      'sent'    => $sent,
+      'failed'  => $failed,
       'skipped' => '',
-      'message' => (string) ($res['message'] ?? ''),
+      'message' => $msg,
     );
   } catch (Throwable $e) {
     return array('success' => false, 'sent' => 0, 'failed' => 1, 'skipped' => '', 'message' => $e->getMessage());
@@ -216,8 +320,8 @@ function zabilo_crm_get_user_notifications($user_id, $limit = 40) {
      FROM {$tables['notifications']} n
      LEFT JOIN {$tables['notification_reads']} r ON (r.notification_id = n.id AND r.user_id = %d)
      WHERE n.status = 'published'
-       AND (n.publish_at IS NULL OR n.publish_at <= %s)
-       AND (n.expires_at IS NULL OR n.expires_at >= %s)
+       AND (n.publish_at IS NULL OR n.publish_at = '0000-00-00 00:00:00' OR n.publish_at <= %s)
+       AND (n.expires_at IS NULL OR n.expires_at = '0000-00-00 00:00:00' OR n.expires_at >= %s)
        AND (n.user_id = %d OR n.user_id IS NULL OR n.user_id = 0)
      ORDER BY n.priority DESC, n.id DESC
      LIMIT %d",
@@ -235,6 +339,7 @@ function zabilo_crm_get_user_notifications($user_id, $limit = 40) {
     if (empty($r['user_id']) && $target_seg !== '' && !in_array($target_seg, $user_segments, true)) {
       continue;
     }
+    $raw_exp = (string) ($r['expires_at'] ?? '');
     $out[] = array(
       'id'          => (int) $r['id'],
       'type'        => (string) $r['notif_type'],
@@ -245,7 +350,7 @@ function zabilo_crm_get_user_notifications($user_id, $limit = 40) {
       'priority'    => (int) ($r['priority'] ?? 5),
       'isEssential' => $is_essential,
       'isRead'      => !empty($r['is_read']),
-      'expiresAt'   => !empty($r['expires_at']) ? gmdate('c', strtotime((string) $r['expires_at'] . ' UTC')) : null,
+      'expiresAt'   => ($raw_exp !== '' && $raw_exp !== '0000-00-00 00:00:00') ? gmdate('c', strtotime($raw_exp . ' UTC')) : null,
       'createdAt'   => !empty($r['created_at']) ? gmdate('c', strtotime((string) $r['created_at'] . ' UTC')) : gmdate('c'),
     );
     if (count($out) >= $safe_limit) {
