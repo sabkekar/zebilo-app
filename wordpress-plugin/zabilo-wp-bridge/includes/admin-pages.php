@@ -905,9 +905,18 @@ function zabilo_render_admin_page() {
   }
 
   $saved_notice = '';
+  $ota_error_notice = '';
   if (isset($_POST['zabilo_clear_restock_demand']) && check_admin_referer('zabilo_clear_restock_demand')) {
     delete_option(ZABILO_RESTOCK_DEMAND_OPTION);
     $saved_notice = 'گزارش کالاهای ناموجودِ پرتقاضا با موفقیت پاک‌سازی شد.';
+  }
+  if (isset($_POST['zabilo_ota_rollback_version']) && check_admin_referer('zabilo_save_settings') && function_exists('zabilo_ota_handle_admin_post')) {
+    $ota_res = zabilo_ota_handle_admin_post();
+    if (is_wp_error($ota_res)) {
+      $ota_error_notice = $ota_res->get_error_message();
+    } elseif (is_string($ota_res) && $ota_res !== '') {
+      $saved_notice = $ota_res;
+    }
   }
   if (isset($_POST['zabilo_save_btn']) && check_admin_referer('zabilo_save_settings')) {
     $current = zabilo_get_settings();
@@ -1069,6 +1078,14 @@ function zabilo_render_admin_page() {
     );
     update_option(ZABILO_BRIDGE_OPTION, $updated);
     $saved_notice = 'تنظیمات اپلیکیشن زبیلو با موفقیت ذخیره شد و بلافاصله روی اپ موبایل اعمال می‌شود.';
+    if (function_exists('zabilo_ota_handle_admin_post')) {
+      $ota_res = zabilo_ota_handle_admin_post();
+      if (is_wp_error($ota_res)) {
+        $ota_error_notice = $ota_res->get_error_message();
+      } elseif (is_string($ota_res) && $ota_res !== '') {
+        $saved_notice = $ota_res;
+      }
+    }
   }
 
   zabilo_get_signing_secret();
@@ -1152,6 +1169,9 @@ function zabilo_render_admin_page() {
     <?php if ($saved_notice): ?>
       <div class="notice notice-success is-dismissible"><p><?php echo esc_html($saved_notice); ?></p></div>
     <?php endif; ?>
+    <?php if ($ota_error_notice): ?>
+      <div class="notice notice-error is-dismissible"><p><?php echo esc_html($ota_error_notice); ?></p></div>
+    <?php endif; ?>
 
     <style>
       .zabilo-settings-tabs {
@@ -1200,7 +1220,7 @@ function zabilo_render_admin_page() {
       }
     </style>
 
-    <form method="post">
+    <form method="post" enctype="multipart/form-data">
       <?php wp_nonce_field('zabilo_save_settings'); ?>
       <input type="hidden" id="zabilo-active-tab-input" name="zabilo_active_tab" value="<?php echo esc_attr($zabilo_active_tab); ?>" />
 
@@ -1483,6 +1503,7 @@ function zabilo_render_admin_page() {
             </td>
           </tr>
         </table>
+        <?php if (function_exists('zabilo_render_ota_admin_section')) { zabilo_render_ota_admin_section(); } ?>
       </div>
 
       <div id="zabilo-panel-aqayepardakht" class="zabilo-tab-panel" role="tabpanel" data-zabilo-panel="aqayepardakht" style="<?php echo $zabilo_active_tab === 'aqayepardakht' ? '' : 'display:none;'; ?>">

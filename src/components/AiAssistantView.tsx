@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowRight,
+  Check,
+  Copy,
   Loader2,
   Mic,
   MicOff,
@@ -74,6 +76,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [addedMessageId, setAddedMessageId] = useState<string | null>(null);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [quota, setQuota] = useState<{
     dailyLimit: number;
     usedToday: number;
@@ -359,6 +363,54 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     setAddedMessageId(msg.id);
   };
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyMessage = async (msg: AiAssistantChatMessage) => {
+    const text = String(msg.content || '').trim();
+    if (!text) return;
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedMessageId(msg.id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMessageId((prev) => (prev === msg.id ? null : prev));
+      }, 1800);
+    }
+  };
+
   return (
     <div
       data-testid="ai-assistant-view"
@@ -472,19 +524,63 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             className={`flex flex-col ${msg.role === 'user' ? 'items-start' : 'items-end'}`}
           >
             {msg.role === 'user' ? (
-              <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#0F7B33] text-white px-3.5 py-2.5 text-xs sm:text-[13px] leading-6 shadow-2xs">
-                {msg.content}
-              </div>
+              <>
+                <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#0F7B33] text-white px-3.5 py-2.5 text-xs sm:text-[13px] leading-6 shadow-2xs select-text selection:bg-white selection:text-[#0B3D1B]">
+                  {msg.content}
+                </div>
+                <button
+                  type="button"
+                  data-testid="ai-copy-message-btn"
+                  onClick={() => void handleCopyMessage(msg)}
+                  aria-label="کپی پیام"
+                  className="mt-1 px-2 py-0.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-[#0F7B33] hover:bg-[#EFF7F1] inline-flex items-center gap-1 transition"
+                >
+                  {copiedMessageId === msg.id ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#0F7B33]" />
+                      <span className="text-[#0F7B33]">کپی شد</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>کپی</span>
+                    </>
+                  )}
+                </button>
+              </>
             ) : (
               <div className="w-full max-w-full space-y-2.5">
-                <div
-                  className={`rounded-2xl rounded-tl-sm px-3.5 py-3 text-xs sm:text-[13px] leading-6 border shadow-2xs ${
-                    msg.isError
-                      ? 'bg-red-50 border-red-200 text-red-800'
-                      : 'bg-white border-slate-200/80 text-slate-800'
-                  }`}
-                >
-                  {msg.content}
+                <div>
+                  <div
+                    className={`rounded-2xl rounded-tl-sm px-3.5 py-3 text-xs sm:text-[13px] leading-6 border shadow-2xs select-text ${
+                      msg.isError
+                        ? 'bg-red-50 border-red-200 text-red-800 selection:bg-red-700 selection:text-white'
+                        : 'bg-white border-slate-200/80 text-slate-800'
+                    }`}
+                  >
+                    {msg.content}
+                  </div>
+                  <div className="mt-1 flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="ai-copy-message-btn"
+                      onClick={() => void handleCopyMessage(msg)}
+                      aria-label="کپی پیام"
+                      className="px-2 py-0.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-[#0F7B33] hover:bg-[#EFF7F1] inline-flex items-center gap-1 transition"
+                    >
+                      {copiedMessageId === msg.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#0F7B33]" />
+                          <span className="text-[#0F7B33]">کپی شد</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>کپی</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {msg.items && msg.items.length > 0 && (

@@ -394,9 +394,21 @@ import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.auth.api.phone.SmsRetriever;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Status;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -406,10 +418,18 @@ public class MainActivity extends BridgeActivity {
     private static final String PUSH_CHANNEL_ID = "zabilo_general_notifications";
     private static final String AUTH_PREFS_NAME = "zabilo_secure_auth";
     private static final String AUTH_SESSION_KEY = "session_v1";
+    private static final String OTA_PREFS_NAME = "zabilo_ota_v1";
+    private static final long OTA_MAX_ZIP_BYTES = 30L * 1024L * 1024L;
+    private static final long OTA_MAX_UNCOMPRESSED_BYTES = 80L * 1024L * 1024L;
+    private static final int OTA_MAX_ZIP_ENTRIES = 2500;
+    private static final int OTA_MAX_BOOT_ATTEMPTS = 2;
     private static final String MYKET_PACKAGE_NAME = "ir.mservices.market";
     private static final String DEFAULT_APP_PACKAGE = "ir.zabilo.shop";
     private static final Pattern SAFE_PACKAGE_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]+$");
+    private static final Pattern SAFE_SEMVER_PATTERN = Pattern.compile("^\\\\d{1,4}\\\\.\\\\d{1,4}\\\\.\\\\d{1,4}$");
+    private static final Pattern SAFE_SHA256_PATTERN = Pattern.compile("^[a-f0-9]{64}$");
     private static final Pattern OTP_PATTERN = Pattern.compile("(?<!\\\\d)(\\\\d{6})(?!\\\\d)");
+    private final AtomicBoolean otaDownloadInProgress = new AtomicBoolean(false);
 
     private BroadcastReceiver directSmsReceiver;
     private BroadcastReceiver consentSmsReceiver;
@@ -473,7 +493,9 @@ public class MainActivity extends BridgeActivity {
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeStorageBridge(), "ZabiloNativeStorage");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativePushBridge(), "ZabiloNativePush");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeUpdateBridge(), "ZabiloNativeUpdate");
+            this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeOtaBridge(), "ZabiloNativeOta");
             this.bridge.getWebView().addJavascriptInterface(new ZabiloNativeUiBridge(), "ZabiloNativeUi");
+            applyActiveOtaBundleIfSafe();
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -1100,6 +1122,410 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private long getInstalledNativeVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+        } catch (Exception ignored) {
+            return ${computedVersionCode}L;
+        }
+    }
+
+    private String getInstalledNativeVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName != null ? info.versionName : "${pkgVersion}";
+        } catch (Exception ignored) {
+            return "${pkgVersion}";
+        }
+    }
+
+    private void deleteRecursively(File target) {
+        if (target == null || !target.exists()) return;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+        } catch (Exception ignored) {
+            // Ignore cleanup failure
+        }
+    }
+
+    private File getOtaRootDir() {
+        return new File(getFilesDir(), "zabilo_ota");
+    }
+
+    private void clearAllOtaBundles(SharedPreferences prefs, String rolledBackVersion) {
+        try {
+            deleteRecursively(getOtaRootDir());
+        } catch (Exception ignored) {
+            // Non-fatal
+        }
+        SharedPreferences.Editor editor = prefs.edit()
+            .remove("active_version")
+            .remove("active_path")
+            .remove("pending_version")
+            .remove("pending_path")
+            .putBoolean("pending_verify", false)
+            .putInt("boot_attempts", 0)
+            .putLong("native_version_code", getInstalledNativeVersionCode());
+        if (rolledBackVersion != null && !rolledBackVersion.isEmpty()) {
+            editor.putString("rolled_back_version", rolledBackVersion);
+        }
+        editor.commit();
+    }
+
+    private void applyActiveOtaBundleIfSafe() {
+        if (this.bridge == null) return;
+        try {
+            SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE);
+            long installedCode = getInstalledNativeVersionCode();
+            long storedNativeCode = prefs.getLong("native_version_code", -1L);
+            if (storedNativeCode != -1L && storedNativeCode != installedCode) {
+                // Myket APK was upgraded; discard stale OTA bundle so built-in assets take over
+                clearAllOtaBundles(prefs, "");
+                return;
+            }
+            if (storedNativeCode == -1L) {
+                prefs.edit().putLong("native_version_code", installedCode).commit();
+            }
+
+            String pendingPath = prefs.getString("pending_path", "");
+            String pendingVer = prefs.getString("pending_version", "");
+            if (pendingPath != null && !pendingPath.isEmpty() && pendingVer != null && !pendingVer.isEmpty()) {
+                File pendingIndex = new File(pendingPath, "index.html");
+                if (pendingIndex.exists() && pendingIndex.isFile()) {
+                    String oldActivePath = prefs.getString("active_path", "");
+                    prefs.edit()
+                        .putString("active_version", pendingVer)
+                        .putString("active_path", pendingPath)
+                        .remove("pending_version")
+                        .remove("pending_path")
+                        .putBoolean("pending_verify", true)
+                        .putInt("boot_attempts", 0)
+                        .commit();
+                    if (oldActivePath != null && !oldActivePath.isEmpty() && !oldActivePath.equals(pendingPath)) {
+                        deleteRecursively(new File(oldActivePath));
+                    }
+                } else {
+                    prefs.edit().remove("pending_version").remove("pending_path").commit();
+                }
+            }
+
+            String activePath = prefs.getString("active_path", "");
+            String activeVer = prefs.getString("active_version", "");
+            if (activePath == null || activePath.isEmpty() || activeVer == null || activeVer.isEmpty()) {
+                return;
+            }
+
+            File activeDir = new File(activePath);
+            File activeIndex = new File(activeDir, "index.html");
+            String otaRootCanonical = getOtaRootDir().getCanonicalPath() + File.separator;
+            if (!activeDir.getCanonicalPath().startsWith(otaRootCanonical) || !activeIndex.exists()) {
+                clearAllOtaBundles(prefs, activeVer);
+                return;
+            }
+
+            boolean pendingVerify = prefs.getBoolean("pending_verify", false);
+            if (pendingVerify) {
+                int attempts = prefs.getInt("boot_attempts", 0) + 1;
+                if (attempts > OTA_MAX_BOOT_ATTEMPTS) {
+                    clearAllOtaBundles(prefs, activeVer);
+                    return;
+                }
+                prefs.edit().putInt("boot_attempts", attempts).commit();
+            }
+
+            this.bridge.setServerBasePath(activeDir.getAbsolutePath());
+        } catch (Exception ignored) {
+            // Fall back silently to built-in APK bundle
+        }
+    }
+
+    private void emitOtaStatus(String status, String version, int progress, String message) {
+        if (this.bridge == null || this.bridge.getWebView() == null) return;
+        try {
+            JSONObject detail = new JSONObject();
+            detail.put("status", status != null ? status : "idle");
+            detail.put("version", version != null ? version : "");
+            detail.put("progress", progress);
+            detail.put("message", message != null ? message : "");
+            final String js = "window.dispatchEvent(new CustomEvent('zabilo-ota-status',{detail:" + detail.toString() + "}));";
+            WebView webView = this.bridge.getWebView();
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        } catch (Exception ignored) {
+            // Non-fatal
+        }
+    }
+
+    private boolean isSafeOtaHttpsUrl(String rawUrl) {
+        try {
+            URL url = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
+            String host = url.getHost();
+            if (host == null || host.trim().isEmpty()) return false;
+            String lower = host.trim().toLowerCase();
+            if ("localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower) || "169.254.169.254".equals(lower)) {
+                return false;
+            }
+            InetAddress addr = InetAddress.getByName(lower);
+            if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress() || addr.isAnyLocalAddress()) {
+                return false;
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private File extractOtaZipSafely(File zipFile, File extractDir) throws Exception {
+        if (extractDir.exists()) {
+            deleteRecursively(extractDir);
+        }
+        if (!extractDir.mkdirs()) {
+            throw new Exception("Cannot create staging directory");
+        }
+        String canonicalRoot = extractDir.getCanonicalPath() + File.separator;
+        long totalBytes = 0L;
+        int entryCount = 0;
+        byte[] buffer = new byte[16384];
+
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                entryCount++;
+                if (entryCount > OTA_MAX_ZIP_ENTRIES) {
+                    throw new Exception("Too many entries in OTA zip");
+                }
+                String rawName = entry.getName();
+                if (rawName == null || rawName.isEmpty() || rawName.indexOf('\\0') >= 0) {
+                    throw new Exception("Invalid zip entry name");
+                }
+                String norm = rawName.replace('\\\\', '/');
+                if (norm.startsWith("/") || norm.contains("..") || Pattern.matches("^[a-zA-Z]:.*", norm)) {
+                    throw new Exception("Unsafe zip entry path");
+                }
+                File outFile = new File(extractDir, norm);
+                String canonicalOut = outFile.getCanonicalPath();
+                if (!canonicalOut.startsWith(canonicalRoot) && !canonicalOut.equals(extractDir.getCanonicalPath())) {
+                    throw new Exception("Zip-slip blocked");
+                }
+                if (entry.isDirectory()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.mkdirs();
+                } else {
+                    String lower = norm.toLowerCase();
+                    if (lower.endsWith(".php") || lower.endsWith(".phtml") || lower.endsWith(".phar")
+                        || lower.endsWith(".sh") || lower.endsWith(".exe") || lower.endsWith(".dex")
+                        || lower.endsWith(".so") || lower.endsWith(".apk")) {
+                        throw new Exception("Forbidden file type in OTA zip");
+                    }
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        parent.mkdirs();
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        int read;
+                        while ((read = zis.read(buffer)) != -1) {
+                            totalBytes += read;
+                            if (totalBytes > OTA_MAX_UNCOMPRESSED_BYTES) {
+                                throw new Exception("OTA zip uncompressed size limit exceeded");
+                            }
+                            fos.write(buffer, 0, read);
+                        }
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
+
+        if (new File(extractDir, "index.html").isFile()) {
+            return extractDir;
+        }
+        File[] children = extractDir.listFiles();
+        if (children != null && children.length == 1 && children[0].isDirectory() && new File(children[0], "index.html").isFile()) {
+            return children[0];
+        }
+        throw new Exception("index.html missing from OTA bundle");
+    }
+
+    private final class ZabiloNativeOtaBridge {
+        @JavascriptInterface
+        public String getOtaState() {
+            try {
+                SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE);
+                JSONObject obj = new JSONObject();
+                String activeVer = prefs.getString("active_version", "");
+                String pendingVer = prefs.getString("pending_version", "");
+                String rolledBackVer = prefs.getString("rolled_back_version", "");
+                obj.put("activeVersion", activeVer != null ? activeVer : "");
+                obj.put("nativeVersion", getInstalledNativeVersionName());
+                obj.put("nativeVersionCode", getInstalledNativeVersionCode());
+                obj.put("pendingVersion", pendingVer != null ? pendingVer : "");
+                obj.put("rolledBackVersion", rolledBackVer != null ? rolledBackVer : "");
+                obj.put("isOtaActive", activeVer != null && !activeVer.isEmpty());
+                return obj.toString();
+            } catch (Exception ignored) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean confirmBundleReady() {
+            try {
+                SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE);
+                if (prefs.getBoolean("pending_verify", false)) {
+                    prefs.edit().putBoolean("pending_verify", false).putInt("boot_attempts", 0).commit();
+                }
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean downloadAndStageBundle(String rawUrl, String rawVersion, String rawSha256) {
+            if (rawUrl == null || rawVersion == null || rawSha256 == null) return false;
+            final String url = rawUrl.trim();
+            final String version = rawVersion.trim().replaceFirst("^v", "");
+            final String expectedSha = rawSha256.trim().toLowerCase();
+            if (!SAFE_SEMVER_PATTERN.matcher(version).matches()) return false;
+            if (!SAFE_SHA256_PATTERN.matcher(expectedSha).matches()) return false;
+            if (!otaDownloadInProgress.compareAndSet(false, true)) return false;
+
+            new Thread(() -> {
+                File tmpZip = new File(getCacheDir(), "zabilo_ota_tmp_" + version.replace('.', '_') + ".zip");
+                File targetDir = new File(getOtaRootDir(), "bundle_" + version.replace('.', '_'));
+                HttpURLConnection conn = null;
+                try {
+                    if (!isSafeOtaHttpsUrl(url)) {
+                        emitOtaStatus("error", version, 0, "Invalid OTA URL");
+                        return;
+                    }
+                    emitOtaStatus("downloading", version, 10, "");
+                    String currentUrl = url;
+                    int code = 0;
+                    for (int redirects = 0; redirects < 4; redirects++) {
+                        if (!isSafeOtaHttpsUrl(currentUrl)) {
+                            emitOtaStatus("error", version, 0, "Invalid OTA redirect URL");
+                            return;
+                        }
+                        if (conn != null) conn.disconnect();
+                        conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setRequestProperty("Accept", "application/zip");
+                        code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String location = conn.getHeaderField("Location");
+                            if (location == null || location.trim().isEmpty()) {
+                                emitOtaStatus("error", version, 0, "Empty redirect");
+                                return;
+                            }
+                            currentUrl = new URL(new URL(currentUrl), location.trim()).toString();
+                            continue;
+                        }
+                        break;
+                    }
+                    if (code < 200 || code >= 300) {
+                        emitOtaStatus("error", version, 0, "HTTP " + code);
+                        return;
+                    }
+                    long declaredLen = conn.getContentLengthLong();
+                    if (declaredLen > OTA_MAX_ZIP_BYTES) {
+                        emitOtaStatus("error", version, 0, "Bundle too large");
+                        return;
+                    }
+
+                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                    long downloaded = 0L;
+                    byte[] buf = new byte[16384];
+                    try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                         FileOutputStream fos = new FileOutputStream(tmpZip)) {
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            downloaded += n;
+                            if (downloaded > OTA_MAX_ZIP_BYTES) {
+                                throw new Exception("Bundle exceeded max size");
+                            }
+                            digest.update(buf, 0, n);
+                            fos.write(buf, 0, n);
+                        }
+                    }
+
+                    emitOtaStatus("verifying", version, 70, "");
+                    byte[] hashBytes = digest.digest();
+                    StringBuilder hex = new StringBuilder(64);
+                    for (byte b : hashBytes) {
+                        hex.append(String.format("%02x", b));
+                    }
+                    if (!expectedSha.equals(hex.toString())) {
+                        emitOtaStatus("error", version, 0, "SHA-256 mismatch");
+                        return;
+                    }
+
+                    emitOtaStatus("extracting", version, 85, "");
+                    File resolvedRoot = extractOtaZipSafely(tmpZip, targetDir);
+
+                    SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE);
+                    prefs.edit()
+                        .putString("pending_version", version)
+                        .putString("pending_path", resolvedRoot.getAbsolutePath())
+                        .putLong("native_version_code", getInstalledNativeVersionCode())
+                        .commit();
+
+                    emitOtaStatus("ready", version, 100, "");
+                } catch (Exception e) {
+                    deleteRecursively(targetDir);
+                    emitOtaStatus("error", version, 0, e.getMessage() != null ? e.getMessage() : "OTA failed");
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    if (tmpZip.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpZip.delete();
+                    }
+                    otaDownloadInProgress.set(false);
+                }
+            }, "zabilo-ota-worker").start();
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean applyPendingUpdateNow() {
+            runOnUiThread(() -> {
+                try {
+                    applyActiveOtaBundleIfSafe();
+                    if (bridge != null && bridge.getWebView() != null) {
+                        bridge.getWebView().clearCache(false);
+                    }
+                } catch (Exception ignored) {
+                    // Fallback recreate
+                    recreate();
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean resetToBuiltinBundle() {
+            runOnUiThread(() -> {
+                SharedPreferences prefs = getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE);
+                clearAllOtaBundles(prefs, "");
+                recreate();
+            });
+            return true;
+        }
+    }
+
     private final class ZabiloNativeUiBridge {
         @JavascriptInterface
         public void setSystemChrome(String bgHex, boolean lightBars) {
@@ -1134,4 +1560,4 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf-8');
-console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, Myket store update intent (no REQUEST_INSTALL_PACKAGES), and status bar contrast.');
+console.log('Configured MainActivity.java with persistent SharedPreferences auth, native share, voice search, SMS OTP autofill, push notifications, Myket store update intent (no REQUEST_INSTALL_PACKAGES), Local-first OTA engine, and status bar contrast.');

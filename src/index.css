@@ -20,6 +20,117 @@
     font-family: 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     direction: rtl;
   }
+
+  /* High-contrast text selection app-wide (fixes unreadable green-on-green selection in Android WebView) */
+  ::selection {
+    background-color: #0F7B33;
+    color: #ffffff;
+  }
+
+  ::-moz-selection {
+    background-color: #0F7B33;
+    color: #ffffff;
+  }
+
+  /* On solid green / dark surfaces, invert selection to opaque white with deep dark-green text */
+  [class~="bg-[#0F7B33]"]::selection,
+  [class~="bg-[#0F7B33]"] *::selection,
+  [class~="bg-[#0A5F26]"]::selection,
+  [class~="bg-[#0A5F26]"] *::selection,
+  [class~="bg-[#189708]"]::selection,
+  [class~="bg-[#189708]"] *::selection,
+  [class~="bg-[#05B20B]"]::selection,
+  [class~="bg-[#05B20B]"] *::selection,
+  [class~="bg-emerald-600"]::selection,
+  [class~="bg-emerald-600"] *::selection,
+  [class~="bg-emerald-700"]::selection,
+  [class~="bg-emerald-700"] *::selection,
+  [class~="bg-emerald-800"]::selection,
+  [class~="bg-emerald-800"] *::selection,
+  [class~="bg-emerald-900"]::selection,
+  [class~="bg-emerald-900"] *::selection,
+  [class~="bg-green-600"]::selection,
+  [class~="bg-green-600"] *::selection,
+  [class~="bg-green-700"]::selection,
+  [class~="bg-green-700"] *::selection,
+  [class~="bg-green-800"]::selection,
+  [class~="bg-green-800"] *::selection,
+  [class~="bg-teal-600"]::selection,
+  [class~="bg-teal-600"] *::selection,
+  [class~="bg-teal-700"]::selection,
+  [class~="bg-teal-700"] *::selection,
+  [class~="bg-slate-800"]::selection,
+  [class~="bg-slate-800"] *::selection,
+  [class~="bg-slate-900"]::selection,
+  [class~="bg-slate-900"] *::selection,
+  [class~="bg-slate-950"]::selection,
+  [class~="bg-slate-950"] *::selection,
+  [class~="text-white"]::selection,
+  [class~="text-white"] *::selection,
+  .zabilo-select-on-dark::selection,
+  .zabilo-select-on-dark *::selection {
+    background-color: #ffffff;
+    color: #0b3d1b;
+  }
+
+  [class~="bg-[#0F7B33]"]::-moz-selection,
+  [class~="bg-[#0F7B33]"] *::-moz-selection,
+  [class~="bg-[#0A5F26]"]::-moz-selection,
+  [class~="bg-[#0A5F26]"] *::-moz-selection,
+  [class~="bg-[#189708]"]::-moz-selection,
+  [class~="bg-[#189708]"] *::-moz-selection,
+  [class~="bg-[#05B20B]"]::-moz-selection,
+  [class~="bg-[#05B20B]"] *::-moz-selection,
+  [class~="bg-emerald-600"]::-moz-selection,
+  [class~="bg-emerald-600"] *::-moz-selection,
+  [class~="bg-emerald-700"]::-moz-selection,
+  [class~="bg-emerald-700"] *::-moz-selection,
+  [class~="bg-emerald-800"]::-moz-selection,
+  [class~="bg-emerald-800"] *::-moz-selection,
+  [class~="bg-emerald-900"]::-moz-selection,
+  [class~="bg-emerald-900"] *::-moz-selection,
+  [class~="bg-green-600"]::-moz-selection,
+  [class~="bg-green-600"] *::-moz-selection,
+  [class~="bg-green-700"]::-moz-selection,
+  [class~="bg-green-700"] *::-moz-selection,
+  [class~="bg-green-800"]::-moz-selection,
+  [class~="bg-green-800"] *::-moz-selection,
+  [class~="bg-teal-600"]::-moz-selection,
+  [class~="bg-teal-600"] *::-moz-selection,
+  [class~="bg-teal-700"]::-moz-selection,
+  [class~="bg-teal-700"] *::-moz-selection,
+  [class~="bg-slate-800"]::-moz-selection,
+  [class~="bg-slate-800"] *::-moz-selection,
+  [class~="bg-slate-900"]::-moz-selection,
+  [class~="bg-slate-900"] *::-moz-selection,
+  [class~="bg-slate-950"]::-moz-selection,
+  [class~="bg-slate-950"] *::-moz-selection,
+  [class~="text-white"]::-moz-selection,
+  [class~="text-white"] *::-moz-selection,
+  .zabilo-select-on-dark::-moz-selection,
+  .zabilo-select-on-dark *::-moz-selection {
+    background-color: #ffffff;
+    color: #0b3d1b;
+  }
+
+  /* Restore dark-green selection on direct light surfaces or dark-text elements nested inside dark containers */
+  [class~="bg-white"]::selection,
+  [class~="bg-slate-50"]::selection,
+  [class~="text-slate-900"]::selection,
+  [class~="text-slate-800"]::selection,
+  [class~="text-slate-700"]::selection {
+    background-color: #0F7B33;
+    color: #ffffff;
+  }
+
+  [class~="bg-white"]::-moz-selection,
+  [class~="bg-slate-50"]::-moz-selection,
+  [class~="text-slate-900"]::-moz-selection,
+  [class~="text-slate-800"]::-moz-selection,
+  [class~="text-slate-700"]::-moz-selection {
+    background-color: #0F7B33;
+    color: #ffffff;
+  }
 }
 
 .tabular-nums {
