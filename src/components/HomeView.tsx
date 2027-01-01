@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Bell,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Heart,
   Mic,
@@ -145,6 +147,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const dragOffsetXRef = useRef(0);
   const isHorizontalDragRef = useRef<boolean | null>(null);
   const didSwipeRef = useRef(false);
+  const shelfRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const scrollShelf = (key: string, direction: 'prev' | 'next') => {
+    const el = shelfRefs.current[key];
+    if (!el) return;
+    // In RTL containers, positive scrollLeft moves toward start (right) and negative toward end (left)
+    const step = Math.max(260, Math.round(el.clientWidth * 0.72));
+    el.scrollBy({
+      left: direction === 'next' ? -step : step,
+      behavior: 'smooth',
+    });
+  };
 
   const { isListening, voiceError, startListening, stopListening, clearVoiceError } =
     useVoiceSearch((spokenText) => {
@@ -391,20 +405,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="space-y-5 pb-6">
-      {/* Sticky Top Bar + Search Box with Status Bar Safe Area */}
-      <div className="sticky top-0 md:top-16 z-30 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-[calc(var(--zabilo-safe-top)+8px)] pb-2.5 bg-[#F6FAF7]/95 backdrop-blur-md border-b border-[#E3EDE6]/80 space-y-2.5">
-        <header className="flex items-center justify-between gap-3">
+      {/* Sticky Top Bar + Search Box (single-row non-sticky toolbar on desktop) */}
+      <div className="sticky top-0 md:static z-30 -mx-4 sm:-mx-6 md:mx-0 px-4 sm:px-6 md:px-0 pt-[calc(var(--zabilo-safe-top)+8px)] md:pt-0 pb-2.5 md:pb-0 bg-[#F6FAF7]/95 md:bg-transparent backdrop-blur-md md:backdrop-blur-none border-b border-[#E3EDE6]/80 md:border-b-0 space-y-2.5">
+        <div className="space-y-2.5 md:space-y-0 md:flex md:items-center md:justify-between md:gap-6">
+        <header className="flex items-center justify-between gap-3 md:shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <UserAvatarGraphic size="sm" avatar={userAvatar} />
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 truncate whitespace-nowrap">
                 سلام {firstName}
               </h1>
-              <p className="text-xs text-slate-500">امروز چی لازم داری؟</p>
+              <p className="text-xs text-slate-500 whitespace-nowrap">امروز چی لازم داری؟</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 md:hidden">
             <button
               type="button"
               onClick={onSyncCatalog}
@@ -429,7 +444,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               )}
             </button>
 
-            <div className="md:hidden">
+            <div>
               <ZabiloBasketBadgeIcon
                 count={totalCartUnits}
                 onClick={onOpenCart}
@@ -440,7 +455,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </header>
 
         {/* Search Bar + Instant Live Dropdown */}
-        <form ref={searchContainerRef} onSubmit={handleSearchSubmit} className="relative">
+        <form ref={searchContainerRef} onSubmit={handleSearchSubmit} className="relative md:flex-1 md:max-w-2xl">
           <label htmlFor="home-search-input" className="sr-only">
             جستجوی محصول
           </label>
@@ -687,6 +702,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
           )}
         </form>
 
+        <div className="hidden md:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onSyncCatalog}
+            aria-label="بروزرسانی محصولات فروشگاه"
+            title="بروزرسانی محصولات"
+            className="min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-600 hover:text-[#0F7B33] hover:border-[#0F7B33]/40 transition"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin text-[#0F7B33]' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            aria-label="اعلان‌ها"
+            className="relative min-w-[44px] min-h-[44px] rounded-2xl bg-white border border-slate-200/80 flex items-center justify-center text-slate-700 hover:text-[#0F7B33] transition"
+          >
+            <Bell className="w-5 h-5" />
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0F7B33] text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                {toPersianDigits(unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount)}
+              </span>
+            )}
+          </button>
+        </div>
+        </div>
+
         {isListening && (
           <div
             role="status"
@@ -724,11 +766,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </div>
 
-      {/* 2-Row Top-Level Category Grid */}
+      {/* 2-Row Top-Level Category Grid (full balanced grid on desktop) */}
       <section aria-label="دسته‌بندی‌های سریع">
         <div
           data-testid="home-categories-grid"
-          className="grid grid-rows-2 grid-flow-col auto-cols-[70px] sm:auto-cols-[76px] gap-x-1 gap-y-2.5 overflow-x-auto no-scrollbar pb-1"
+          className="grid grid-rows-2 grid-flow-col auto-cols-[70px] sm:auto-cols-[76px] lg:grid-rows-none lg:grid-flow-row lg:grid-cols-8 xl:grid-cols-10 gap-x-1 gap-y-2.5 lg:gap-3 overflow-x-auto lg:overflow-visible no-scrollbar pb-1"
         >
           <button
             type="button"
@@ -770,7 +812,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* Full-Bleed Promotional Hero Banner Carousel (Touch-Swipeable) */}
+      {/* Promotional Hero Section (2-column split on desktop) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
       {activeBanners.length > 0 && currentSlide && (
       <section
         aria-label={currentSlide.title}
@@ -779,10 +822,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onTouchMove={handleBannerTouchMove}
         onTouchEnd={handleBannerTouchEnd}
         onTouchCancel={handleBannerTouchEnd}
-        className="relative rounded-2xl overflow-hidden min-h-[108px] sm:min-h-[126px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none"
+        className="lg:col-span-8 relative rounded-2xl lg:rounded-3xl overflow-hidden min-h-[108px] sm:min-h-[126px] lg:min-h-[268px] xl:min-h-[296px] border border-[#D9EDE0] shadow-xs touch-pan-y select-none group"
       >
         <div
-          className={`flex w-full ${
+          className={`flex w-full h-full ${
             isDraggingBanner ? '' : 'transition-transform duration-300 ease-out'
           }`}
           style={{
@@ -799,7 +842,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             return (
               <div
                 key={slideKey}
-                className="relative w-full shrink-0 min-h-[108px] sm:min-h-[126px]"
+                className="relative w-full shrink-0 min-h-[108px] sm:min-h-[126px] lg:min-h-[268px] xl:min-h-[296px]"
               >
                 <img
                   src={imgSrc}
@@ -811,24 +854,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   }
                   className="absolute inset-0 w-full h-full object-cover"
                 />
-                <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/90 via-[#0C351A]/70 to-[#0C351A]/25" />
+                <div className="absolute inset-0 bg-gradient-to-l from-[#092914]/92 via-[#0C351A]/72 to-[#0C351A]/20" />
 
-                <div className="relative z-10 px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col justify-between min-h-[108px] sm:min-h-[126px] gap-2">
-                  <div className="max-w-md space-y-0.5">
-                    <h2 className="text-sm sm:text-lg font-extrabold text-white leading-snug line-clamp-1">
+                <div className="relative z-10 px-4 py-2.5 sm:px-5 sm:py-3 lg:px-8 lg:py-8 flex flex-col justify-between lg:justify-center min-h-[108px] sm:min-h-[126px] lg:min-h-[268px] xl:min-h-[296px] h-full gap-2 lg:gap-4">
+                  <div className="max-w-md lg:max-w-lg space-y-0.5 lg:space-y-2">
+                    <h2 className="text-sm sm:text-lg lg:text-2xl xl:text-3xl font-extrabold text-white leading-snug line-clamp-1 lg:line-clamp-2">
                       {slide.title}
                     </h2>
-                    <p className="text-xs sm:text-base font-black text-[#86EFAC] leading-snug line-clamp-1">
+                    <p className="text-xs sm:text-base lg:text-xl font-black text-[#86EFAC] leading-snug line-clamp-1">
                       {slide.highlight}
                     </p>
                     {slide.subtitle && (
-                      <p className="text-[11px] sm:text-xs text-white/90 leading-4 line-clamp-1">
+                      <p className="text-[11px] sm:text-xs lg:text-sm text-white/90 leading-4 lg:leading-6 line-clamp-1 lg:line-clamp-2">
                         {slide.subtitle}
                       </p>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3 pt-0 lg:pt-1">
                     {action.kind === 'url' ? (
                       <a
                         href={action.url}
@@ -837,10 +880,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         onClick={(e) => {
                           if (didSwipeRef.current) e.preventDefault();
                         }}
-                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 lg:px-5 py-1.5 lg:py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs lg:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <ArrowLeft className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
                       </a>
                     ) : (
                       <button
@@ -855,10 +898,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             onOpenSearch('');
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-white text-[#0F7B33] text-xs font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
+                        className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 lg:px-5 py-1.5 lg:py-2.5 rounded-xl bg-white text-[#0F7B33] text-xs lg:text-sm font-extrabold shadow-sm hover:bg-[#ECFDF5] transition"
                       >
                         <span>{slide.ctaText || 'مشاهده'}</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <ArrowLeft className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
                       </button>
                     )}
                   </div>
@@ -869,29 +912,141 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
 
         {activeBanners.length > 1 && (
-          <div className="absolute bottom-3 left-4 sm:left-5 z-20 flex items-center gap-1.5">
-            {activeBanners.map((s, idx) => (
-              <button
-                key={s.id || idx}
-                type="button"
-                aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
-                onClick={() => setSlideIdx(idx)}
-                className={`h-2 rounded-full transition-all ${
-                  idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
-                }`}
-              />
-            ))}
-          </div>
+          <>
+            <button
+              type="button"
+              aria-label="اسلاید قبلی"
+              onClick={() => setSlideIdx((prev) => (prev - 1 + activeBanners.length) % activeBanners.length)}
+              className="hidden lg:flex absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-[#0F7B33] shadow-sm items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="اسلاید بعدی"
+              onClick={() => setSlideIdx((prev) => (prev + 1) % activeBanners.length)}
+              className="hidden lg:flex absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 hover:bg-white text-[#0F7B33] shadow-sm items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <div className="absolute bottom-3 left-4 sm:left-5 lg:bottom-4 lg:left-6 z-20 flex items-center gap-1.5">
+              {activeBanners.map((s, idx) => (
+                <button
+                  key={s.id || idx}
+                  type="button"
+                  aria-label={`اسلاید ${toPersianDigits(idx + 1)}`}
+                  onClick={() => setSlideIdx(idx)}
+                  className={`h-2 rounded-full transition-all ${
+                    idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/45'
+                  }`}
+                />
+              ))}
+            </div>
+          </>
         )}
       </section>
       )}
 
-      {/* Zebilo AI Shopping Assistant Entry Card */}
+      {/* Desktop Companion Quick-Action Panel */}
+      <aside
+        className={`hidden lg:flex flex-col justify-between gap-3 ${
+          activeBanners.length > 0 && currentSlide ? 'lg:col-span-4' : 'lg:col-span-12'
+        }`}
+      >
+        {aiAssistantAvailable && onOpenAiAssistant ? (
+          <div className="flex-1 rounded-3xl bg-white border border-[#CFE6D5] p-5 flex flex-col justify-between gap-3 shadow-2xs">
+            <div className="space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                دستیار خرید هوشمند زبیلو
+              </h3>
+              <p className="text-xs text-slate-600 leading-6">
+                بودجه و نیازت رو بگو تا سبد خریدت رو خودکار از کالاهای موجود بچینیم.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAiAssistant}
+              className="w-full h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] transition"
+            >
+              <span>شروع خرید هوشمند</span>
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex-1 rounded-3xl bg-white border border-[#D9EDE0] p-5 flex flex-col justify-between gap-3 shadow-2xs">
+            <div className="space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-[#EFF7F1] text-[#0F7B33] flex items-center justify-center">
+                <ShoppingBasket className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                خرید سریع و آسان
+              </h3>
+              <p className="text-xs text-slate-600 leading-6">
+                همه اقلام روزمره منزل را با تحویل منظم درب منزل سفارش دهید.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => (onOpenQuickBuy ? onOpenQuickBuy() : onOpenSearch(''))}
+              className="w-full h-10 px-4 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#0A5F26] transition"
+            >
+              <span>ورود به خرید سریع</span>
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder ? (
+          <div className="rounded-3xl bg-[#EFF7F1] border border-[#CBE5D2] p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#114222] truncate">
+                تکرار سفارش #{toPersianDigits(lastOrder.orderNumber)}
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums truncate">
+                {toPersianDigits(lastOrderPlan.addedUnits)} قلم آماده افزودن به سبد
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onReorderOrder(lastOrder)}
+              className="h-9 px-3.5 rounded-xl bg-[#0F7B33] text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[#0A5F26] shrink-0 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>خرید مجدد</span>
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-3xl bg-[#EFF7F1] border border-[#CBE5D2] p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#114222] truncate">
+                تخفیف‌های ویژه امروز
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                مشاهده کالاهای پرتخفیف و پیشنهادی
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
+              className="h-9 px-3.5 rounded-xl bg-white border border-[#CBE5D2] text-[#0F7B33] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#E1F1E5] shrink-0 transition"
+            >
+              <span>مشاهده</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </aside>
+      </div>
+
+      {/* Zebilo AI Shopping Assistant Entry Card (mobile/tablet; shown inside desktop hero panel) */}
       {aiAssistantAvailable && onOpenAiAssistant && (
         <section
           aria-label="دستیار خرید هوشمند"
           data-testid="home-ai-assistant-card"
-          className="rounded-3xl bg-gradient-to-l from-[#EFF7F1] via-white to-[#F4FAF5] border border-[#CFE6D5] p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-2xs"
+          className="lg:hidden rounded-3xl bg-gradient-to-l from-[#EFF7F1] via-white to-[#F4FAF5] border border-[#CFE6D5] p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-2xs"
         >
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-[#0F7B33] text-white flex items-center justify-center shrink-0 shadow-xs">
@@ -918,11 +1073,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </section>
       )}
 
-      {/* One-Tap Repeat Last Order Shortcut */}
+      {/* One-Tap Repeat Last Order Shortcut (mobile/tablet; shown inside desktop hero panel) */}
       {canRepeatLastOrder && lastOrder && lastOrderPlan && onReorderOrder && (
         <section
           aria-label="تکرار سریع آخرین سفارش"
-          className="rounded-3xl bg-white border border-[#D4EAD9] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+          className="lg:hidden rounded-3xl bg-white border border-[#D4EAD9] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
         >
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex items-center -space-x-2 space-x-reverse shrink-0">
@@ -1024,11 +1179,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex items-stretch gap-3 overflow-x-auto lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:gap-4 lg:overflow-visible no-scrollbar pb-1">
             {resolvedBundles.map((resolved) => (
               <article
                 key={resolved.bundle.id}
-                className="w-[272px] sm:w-[292px] shrink-0 rounded-3xl bg-white border border-[#D4EAD9] p-4 flex flex-col justify-between gap-3 shadow-2xs"
+                className="w-[272px] sm:w-[292px] lg:w-auto shrink-0 rounded-3xl bg-white border border-[#D4EAD9] p-4 flex flex-col justify-between gap-3 shadow-2xs hover:border-[#0F7B33]/40 transition"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
@@ -1121,11 +1276,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </h2>
           </div>
 
-          <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex items-stretch gap-2.5 overflow-x-auto lg:grid lg:grid-cols-4 lg:gap-3.5 lg:overflow-visible no-scrollbar pb-1">
             {consumptionReminders.map((reminder) => (
               <div
                 key={reminder.product.id}
-                className="w-[186px] shrink-0 rounded-2xl bg-white border border-slate-200/80 p-3 flex flex-col justify-between gap-2.5 shadow-2xs"
+                className="w-[186px] lg:w-auto shrink-0 rounded-2xl bg-white border border-slate-200/80 p-3 flex flex-col justify-between gap-2.5 shadow-2xs"
               >
                 <button
                   type="button"
@@ -1174,7 +1329,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <article
               key={product.id}
               className={`bg-white rounded-2xl border border-slate-200/80 p-3 flex flex-col justify-between shadow-2xs hover:shadow-md transition-shadow ${
-                isHorizontalCard ? 'w-[164px] sm:w-[184px] shrink-0 snap-start' : ''
+                isHorizontalCard ? 'w-[164px] sm:w-[184px] lg:w-[214px] shrink-0 snap-start' : ''
               }`}
             >
               <div>
@@ -1380,23 +1535,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {toPersianDigits(discountedProducts.length)} کالا
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
-                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
-                    >
-                      <span>مشاهده همه</span>
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="hidden lg:flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="محصولات قبلی"
+                          onClick={() => scrollShelf('discounted', 'prev')}
+                          className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-[#0F7B33] hover:text-[#0F7B33] flex items-center justify-center transition"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="محصولات بعدی"
+                          onClick={() => scrollShelf('discounted', 'next')}
+                          className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-[#0F7B33] hover:text-[#0F7B33] flex items-center justify-center transition"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
+                        className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
+                      >
+                        <span>مشاهده همه</span>
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory">
+                  <div
+                    ref={(el) => {
+                      shelfRefs.current['discounted'] = el;
+                    }}
+                    className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory"
+                  >
                     {discountedProducts.map((product) => renderProductCard(product, true))}
 
                     <button
                       type="button"
                       onClick={() => onOpenSearch('', undefined, { onlyDiscounted: true })}
-                      className="w-[132px] shrink-0 snap-start rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 hover:bg-rose-50 transition flex flex-col items-center justify-center gap-2 p-4 text-rose-600"
+                      className="w-[132px] lg:w-[164px] shrink-0 snap-start rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 hover:bg-rose-50 transition flex flex-col items-center justify-center gap-2 p-4 text-rose-600"
                     >
                       <span className="w-10 h-10 rounded-full bg-white border border-rose-200 flex items-center justify-center">
                         <ArrowLeft className="w-5 h-5" />
@@ -1424,23 +1604,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {toPersianDigits(shelf.totalCount)} کالا
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSearch('', shelf.category.id)}
-                      className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
-                    >
-                      <span>مشاهده همه</span>
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="hidden lg:flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`قبلی ${shelf.category.name}`}
+                          onClick={() => scrollShelf(shelf.category.id, 'prev')}
+                          className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-[#0F7B33] hover:text-[#0F7B33] flex items-center justify-center transition"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`بعدی ${shelf.category.name}`}
+                          onClick={() => scrollShelf(shelf.category.id, 'next')}
+                          className="w-8 h-8 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-[#0F7B33] hover:text-[#0F7B33] flex items-center justify-center transition"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSearch('', shelf.category.id)}
+                        className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#0F7B33] hover:text-[#0A5F26] shrink-0"
+                      >
+                        <span>مشاهده همه</span>
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory">
+                  <div
+                    ref={(el) => {
+                      shelfRefs.current[shelf.category.id] = el;
+                    }}
+                    className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory"
+                  >
                     {shelf.products.map((product) => renderProductCard(product, true))}
 
                     <button
                       type="button"
                       onClick={() => onOpenSearch('', shelf.category.id)}
-                      className="w-[132px] shrink-0 snap-start rounded-2xl border border-dashed border-[#A8D6B4] bg-[#F4FBF6] hover:bg-[#E8F6EC] transition flex flex-col items-center justify-center gap-2 p-4 text-[#0F7B33]"
+                      className="w-[132px] lg:w-[164px] shrink-0 snap-start rounded-2xl border border-dashed border-[#A8D6B4] bg-[#F4FBF6] hover:bg-[#E8F6EC] transition flex flex-col items-center justify-center gap-2 p-4 text-[#0F7B33]"
                     >
                       <span className="w-10 h-10 rounded-full bg-white shadow-2xs flex items-center justify-center">
                         <ArrowLeft className="w-5 h-5" />

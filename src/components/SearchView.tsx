@@ -353,7 +353,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       </header>
 
       {/* Search Box */}
-      <div className="relative">
+      <div className="relative lg:max-w-2xl">
         <label htmlFor="search-page-input" className="sr-only">
           عبارت جستجو
         </label>
@@ -718,7 +718,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <div
             data-testid="category-loading-skeleton"
             aria-label="در حال دریافت محصولات"
-            className="grid grid-cols-1 lg:grid-cols-2 gap-3"
+            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4"
           >
             {Array.from({ length: 6 }).map((_, idx) => (
               <div
@@ -763,7 +763,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
         )
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
           {filteredProducts.map((product) => {
             const qty = cartQuantities[product.id] || 0;
             const isFav = favoriteIds.has(product.id);

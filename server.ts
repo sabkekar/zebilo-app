@@ -6,6 +6,12 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import { getBackendMode, isPostgresConfigured } from './server/core/config.ts';
+import { createStrictCorsMiddleware } from './server/core/cors.ts';
+import { createPhase1PostgresRouter } from './server/routes/phase1.ts';
+import { createPhase2PostgresRouter } from './server/routes/phase2.ts';
+import { createPhase3PostgresRouter } from './server/routes/phase3.ts';
+import { createPhase4PostgresRouter } from './server/routes/phase4.ts';
 import { SEED_FAQS, SEED_REFERRAL_CONFIG, SEED_REMOTE_CONFIG } from './src/data/seedCatalog.ts';
 import {
   APP_VERSION,
@@ -741,10 +747,20 @@ async function startServer() {
     defaultJsonParser(req, res, next);
   });
 
+  if (getBackendMode() === 'postgres') {
+    app.use(createStrictCorsMiddleware());
+    app.use(createPhase1PostgresRouter());
+    app.use(createPhase2PostgresRouter());
+    app.use(createPhase3PostgresRouter());
+    app.use(createPhase4PostgresRouter());
+  }
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       mode: 'live',
+      backendMode: getBackendMode(),
+      postgresConfigured: isPostgresConfigured(),
       connectedByDefault: true,
       siteUrl: wpConfig.siteUrl,
     });

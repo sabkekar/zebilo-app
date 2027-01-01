@@ -362,8 +362,48 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)] pb-6 px-4">
-      <div className="w-full max-w-md bg-white rounded-3xl shadow-sm border border-[#E5EFE8] overflow-hidden">
+    <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center pt-[calc(var(--zabilo-safe-top)+16px)] pb-6 px-4 sm:px-6">
+      <div className="w-full max-w-md lg:max-w-4xl bg-white rounded-3xl shadow-sm border border-[#E5EFE8] overflow-hidden lg:grid lg:grid-cols-12 lg:items-stretch">
+        {/* Desktop Brand Showcase Panel */}
+        <div className="hidden lg:flex lg:col-span-6 relative flex-col justify-between p-8 text-white overflow-hidden bg-[#0F7B33]">
+          <img
+            src="/src/assets/images/hero_veggie_basket_1796286039427.jpg"
+            alt="خرید تازه روزمره از فروشگاه اینترنتی زبیلو"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#082B13]/92 via-[#0A3D1C]/78 to-[#0F7B33]/65" />
+
+          <div className="relative z-10 space-y-2">
+            <span className="text-3xl font-black tracking-tight text-white">زبیلو</span>
+            <p className="text-sm text-emerald-100 font-semibold">
+              فروشگاه اینترنتی اقلام روزمره منزل
+            </p>
+          </div>
+
+          <div className="relative z-10 space-y-4">
+            <h2 className="text-2xl font-extrabold leading-snug text-white">
+              خرید آسان، تازه و سریع؛ یکپارچه در وب‌سایت و اپلیکیشن
+            </h2>
+            <ul className="space-y-2.5 text-sm text-emerald-50/95">
+              <li className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#86EFAC] shrink-0" />
+                <span>ارسال سریع با بسته‌بندی بهداشتی درب منزل</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#86EFAC] shrink-0" />
+                <span>پیگیری لحظه‌ای سفارش، کیف پول و آدرس‌های ذخیره</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#86EFAC] shrink-0" />
+                <span>ورود سریع و امن با کد تایید پیامکی</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        {/* Auth Form Column */}
+        <div className="lg:col-span-6 flex flex-col justify-between">
         {/* Top utility bar */}
         <div className="flex items-center justify-between px-5 pt-5 pb-2">
           {phase === 'otp' ? (
@@ -662,6 +702,7 @@ export const OnboardingAuthScreen: React.FC<OnboardingAuthScreenProps> = ({
               </form>
             </>
           )}
+        </div>
         </div>
       </div>
     </div>

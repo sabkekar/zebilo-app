@@ -299,7 +299,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Gallery Card */}
-        <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/80 p-5 relative">
+        <div className="lg:col-span-5 lg:sticky lg:top-24 bg-white rounded-3xl border border-slate-200/80 p-5 relative">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2">
               <button
@@ -816,8 +816,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       />
 
       {/* Sticky Bottom Summary */}
-      <div className="fixed bottom-16 md:bottom-4 left-0 right-0 z-30 px-4 pointer-events-none">
-        <div className="max-w-4xl mx-auto bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3 shadow-lg flex items-center justify-between gap-3 pointer-events-auto">
+      <div className="fixed bottom-16 md:bottom-4 left-0 right-0 z-30 px-4 lg:px-8 pointer-events-none">
+        <div className="max-w-7xl mx-auto bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3 lg:px-5 shadow-lg flex items-center justify-between gap-3 pointer-events-auto">
           <div>
             <p className="text-[11px] text-slate-500">
               جمع سبد خرید ({toPersianDigits(cartUnits)} قلم کالا)

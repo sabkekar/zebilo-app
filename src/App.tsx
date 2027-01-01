@@ -7,13 +7,13 @@ import {
   Home,
   LayoutGrid,
   Plus,
-  Search,
   User,
   WifiOff,
   X,
   Zap,
 } from 'lucide-react';
 import { AppUpdateModal } from './components/AppUpdateModal';
+import { DesktopFooter } from './components/DesktopFooter';
 import { CartCheckoutView } from './components/CartCheckoutView';
 import { CategoriesView } from './components/CategoriesView';
 import { HomeView } from './components/HomeView';
@@ -2036,18 +2036,18 @@ export default function App() {
       <div className="min-h-screen bg-[#F6FAF7] text-[#1A241E]">
       {/* Desktop Top Navigation Bar */}
       <header className="hidden md:block sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E3EDE6]">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="text-xl font-black text-[#0F7B33] whitespace-nowrap shrink-0"
+            className="text-2xl font-black tracking-tight text-[#0F7B33] whitespace-nowrap shrink-0"
           >
             زبیلو
           </button>
 
           <nav
             aria-label="منوی اصلی دسکتاپ"
-            className="flex items-center gap-6 text-sm font-semibold"
+            className="flex items-center gap-7 text-sm font-semibold"
           >
             {navItems.map((item) => {
               const active = route === item.id;
@@ -2056,7 +2056,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => navigateTo(item.id)}
-                  className={`whitespace-nowrap shrink-0 py-1 border-b-2 touch-manipulation transition-colors duration-100 ${
+                  className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 touch-manipulation transition-colors duration-150 ${
                     active
                       ? 'border-[#0F7B33] text-[#0F7B33]'
                       : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -2066,18 +2066,6 @@ export default function App() {
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => handleOpenSearch('')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 inline-flex items-center gap-1 transition ${
-                route === 'search'
-                  ? 'border-[#0F7B33] text-[#0F7B33]'
-                  : 'border-transparent text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Search className="w-4 h-4" />
-              <span>جستجو</span>
-            </button>
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -2091,10 +2079,10 @@ export default function App() {
 
       {/* Main Responsive Viewport Container */}
       <main
-        className={`max-w-6xl mx-auto px-4 sm:px-6 pb-32 md:pb-24 ${
+        className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-32 md:pb-12 ${
           route === 'home'
-            ? 'pt-0 md:pt-3'
-            : 'pt-[calc(var(--zabilo-safe-top)+10px)] md:pt-4'
+            ? 'pt-0 md:pt-5'
+            : 'pt-[calc(var(--zabilo-safe-top)+10px)] md:pt-6'
         }`}
       >
         {restockBannerProducts.length > 0 && (
@@ -2613,6 +2601,13 @@ export default function App() {
           />
         )}
       </main>
+
+      <DesktopFooter
+        supportPhone={remoteConfig.supportPhone}
+        loyaltyEnabled={Boolean(remoteConfig.loyalty?.enabled || loyaltySummary?.config?.enabled)}
+        onNavigate={navigateTo}
+        onOpenSearch={() => handleOpenSearch('')}
+      />
 
       {/* Mobile Bottom Navigation Bar (5 Thumb-Zone Tabs; hidden inside AI chat composer & Loyalty Club) */}
       {route !== 'ai-assistant' && route !== 'loyalty' && (

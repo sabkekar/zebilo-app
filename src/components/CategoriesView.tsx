@@ -83,7 +83,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
       </header>
 
       {/* Search */}
-      <form onSubmit={handleSubmit} className="relative">
+      <form onSubmit={handleSubmit} className="relative lg:max-w-xl lg:mx-auto">
         <label htmlFor="cat-search-input" className="sr-only">
           جستجو در دسته‌بندی‌ها
         </label>
@@ -153,8 +153,8 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
         </div>
       )}
 
-      {/* 3-Column Mobile / 4-Column Desktop Grid */}
-      <div className="grid grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">
+      {/* 3-Column Mobile / 4-Column Tablet / 6-Column Desktop Grid */}
+      <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
         {filtered.map((cat) => (
           <button
             key={cat.id}
