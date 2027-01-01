@@ -16,9 +16,34 @@
 
 ---
 
-## ۲. ساخت فایل `.env` در سرور
+## ۲. انتقال پروژه به سرور خالی (کجا و چه فایل‌هایی؟)
 
-در پوشه پروژه روی سرور یک کپی از `.env.example` با نام `.env` بسازید و مقادیر زیر را فقط **روی سرور** (نه داخل گیت‌هاب) پر کنید:
+در cPanel **پروژه را بیرون از پوشه `public_html` قرار دهید** تا فایل `.env` و کدهای سرور هیچ‌وقت از مرورگر قابل دانلود نباشند. یک پوشه اختصاصی بسازید، مثلاً:
+
+```text
+/home/YOUR_USER/zebilo-app
+```
+
+دو روش ساده برای منتقل کردن این پروژه به آن پوشه دارید:
+
+- **روش الف (پیشنهادی): از طریق GitHub و ترمینال**
+  1. ابتدا همین پروژه را به یک مخزن **Private** در گیت‌هاب Push کنید.
+  2. در **cPanel → Terminal** اجرا کنید:
+     ```bash
+     cd /home/YOUR_USER
+     git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git zebilo-app
+     cd zebilo-app
+     ```
+- **روش ب: آپلود فایل ZIP در cPanel File Manager**
+  - **مواردی که باید داخل ZIP باشند:** `src/`، `server/`، `scripts/`، `public/`، `docs/`، `server.ts`، `package.json`، `package-lock.json`، `index.html`، `tsconfig.json`، `vite.config.ts` و `.env.example`.
+  - **مواردی که نباید آپلود شوند:** `node_modules/`، `dist/`، `.env`، `.git/`، `.playwright-cli/`، `backups/`، `wordpress-plugin/` و فایل‌های `*.zip` افزونه وردپرس.
+  - بعد در **File Manager** فایل ZIP را داخل `/home/YOUR_USER/zebilo-app` آپلود و **Extract** کنید. (`node_modules/` و `dist/` را خودِ سرور در مرحله نصب و ساخت ایجاد می‌کند.)
+
+---
+
+## ۳. ساخت فایل `.env` در سرور
+
+در همان پوشه `/home/YOUR_USER/zebilo-app` یک کپی از `.env.example` با نام `.env` بسازید و مقادیر زیر را فقط **روی سرور** (نه داخل گیت‌هاب) پر کنید:
 
 - **حالت اجرا و نشست امن:**
   - `NODE_ENV="production"`
@@ -51,9 +76,9 @@
 
 ---
 
-## ۳. نصب، ساخت نسخه وب و اجرای مایگریشن دیتابیس
+## ۴. نصب، ساخت نسخه وب و اجرای مایگریشن دیتابیس
 
-از **cPanel → Terminal** وارد پوشه پروژه شوید:
+از **cPanel → Terminal** وارد پوشه `/home/YOUR_USER/zebilo-app` شوید:
 
 ```bash
 # ۱) نصب وابستگی‌ها (مطابق lockfile یا با سازگاری peer deps)
@@ -68,7 +93,7 @@ npm run db:migrate
 
 ---
 
-## ۴. انتقال آزمایشی و واقعی اطلاعات از وردپرس / ووکامرس
+## ۵. انتقال آزمایشی و واقعی اطلاعات از وردپرس / ووکامرس
 
 ابتدا بدون هیچ تغییری در دیتابیس، فقط پیش‌نمایش بگیرید:
 
@@ -86,7 +111,7 @@ npm run migrate:wp -- --apply
 
 ---
 
-## ۵. راه‌اندازی اپلیکیشن Node.js در cPanel
+## ۶. راه‌اندازی اپلیکیشن Node.js در cPanel
 
 1. وارد **cPanel → Setup Node.js App** شوید.
 2. نسخه Node.js را روی **22** (یا جدیدترین نسخه موجود ۲۰+) قرار دهید.
@@ -109,23 +134,23 @@ npm run migrate:wp -- --apply
 
 ---
 
-## ۶. تنظیم Cron Jobهای ضروری در cPanel
+## ۷. تنظیم Cron Jobهای ضروری در cPanel
 
 چون بکاپ خود میزبانی **هفتگی** است، حتماً بکاپ **روزانه** دیتابیس و Cron اتوماسیون CRM را اضافه کنید (**cPanel → Cron Jobs**):
 
 ```cron
 # بکاپ روزانه فشرده PostgreSQL ساعت ۰۳:۳۰ بامداد (نگهداری ۱۴ روز)
-30 3 * * * cd /home/YOUR_USER/YOUR_APP_DIR && npm run db:backup >> backup.log 2>&1
+30 3 * * * cd /home/YOUR_USER/zebilo-app && npm run db:backup >> backup.log 2>&1
 
 # اجرای اتوماسیون‌های CRM و یادآور تولد هر ۱۵ دقیقه
-*/15 * * * * cd /home/YOUR_USER/YOUR_APP_DIR && npm run crm:cron >> crm-cron.log 2>&1
+*/15 * * * * cd /home/YOUR_USER/zebilo-app && npm run crm:cron >> crm-cron.log 2>&1
 ```
 
 > در اولین روز، فایل `backup.log` را بررسی کنید و از ایجاد فایل `.sql.gz` داخل پوشه `backups/` مطمئن شوید. یک بار هم تست بازیابی (Restore) روی دیتابیس آزمایشی انجام دهید.
 
 ---
 
-## ۷. چک‌لیست تست زنده قبل از قطع وردپرس
+## ۸. چک‌لیست تست زنده قبل از قطع وردپرس
 
 تمام موارد زیر را روی محیط جدید با داده واقعی چک کنید:
 
@@ -143,9 +168,9 @@ npm run migrate:wp -- --apply
 
 ---
 
-## ۸. انتقال نهایی (Cutover) و بازگشت اضطراری (Rollback)
+## ۹. انتقال نهایی (Cutover) و بازگشت اضطراری (Rollback)
 
-1. پس از پاس شدن کامل بخش ۷، از وردپرس و PostgreSQL یک بکاپ نهایی بگیرید.
+1. پس از پاس شدن کامل بخش ۸، از وردپرس و PostgreSQL یک بکاپ نهایی بگیرید.
 2. آخرین بار `npm run migrate:wp -- --apply` را اجرا کنید.
 3. نسخه جدید اپ اندروید (که آدرس API جدید را هدف می‌گیرد) را منتشر کنید و دامنه اصلی سایت را به اپ Node.js متصل کنید.
 4. **بازگشت اضطراری (در کمتر از ۱ دقیقه):** تا مدتی سایت وردپرس را به‌صورت خاموش/آماده نگه دارید. در صورت بروز مشکل غیرمنتظره، فقط `BACKEND_MODE="wordpress"` کرده و سرویس را Restart کنید.
