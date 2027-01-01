@@ -47,7 +47,6 @@ require_once __DIR__ . '/includes/payments.php';
 require_once __DIR__ . '/includes/ai-assistant.php';
 require_once __DIR__ . '/includes/loyalty.php';
 require_once __DIR__ . '/includes/crm.php';
-require_once __DIR__ . '/includes/ota-updates.php';
 require_once __DIR__ . '/includes/rest-api.php';
 
 // Load WordPress Admin UI & AJAX handlers only in admin/AJAX requests

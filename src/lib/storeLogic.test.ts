@@ -125,7 +125,6 @@ import {
   type DeliveryRuleConfig,
   type PromoBundle,
 } from './storeLogic';
-import { evaluateOtaUpdate, isValidOtaHttpsUrl } from './otaUpdate';
 
 function readZabiloBridgePluginPhp(): string {
   const pluginDir = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
@@ -941,9 +940,9 @@ test('compareSemVer, sanitizeSafeUpdateUrl, and evaluateAppUpdate handle optiona
     evaluateAppUpdate,
   } = await import('./storeLogic');
 
-  assert.equal(APP_VERSION, '2.9.8');
-  assert.equal(compareSemVer('2.9.8', '2.9.8'), 0);
-  assert.equal(compareSemVer('v۳.۰.۰', '2.9.8'), 1);
+  assert.equal(APP_VERSION, '2.9.9');
+  assert.equal(compareSemVer('2.9.9', '2.9.9'), 0);
+  assert.equal(compareSemVer('v۳.۰.۰', '2.9.9'), 1);
   assert.equal(compareSemVer('1.9.9', '2.0'), -1);
 
   assert.equal(
@@ -1389,7 +1388,7 @@ test('COD removal, courier status guards, delivered protection, status sync, aba
   ) as { version: string };
 
   // 1. Version bump & service worker cache bump
-  assert.equal(pkgJson.version, '2.9.8');
+  assert.equal(pkgJson.version, '2.9.9');
   assert.ok(swSrc.includes('zabilo-pwa-v22'));
 
   // 2. COD completely removed from client UI and rejected on server/plugin
@@ -5579,125 +5578,47 @@ test('Smart Shopping Assistant persists per-user chat history, enforces WP daily
   assert.ok(appTsx.includes('aiDailyLimitHint={remoteConfig.aiAssistant?.dailyLimit}'));
 });
 
-test('Self-hosted Local-first OTA live update verifies HTTPS/SHA-256/zip-slip/rollback across WP, Android, CI, and React', () => {
-  const validSha = 'a'.repeat(64);
-  const validUrl = 'https://zebilo.ir/wp-content/uploads/zabilo-ota/zabilo-ota-2.9.9.zip';
+test('Simple APK-only update mode keeps plugin v2.2.9 and app v2.9.9 free of OTA files and references', () => {
+  const cwd = process.cwd();
+  const pluginRoot = path.resolve(cwd, 'wordpress-plugin/zabilo-wp-bridge');
 
-  // 1) Pure URL validation
-  assert.equal(isValidOtaHttpsUrl(validUrl), true);
-  assert.equal(isValidOtaHttpsUrl('http://zebilo.ir/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://localhost/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://127.0.0.1/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://192.168.1.5/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://10.0.0.2/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://172.16.0.9/bundle.zip'), false);
-  assert.equal(isValidOtaHttpsUrl('https://169.254.169.254/latest/meta-data/'), false);
-  assert.equal(isValidOtaHttpsUrl('javascript:alert(1)'), false);
+  // 1) Deleted OTA files must stay removed
+  assert.equal(fs.existsSync(path.join(pluginRoot, 'includes/ota-updates.php')), false);
+  assert.equal(fs.existsSync(path.resolve(cwd, 'scripts/build-ota-bundle.mjs')), false);
+  assert.equal(fs.existsSync(path.resolve(cwd, 'src/lib/otaUpdate.ts')), false);
 
-  // 2) Pure OTA manifest evaluation
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: false, version: '2.9.9', url: validUrl, sha256: validSha },
-      { nativeVersion: '2.9.8', activeVersion: '' }
-    ),
-    { shouldDownload: false, reason: 'disabled', targetVersion: '' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: 'http://zebilo.ir/a.zip', sha256: validSha },
-      { nativeVersion: '2.9.8' }
-    ),
-    { shouldDownload: false, reason: 'invalid_url', targetVersion: '' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: validUrl, sha256: 'short' },
-      { nativeVersion: '2.9.8' }
-    ),
-    { shouldDownload: false, reason: 'invalid_sha256', targetVersion: '' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: validUrl, sha256: validSha, minNativeVersion: '3.0.0' },
-      { nativeVersion: '2.9.8' }
-    ),
-    { shouldDownload: false, reason: 'native_too_old', targetVersion: '2.9.9' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: validUrl, sha256: validSha },
-      { nativeVersion: '2.9.8', rolledBackVersion: '2.9.9' }
-    ),
-    { shouldDownload: false, reason: 'rolled_back', targetVersion: '2.9.9' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: validUrl, sha256: validSha },
-      { nativeVersion: '2.9.8', pendingVersion: '2.9.9' }
-    ),
-    { shouldDownload: false, reason: 'already_staged', targetVersion: '2.9.9' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.8', url: validUrl, sha256: validSha },
-      { nativeVersion: '2.9.8' }
-    ),
-    { shouldDownload: false, reason: 'up_to_date', targetVersion: '2.9.8' }
-  );
-  assert.deepEqual(
-    evaluateOtaUpdate(
-      { enabled: true, version: '2.9.9', url: validUrl, sha256: validSha, minNativeVersion: '2.9.0' },
-      { nativeVersion: '2.9.8', activeVersion: '' }
-    ),
-    { shouldDownload: true, reason: 'update_available', targetVersion: '2.9.9' }
-  );
-
-  // 3) WordPress backend contract & security guards (plugin remains v2.2.9)
-  const pluginRoot = path.resolve(process.cwd(), 'wordpress-plugin/zabilo-wp-bridge');
+  // 2) WordPress plugin stays v2.2.9 with zero OTA hooks/routes/UI
   const mainPhp = fs.readFileSync(path.join(pluginRoot, 'zabilo-wp-bridge.php'), 'utf-8');
   assert.ok(mainPhp.includes('Version: 2.2.9'));
-  assert.ok(mainPhp.includes("require_once __DIR__ . '/includes/ota-updates.php';"));
-
-  const otaPhp = fs.readFileSync(path.join(pluginRoot, 'includes/ota-updates.php'), 'utf-8');
-  assert.ok(otaPhp.includes("current_user_can('manage_options')"));
-  assert.ok(otaPhp.includes("hash_file('sha256'"));
-  assert.ok(otaPhp.includes('zip_traversal'));
-  assert.ok(otaPhp.includes('zip_forbidden_ext'));
-  assert.ok(otaPhp.includes('.htaccess'));
-  assert.ok(otaPhp.includes('zabilo_ota_rollback_version'));
+  assert.ok(!mainPhp.includes('ota-updates.php'));
 
   const restPhp = fs.readFileSync(path.join(pluginRoot, 'includes/rest-api.php'), 'utf-8');
-  assert.ok(restPhp.includes("'/app-ota/manifest'"));
-  assert.ok(restPhp.includes("zabilo_build_ota_manifest_payload"));
+  assert.ok(!restPhp.includes('/app-ota/manifest'));
+  assert.ok(!restPhp.includes('zabilo_build_ota_manifest_payload'));
 
   const adminPhp = fs.readFileSync(path.join(pluginRoot, 'includes/admin-pages.php'), 'utf-8');
-  assert.ok(adminPhp.includes('enctype="multipart/form-data"'));
-  assert.ok(adminPhp.includes('zabilo_ota_handle_admin_post'));
-  assert.ok(adminPhp.includes('zabilo_render_ota_admin_section'));
+  assert.ok(!adminPhp.includes('zabilo_ota_'));
+  assert.ok(!adminPhp.includes('zabilo_render_ota_admin_section'));
+  assert.ok(!adminPhp.includes('enctype="multipart/form-data"'));
 
-  // 4) Android native OTA engine (no REQUEST_INSTALL_PACKAGES, strict redirects, zip-slip, SHA-256, rollback)
-  const cfgAndroid = fs.readFileSync(path.resolve(process.cwd(), 'scripts/configure-android.mjs'), 'utf-8');
-  assert.ok(cfgAndroid.includes('ZabiloNativeOta'));
-  assert.ok(cfgAndroid.includes('setServerBasePath'));
-  assert.ok(cfgAndroid.includes('isSafeOtaHttpsUrl'));
-  assert.ok(cfgAndroid.includes('setInstanceFollowRedirects(false)'));
-  assert.ok(cfgAndroid.includes('Zip-slip blocked'));
-  assert.ok(cfgAndroid.includes('SHA-256 mismatch'));
-  assert.ok(cfgAndroid.includes('OTA_MAX_BOOT_ATTEMPTS'));
-  assert.ok(cfgAndroid.includes('native_version_code'));
+  // 3) Android generator & CI workflow emit only the clean release APK
+  const cfgAndroid = fs.readFileSync(path.resolve(cwd, 'scripts/configure-android.mjs'), 'utf-8');
+  assert.ok(!cfgAndroid.includes('ZabiloNativeOta'));
+  assert.ok(!cfgAndroid.includes('zabilo_ota'));
 
-  // 5) Build script + CI workflow + React mount effect
-  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
-  assert.ok(String(pkg.scripts?.['build:ota'] || '').includes('build-ota-bundle.mjs'));
-  const wf = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/build-android-apk.yml'), 'utf-8');
-  assert.ok(wf.includes('scripts/build-ota-bundle.mjs'));
-  assert.ok(wf.includes('zabilo-ota-bundle'));
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(cwd, 'package.json'), 'utf-8'));
+  assert.equal(pkg.version, '2.9.9');
+  assert.equal(pkg.scripts['build:ota'], undefined);
 
-  const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
-  assert.ok(appTsx.includes('confirmNativeOtaReady()'));
-  assert.ok(appTsx.includes('checkAndStageOtaInBackground('));
-  assert.ok(appTsx.includes('data-testid="ota-ready-toast"'));
-  assert.ok(appTsx.includes("window.removeEventListener('zabilo-ota-status', otaStatusHandler)"));
+  const wf = fs.readFileSync(path.resolve(cwd, '.github/workflows/build-android-apk.yml'), 'utf-8');
+  assert.ok(wf.includes('zabilo-android-release-apk'));
+  assert.ok(!wf.includes('zabilo-ota-bundle'));
+  assert.ok(!wf.includes('build-ota-bundle.mjs'));
+
+  // 4) React shell has no OTA imports or toasts
+  const appTsx = fs.readFileSync(path.resolve(cwd, 'src/App.tsx'), 'utf-8');
+  assert.ok(!appTsx.includes('./lib/otaUpdate'));
+  assert.ok(!appTsx.includes('ota-ready-toast'));
 });
 
 test('CRM manual notification diagnostics harden FCM user_login phone fallback, zero-token error copy, zero-date SQL guards, push history log, and unchecked/disabled warnings', () => {

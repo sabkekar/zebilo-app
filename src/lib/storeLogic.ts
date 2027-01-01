@@ -2741,8 +2741,8 @@ export function mergePushNotifications(
     .slice(0, 50);
 }
 
-export const APP_VERSION = '2.9.8';
-export const APP_VERSION_CODE = 20908;
+export const APP_VERSION = '2.9.9';
+export const APP_VERSION_CODE = 20909;
 export const DEFAULT_MYKET_PACKAGE_NAME = 'ir.zabilo.shop';
 export const DEFAULT_MYKET_WEB_URL = `https://myket.ir/app/${DEFAULT_MYKET_PACKAGE_NAME}`;
 export const DEFAULT_MYKET_INTENT_URI = `myket://details?id=${DEFAULT_MYKET_PACKAGE_NAME}`;

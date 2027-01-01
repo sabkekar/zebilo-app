@@ -41,12 +41,6 @@ import {
   type InAppUpdateProgress,
 } from './lib/appUpdate';
 import {
-  applyPendingOtaNow,
-  checkAndStageOtaInBackground,
-  confirmNativeOtaReady,
-  type OtaStatusEventDetail,
-} from './lib/otaUpdate';
-import {
   initializePushNotifications,
   openExternalPushUrl,
   setCustomerPushConsent,
@@ -398,7 +392,6 @@ export default function App() {
   );
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckFeedback, setUpdateCheckFeedback] = useState('');
-  const [otaReadyVersion, setOtaReadyVersion] = useState('');
   const [backExitNotice, setBackExitNotice] = useState(false);
   const [pendingPushTap, setPendingPushTap] = useState<PushNotificationData | null>(null);
   const [pendingPaymentReturnOid, setPendingPaymentReturnOid] = useState<number | null>(null);
@@ -701,29 +694,6 @@ export default function App() {
   useEffect(() => {
     void loadCatalogAndOrders(false);
   }, [loadCatalogAndOrders]);
-
-  // Local-first OTA lifecycle: confirm active bundle immediately, check updates silently after initial paint
-  useEffect(() => {
-    confirmNativeOtaReady();
-    const otaStatusHandler = (ev: Event) => {
-      const detail = (ev as CustomEvent<OtaStatusEventDetail>).detail;
-      if (detail?.status === 'ready' && detail.version) {
-        setOtaReadyVersion(detail.version);
-      }
-    };
-    window.addEventListener('zabilo-ota-status', otaStatusHandler);
-    const otaTimer = window.setTimeout(() => {
-      void checkAndStageOtaInBackground((detail) => {
-        if (detail.status === 'ready' && detail.version) {
-          setOtaReadyVersion(detail.version);
-        }
-      });
-    }, 3500);
-    return () => {
-      window.removeEventListener('zabilo-ota-status', otaStatusHandler);
-      window.clearTimeout(otaTimer);
-    };
-  }, []);
 
   const handleManualUpdateCheck = useCallback(async () => {
     setIsCheckingUpdate(true);
@@ -2898,41 +2868,6 @@ export default function App() {
           }
         }}
       />
-
-      {otaReadyVersion && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="ota-ready-toast"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[120] w-[calc(100%-24px)] max-w-[404px] rounded-2xl bg-slate-900/95 text-white shadow-xl border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2.5 backdrop-blur-sm"
-        >
-          <div className="min-w-0 text-right">
-            <p className="text-[12px] font-bold truncate">
-              نسخه جدید ({otaReadyVersion}) آماده است
-            </p>
-            <p className="text-[10px] text-slate-300 truncate">
-              در ورود بعدی یا با یک لمس فعال می‌شود
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => applyPendingOtaNow()}
-              className="rounded-xl bg-[#0F7B33] hover:bg-[#0c662a] text-white text-[11px] font-bold px-3 py-1.5 transition"
-            >
-              بروزرسانی
-            </button>
-            <button
-              type="button"
-              onClick={() => setOtaReadyVersion('')}
-              aria-label="بستن اعلان بروزرسانی"
-              className="rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] px-2.5 py-1.5 transition"
-            >
-              بعداً
-            </button>
-          </div>
-        </div>
-      )}
     </div>
     </>
   );

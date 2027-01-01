@@ -612,7 +612,7 @@ export const SEED_REMOTE_CONFIG: ZabiloRemoteConfig = {
   },
   bundles: [],
   appUpdate: {
-    latestVersion: '2.9.8',
+    latestVersion: '2.9.9',
     minSupportedVersion: '1.0.0',
     forceUpdate: false,
     title: 'نسخه جدید زبیلو',

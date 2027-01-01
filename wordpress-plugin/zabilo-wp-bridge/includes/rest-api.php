@@ -117,7 +117,6 @@ add_action('rest_api_init', function () {
           'slots'                   => $enriched_slots,
         ),
         'appUpdate'             => zabilo_build_app_update_payload($s),
-        'ota'                   => function_exists('zabilo_build_ota_manifest_payload') ? zabilo_build_ota_manifest_payload() : array('ok' => true, 'enabled' => false),
         'bundles'               => $active_bundles,
         'bundleProducts'        => zabilo_get_bundle_products_for_app($active_bundles),
         'personalBundle'        => array(
@@ -145,21 +144,6 @@ add_action('rest_api_init', function () {
     'callback'            => function () {
       $s = zabilo_get_settings();
       return rest_ensure_response(zabilo_build_app_update_payload($s));
-    },
-  ));
-
-  register_rest_route('zabilo/v1', '/app-ota/manifest', array(
-    'methods'             => 'GET',
-    'permission_callback' => '__return_true',
-    'callback'            => function () {
-      $payload = function_exists('zabilo_build_ota_manifest_payload')
-        ? zabilo_build_ota_manifest_payload()
-        : array('ok' => true, 'enabled' => false);
-      $resp = rest_ensure_response($payload);
-      if ($resp instanceof WP_REST_Response) {
-        $resp->header('Cache-Control', 'no-store, max-age=0');
-      }
-      return $resp;
     },
   ));
 

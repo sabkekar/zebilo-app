@@ -33,7 +33,6 @@ jobs:
         run: |
           if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           npm run build
-          node scripts/build-ota-bundle.mjs
 
       - name: Add Capacitor Android platform
         env:
@@ -162,9 +161,3 @@ jobs:
         with:
           name: zabilo-android-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
-
-      - name: Upload Zabilo OTA Live Update bundle artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: zabilo-ota-bundle
-          path: ota-dist/*
